@@ -11,6 +11,7 @@ from datetime import date
 from functools import lru_cache
 from typing import Any, Protocol, cast
 
+import numpy as np
 import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter
@@ -84,6 +85,73 @@ _YOY_MAX_DAYS = 400
 _YOY_TARGET_DAYS = 365
 _TTM_SPAN_MIN_DAYS = 230
 _TTM_SPAN_MAX_DAYS = 320
+
+BALANCE_FIELDS = frozenset(
+    {
+        "debt_to_equity",
+        "total_assets",
+        "gross_profit_to_assets",
+        "asset_growth",
+        "accruals",
+        "piotroski_fscore",
+        "z_score",
+        "current_ratio",
+    }
+)
+CASHFLOW_FIELDS = frozenset(
+    {"operating_cash_flow", "free_cash_flow", "fcf_yield", "piotroski_fscore"}
+)
+_FMP_DECIMAL_PERCENT_FIELDS = frozenset(
+    {"roa_ttm", "dividend_yield_ttm", "gross_margin_ttm", "net_margin_ttm"}
+)
+RATIOS_FIELDS = frozenset(
+    {
+        "pe_ttm",
+        "pb_ttm",
+        "roe_ttm",
+        "debt_to_equity",
+        "roa_ttm",
+        "asset_turnover",
+        "current_ratio",
+        "interest_coverage",
+        "dividend_yield_ttm",
+        "gross_margin_ttm",
+        "net_margin_ttm",
+    }
+)
+
+
+def _safe_div(numerator: float | None, denominator: float | None) -> float | None:
+    """Return numerator/denominator, or None when either side is unusable."""
+    if numerator is None or denominator is None:
+        return None
+    try:
+        value = float(numerator) / float(denominator)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    if not np.isfinite(value):
+        return None
+    return value
+
+
+def _clean_cashflow(value: float | None, net_income: float | None) -> float | None:
+    """Return the cash-flow value, or None when it looks like missing data.
+
+    FMP returns literal 0.0 cash-flow figures for some Indian symbols/quarters
+    even when the company is solidly profitable; a zero CFO with a nonzero
+    net income is treated as an unavailable figure so F-score/quality signals
+    do not silently punish those names.
+    """
+    if value is None:
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return None
+    if numeric == 0 and net_income is not None and float(net_income) != 0:
+        return None
+    return numeric
+
 
 _FMP_PROVIDER = CachedProvider(
     ProviderSpec(
@@ -326,17 +394,233 @@ def _fetch_fmp_sections(
         payload[key] = value
 
     load("income", "income-statement")
-    if any(field in fields for field in _FMP_STATEMENT_DATED_FIELDS):
-        load("balance", "balance-sheet-statement")
     if any(
-        field in fields for field in ("pe_ttm", "pb_ttm", "roe_ttm", "debt_to_equity")
+        field in fields
+        for field in (*BALANCE_FIELDS, *RATIOS_FIELDS, *_FMP_STATEMENT_DATED_FIELDS)
     ):
+        load("balance", "balance-sheet-statement")
+    if any(field in fields for field in CASHFLOW_FIELDS):
+        load("cashflow", "cash-flow-statement")
+    if any(field in fields for field in RATIOS_FIELDS):
         load("ratios", "ratios")
     if any(field in fields for field in ("pe_ttm", "pb_ttm")):
         load("key_metrics", "key-metrics")
-    if "market_cap" in fields:
+    if "market_cap" in fields or "fcf_yield" in fields:
         load("enterprise_values", "enterprise-values")
     return payload
+
+
+def _piotroski_fscore(
+    row: Mapping[str, Any],
+    prior_income: Mapping[str, Any],
+    balance: Mapping[str, Any],
+    prior_balance: Mapping[str, Any],
+    cashflow: Mapping[str, Any],
+) -> float | None:
+    """Piotroski (2000) 9-point F-Score, computed from one quarter of data.
+
+    Signals (each 1/0): positive ROA; positive operating cash flow; ROA
+    improving yoy; CFO > net income (low accruals); leverage (debt/assets)
+    falling; current ratio rising; no share issuance; gross margin rising;
+    asset turnover rising. Returns None when the core legs are missing.
+    """
+    total_assets = first_number(balance, "totalAssets")
+    prior_assets = first_number(prior_balance, "totalAssets")
+    net_income = first_number(row, "netIncome")
+    roa = _safe_div(net_income, total_assets)
+    prior_roa = _safe_div(first_number(prior_income, "netIncome"), prior_assets)
+    cfo = _clean_cashflow(
+        first_number(
+            cashflow, "operatingCashFlow", "netCashProvidedByOperatingActivities"
+        ),
+        net_income,
+    )
+    if roa is None or cfo is None or total_assets is None:
+        return None
+
+    score = 0
+    score += 1 if roa > 0 else 0
+    score += 1 if cfo > 0 else 0
+    if prior_roa is not None:
+        score += 1 if roa - prior_roa > 0 else 0
+    if net_income is not None:
+        score += 1 if cfo > net_income else 0
+
+    debt = first_number(balance, "totalDebt")
+    prior_debt = first_number(prior_balance, "totalDebt")
+    if debt is not None and prior_debt is not None and prior_assets:
+        lev = _safe_div(debt, total_assets)
+        prior_lev = _safe_div(prior_debt, prior_assets)
+        if lev is not None and prior_lev is not None:
+            score += 1 if lev < prior_lev else 0
+
+    ca = first_number(balance, "totalCurrentAssets")
+    cl = first_number(balance, "totalCurrentLiabilities")
+    prior_ca = first_number(prior_balance, "totalCurrentAssets")
+    prior_cl = first_number(prior_balance, "totalCurrentLiabilities")
+    cr = _safe_div(ca, cl)
+    prior_cr = _safe_div(prior_ca, prior_cl)
+    if cr is not None and prior_cr is not None:
+        score += 1 if cr > prior_cr else 0
+
+    shares = first_number(row, "weightedAverageShsOut")
+    prior_shares = first_number(prior_income, "weightedAverageShsOut")
+    if shares is not None and prior_shares is not None:
+        score += 1 if shares <= prior_shares else 0
+
+    gm = first_number(row, "grossProfitRatio")
+    prior_gm = first_number(prior_income, "grossProfitRatio")
+    if gm is not None and prior_gm is not None:
+        score += 1 if gm > prior_gm else 0
+
+    turnover = _safe_div(first_number(row, "revenue"), total_assets)
+    prior_turnover = _safe_div(first_number(prior_income, "revenue"), prior_assets)
+    if turnover is not None and prior_turnover is not None:
+        score += 1 if turnover > prior_turnover else 0
+
+    return float(score)
+
+
+def _publish_accounting_fields(
+    publish: Callable[[str, float | None, list[dict[str, Any]]], None],
+    *,
+    row: dict[str, Any],
+    prior_income: dict[str, Any],
+    balance: dict[str, Any],
+    prior_balance: dict[str, Any],
+    cashflow: dict[str, Any],
+    enterprise: dict[str, Any],
+) -> None:
+    """Publish the opt-in accounting/quality fields for one income quarter.
+
+    Each field is published on the latest filing date of the sections it
+    reads, so a ratio of a balance-sheet item never appears before that
+    balance sheet was filed. An absent section (an empty dict) is left out
+    of the date set: the value already ignores it, and an undated section
+    that is present still blocks publication.
+    """
+
+    def emit(field: str, value: float | None, *sources: dict[str, Any]) -> None:
+        publish(field, value, [source for source in sources if source])
+
+    revenue = first_number(row, "revenue")
+    net_income = first_number(row, "netIncome")
+    total_assets = first_number(balance, "totalAssets")
+    prior_assets = first_number(prior_balance, "totalAssets")
+    market_cap = first_number(enterprise, "marketCapitalization", "marketCap")
+
+    # Novy-Marx (2013) gross profitability: gross profit / total assets.
+    emit(
+        "gross_profit_to_assets",
+        _safe_div(first_number(row, "grossProfit"), total_assets),
+        row,
+        balance,
+    )
+    # Fama-French (2015) investment factor: yoy total-asset growth.
+    emit("asset_growth", pct_change(total_assets, prior_assets), balance, prior_balance)
+    # Sloan (1996) accruals: ((dCA - dCash) - (dCL - dSTD) - Dep) / avg assets.
+    accruals = _safe_div(
+        (
+            (first_number(balance, "totalCurrentAssets") or 0)
+            - (first_number(prior_balance, "totalCurrentAssets") or 0)
+            - (first_number(balance, "cashAndCashEquivalents") or 0)
+            + (first_number(prior_balance, "cashAndCashEquivalents") or 0)
+        )
+        - (
+            (first_number(balance, "totalCurrentLiabilities") or 0)
+            - (first_number(prior_balance, "totalCurrentLiabilities") or 0)
+            - (first_number(balance, "shortTermDebt") or 0)
+            + (first_number(prior_balance, "shortTermDebt") or 0)
+        )
+        - (first_number(row, "depreciationAndAmortization") or 0),
+        (total_assets + prior_assets) / 2 if total_assets and prior_assets else None,
+    )
+    emit("accruals", accruals, row, balance, prior_balance)
+
+    operating_cash_flow = _clean_cashflow(
+        first_number(
+            cashflow, "operatingCashFlow", "netCashProvidedByOperatingActivities"
+        ),
+        net_income,
+    )
+    free_cash_flow = _clean_cashflow(first_number(cashflow, "freeCashFlow"), net_income)
+    emit("operating_cash_flow", operating_cash_flow, cashflow, row)
+    emit("free_cash_flow", free_cash_flow, cashflow, row)
+    emit("fcf_yield", _safe_div(free_cash_flow, market_cap), cashflow, row, enterprise)
+
+    # Altman (1968) Z-score: 1.2*WC/TA + 1.4*RE/TA + 3.3*EBIT/TA +
+    # 0.6*MVE/TL + 1.0*Sales/TA.
+    if total_assets:
+        working_capital = (first_number(balance, "totalCurrentAssets") or 0) - (
+            first_number(balance, "totalCurrentLiabilities") or 0
+        )
+        ebit = first_number(row, "operatingIncome") or (
+            (first_number(row, "incomeBeforeTax") or 0)
+            + (first_number(row, "interestExpense") or 0)
+        )
+
+        def z_term(term: float | None) -> float:
+            return 0.0 if term is None or not np.isfinite(term) else float(term)
+
+        z_score = (
+            1.2 * z_term(_safe_div(working_capital, total_assets))
+            + 1.4
+            * z_term(_safe_div(first_number(balance, "retainedEarnings"), total_assets))
+            + 3.3 * z_term(_safe_div(ebit, total_assets))
+            + 0.6
+            * z_term(_safe_div(market_cap, first_number(balance, "totalLiabilities")))
+            + 1.0 * z_term(_safe_div(revenue, total_assets))
+        )
+        emit("z_score", z_score, row, balance, enterprise)
+
+    emit(
+        "piotroski_fscore",
+        _piotroski_fscore(row, prior_income, balance, prior_balance, cashflow),
+        row,
+        prior_income,
+        balance,
+        prior_balance,
+        cashflow,
+    )
+
+
+def _publish_ttm_margins(
+    publish: Callable[..., None],
+    q4: list[dict[str, Any]],
+    balance_row: dict[str, Any],
+) -> None:
+    def ttm_sum(key: str) -> float | None:
+        values = [first_number(quarter, key) for quarter in q4]
+        if any(value is None for value in values):
+            return None
+        return float(sum(cast(list[float], values)))
+
+    revenue_ttm = ttm_sum("revenue")
+    net_income_ttm = ttm_sum("netIncome")
+    if revenue_ttm is not None and revenue_ttm > 0.0:
+        gross_profit_ttm = ttm_sum("grossProfit")
+        if gross_profit_ttm is not None:
+            publish(
+                "gross_margin_ttm",
+                gross_profit_ttm / revenue_ttm * 100.0,
+                q4,
+                priority=2,
+            )
+        if net_income_ttm is not None:
+            publish(
+                "net_margin_ttm",
+                net_income_ttm / revenue_ttm * 100.0,
+                q4,
+                priority=2,
+            )
+    total_assets = first_number(balance_row, "totalAssets")
+    if net_income_ttm is not None and total_assets is not None and total_assets > 0.0:
+        publish(
+            "roa_ttm",
+            net_income_ttm / total_assets * 100.0,
+            [*q4, balance_row],
+            priority=2,
+        )
 
 
 def _normalize_fmp_payload(
@@ -353,6 +637,8 @@ def _normalize_fmp_payload(
     allowed_fields = set(fields)
     for field in fields:
         allowed_fields.update(_FIELD_AUX_DEPS.get(field, ()))
+    cashflow_by_date = _row_by_date(_rows(payload, "cashflow"))
+    ev_by_date = _row_by_date(_rows(payload, "enterprise_values"))
     records: list[dict[str, Any]] = []
     excluded_no_filing = 0
     effective_by_row: dict[int, pd.Timestamp | None] = {}
@@ -447,6 +733,18 @@ def _normalize_fmp_payload(
             "market_cap": ((), ("marketCapitalization", "marketCap"))
         },
     }
+    section_fields["ratios"].update(
+        {
+            "roa_ttm": (("returnOnAssetsTTM",), ()),
+            "asset_turnover": ((), ("assetTurnover",)),
+            "current_ratio": ((), ("currentRatio",)),
+            "interest_coverage": ((), ("interestCoverage",)),
+            "dividend_yield_ttm": (("dividendYieldTTM",), ()),
+            "gross_margin_ttm": (("grossProfitMarginTTM",), ()),
+            "net_margin_ttm": (("netProfitMarginTTM",), ()),
+        }
+    )
+    section_fields["balance"]["total_assets"] = ((), ("totalAssets",))
     for section, field_keys in section_fields.items():
         for row in _rows(payload, section):
             row_effective = effective_date(row)
@@ -462,6 +760,8 @@ def _normalize_fmp_payload(
                     value = first_number(row, *fallback_keys)
                     priority = 0
                 if field == "roe_ttm" and value is not None:
+                    value = value * 100.0
+                elif field in _FMP_DECIMAL_PERCENT_FIELDS and value is not None:
                     value = value * 100.0
                 publish(field, value, [row], effective=row_effective, priority=priority)
 
@@ -519,6 +819,15 @@ def _normalize_fmp_payload(
             "revenue_up_3q",
             _increased_last_n_quarters(income_rows, current_pos, "revenue", 3),
             income_rows[current_pos : current_pos + 3],
+        )
+        _publish_accounting_fields(
+            publish,
+            row=row,
+            prior_income=prior_income,
+            balance=balance_by_date.get(row_date, {}),
+            prior_balance=balance_by_date.get(str(prior_income.get("date", "")), {}),
+            cashflow=cashflow_by_date.get(row_date, {}),
+            enterprise=ev_by_date.get(row_date, {}),
         )
 
         balance_row = balance_by_date.get(row_date, {})
@@ -584,6 +893,11 @@ def _normalize_fmp_payload(
                         [*q4, balance_row],
                         priority=2,
                     )
+            _publish_ttm_margins(
+                publish,
+                q4,
+                balance_row if bal_effective is not None else {},
+            )
 
     if excluded_no_filing:
         LOG.warning(
