@@ -637,6 +637,7 @@ def _normalize_fmp_payload(
     allowed_fields = set(fields)
     for field in fields:
         allowed_fields.update(_FIELD_AUX_DEPS.get(field, ()))
+    balance_by_date = _row_by_date(_rows(payload, "balance"))
     cashflow_by_date = _row_by_date(_rows(payload, "cashflow"))
     ev_by_date = _row_by_date(_rows(payload, "enterprise_values"))
     records: list[dict[str, Any]] = []
@@ -651,8 +652,6 @@ def _normalize_fmp_payload(
             effective_by_row[key] = _fmp_row_effective_date(row, lag_days)
         return effective_by_row[key]
 
-    balance_by_date = _row_by_date(_rows(payload, "balance"))
-
     def statement_effective_date(row: Mapping[str, Any]) -> pd.Timestamp | None:
         row_date = row.get("date")
         if not isinstance(row_date, str) or not row_date:
@@ -662,6 +661,10 @@ def _normalize_fmp_payload(
         if income_date is None or balance_date is None:
             return None
         return max(income_date, balance_date)
+
+    undated_rows = {
+        id(row) for section in _FMP_UNDATED_SECTIONS for row in _rows(payload, section)
+    }
 
     def publish(
         field: str,
@@ -674,7 +677,12 @@ def _normalize_fmp_payload(
         if field not in allowed_fields or value is None or not math.isfinite(value):
             return
         if effective is None:
-            dates = [effective_date(source) for source in sources]
+            dates = [
+                effective_date(source)
+                if id(source) not in undated_rows
+                else statement_effective_date(source)
+                for source in sources
+            ]
             if not dates or any(stamp is None for stamp in dates):
                 return
             effective = max(cast(list[pd.Timestamp], dates))
