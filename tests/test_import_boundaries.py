@@ -105,7 +105,7 @@ def test_seam_modules_do_not_import_feature_packages(relative_path: str) -> None
         f"seam module {relative_path} imports {sorted(feature_imports)}. "
         "Seams are called into, never out of: screener/fmp.py once imported "
         "load_env_file from screener/backtester/data.py, so the transport "
-        "depended on its own caller. Move the helper into screener/config.py."
+        "depended on its own caller. Move the shared helper down to the seam layer."
     )
 
 

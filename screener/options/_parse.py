@@ -2,14 +2,12 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, SupportsFloat, SupportsIndex
+from typing import Any, cast
 
 
 def number(value: object, *, nonnegative: bool = False) -> float | None:
-    if not isinstance(value, str | bytes | SupportsFloat | SupportsIndex):
-        return None
     try:
-        result = float(value)
+        result = float(cast(Any, value))
     except (TypeError, ValueError):
         return None
     if not math.isfinite(result) or (nonnegative and result < 0):
