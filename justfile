@@ -253,7 +253,12 @@ typecheck:
     uv run mypy
 
 # Run every CI gate locally: tests, lint, format check, types.
-ci: test lint format-check typecheck
+ci: test lint format-check typecheck check-skills
+
+# Fail when the generated .codex/.opencode copies differ from their .claude sources.
+check-skills: sync-skills
+    git diff --exit-code -- .codex .opencode
+    test -z "$(git status --porcelain -- .codex .opencode)"
 
 # Idempotent: running `just sync-skills` twice produces no diff.
 sync-skills:

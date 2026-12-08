@@ -36,3 +36,9 @@ jobs:
 
       - name: Run type checking
         run: uv run mypy
+
+      - name: Install just
+        uses: extractions/setup-just@v2
+
+      - name: Check generated skill copies
+        run: just check-skills
