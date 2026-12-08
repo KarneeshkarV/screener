@@ -1,15 +1,3 @@
-"""Named Pine-like strategy expression view over the unified registry.
-
-``NAMED_STRATEGIES`` is a live, read-only projection of
-``screener.strategies.spec.registry`` restricted to expression strategies
-(entry/exit Pine strings), used by the historical/rolling backtester. It holds
-no state of its own — every access re-reads the one registry, so it can never
-drift from it.
-
-Add a new entry/exit Pine strategy by dropping a plugin file in
-``screener/strategies/plugins/`` with a ``register_expression_strategy(...)`` call.
-"""
-
 from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -40,11 +28,6 @@ class NamedStrategy(BaseModel):
 
 
 def _named_from_expression(spec: ExpressionStrategySpec) -> NamedStrategy:
-    """The rules a run executes: the profile's overrides, else the spec's own.
-
-    ``screen_candidates`` reads the pair the same way, so a profile that
-    restates a rule cannot move one path without moving the other.
-    """
     profile = spec.profile
     if profile is None:
         return NamedStrategy(entry=spec.entry, exit=spec.exit)

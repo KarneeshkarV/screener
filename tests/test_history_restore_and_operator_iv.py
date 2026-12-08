@@ -1,5 +1,3 @@
-"""Regressions for restore-time lock scope and operator-scan IV derivation."""
-
 from __future__ import annotations
 
 import sqlite3
@@ -14,13 +12,6 @@ from screener.operator import process
 
 
 class _RemoteClient:
-    """In-memory SQLite standing in for the libsql sync client.
-
-    Records every statement and can run a callback while a remote row fetch is
-    in flight, which is exactly the window where the old ``restore_history``
-    held the local SQLite write lock.
-    """
-
     def __init__(self, on_row_fetch=None) -> None:
         self.conn = sqlite3.connect(":memory:")
         self.executed: list[str] = []
@@ -65,7 +56,6 @@ def _screen_df(tickers: list[str]) -> pd.DataFrame:
 
 
 def _seed_remote(monkeypatch, tmp_path) -> _RemoteClient:
-    """Back up two local runs into a remote stub, then point at a fresh DB."""
     source_db = tmp_path / "source.db"
     monkeypatch.setattr(history_mod, "DB_PATH", source_db)
     history_mod.save_run("us", "ema", 2, _screen_df(["AAA", "BBB"]))
@@ -82,7 +72,6 @@ def test_restore_fetches_all_remote_rows_before_writing_locally(monkeypatch, tmp
     monkeypatch.setattr(history_mod, "DB_PATH", target_db)
 
     real_connect = history_mod._connect
-    # Snapshot how many remote row fetches had completed at each local connect.
     connects: list[int] = []
 
     def tracking_connect():
@@ -92,9 +81,6 @@ def test_restore_fetches_all_remote_rows_before_writing_locally(monkeypatch, tmp
     monkeypatch.setattr(history_mod, "_connect", tracking_connect)
 
     def probe_concurrent_write(_client, _key) -> None:
-        # A concurrent `screener screen` writer must get the lock while the
-        # restore is still talking to Turso. The old implementation had an
-        # uncommitted INSERT into `runs` and raised "database is locked" here.
         conn = sqlite3.connect(target_db, timeout=0.05)
         try:
             conn.execute(
@@ -114,12 +100,9 @@ def test_restore_fetches_all_remote_rows_before_writing_locally(monkeypatch, tmp
     remote.on_row_fetch = probe_concurrent_write
     summary = history_sync.restore_history(remote)
 
-    # Two remote row fetches, both completed before the write connection opened.
     assert len(remote.row_fetches) == 2
     assert connects == [0, 2]
 
-    # The concurrent writes succeeded: restore never held the local write lock
-    # while a remote fetch was outstanding.
     probe = sqlite3.connect(target_db)
     try:
         assert (
@@ -131,10 +114,9 @@ def test_restore_fetches_all_remote_rows_before_writing_locally(monkeypatch, tmp
     finally:
         probe.close()
 
-    # Restored payload is identical to what was backed up.
     assert summary.runs_restored == 2
     assert summary.rows_restored == 3
-    assert summary.local_runs == 4  # two restored runs + the two probe writes
+    assert summary.local_runs == 4
     us = history_mod.list_runs(market="us")
     assert us.iloc[0]["total_matches"] == 2
     snapshot = history_mod.load_run(int(us.iloc[0]["id"]))
@@ -142,7 +124,6 @@ def test_restore_fetches_all_remote_rows_before_writing_locally(monkeypatch, tmp
     assert snapshot.tickers == ["AAA", "BBB"]
     assert history_mod.list_runs(market="india").iloc[0]["total_matches"] == 1
 
-    # Everything is local now, so a second restore is a no-op.
     again = history_sync.restore_history(remote)
     assert again.runs_restored == 0
 
@@ -162,7 +143,7 @@ def test_restore_network_failure_leaves_local_db_untouched(monkeypatch, tmp_path
         history_sync.restore_history(remote)
     except ConnectionError:
         pass
-    else:  # pragma: no cover - the failure is the point of this test
+    else:
         raise AssertionError("restore should propagate the network failure")
 
     conn = sqlite3.connect(target_db)
@@ -232,6 +213,4 @@ def test_operator_scan_loads_chains_without_deriving_iv(monkeypatch):
 
     process.build_dataset(as_of, universe_mode="fo")
 
-    # The OI confirmation never reads IV/greeks, so the expensive inversion
-    # across the whole F&O bhavcopy must be skipped.
     assert chain_calls == [(as_of, {"derive_iv": False})]

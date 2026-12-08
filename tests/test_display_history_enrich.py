@@ -29,8 +29,6 @@ def test_display_value_formatters_cover_numeric_tiers():
 
 
 def test_aux_column_renders_labelled_right_aligned_two_decimal(monkeypatch):
-    # A detail-only aux column (mom_12_1) must get its spec from the price
-    # score registry, not fall through to raw str().
     assert display.COLUMN_LABELS["mom_12_1"] == "Mom 12-1"
     assert "mom_12_1" in display.RIGHT_ALIGN
     assert display._format_value("mom_12_1", 0.24920320171021) == "0.25"
@@ -64,8 +62,6 @@ def test_aux_column_renders_labelled_right_aligned_two_decimal(monkeypatch):
     }
     right_edges = {line.index(value) + len(value) for value, line in rows.items()}
     left_edges = {line.index(value) for value, line in rows.items()}
-    # Right-aligned numerics share their right edge. A left-aligned render
-    # would share their start instead.
     assert len(right_edges) == 1
     assert len(left_edges) > 1
 
@@ -269,9 +265,6 @@ def test_enrich_fundamentals_non_india_empty_and_import_error(monkeypatch):
     assert enrich.enrich_fundamentals(df, "us") is df
     assert enrich.enrich_fundamentals(pd.DataFrame({"name": []}), "india").empty
 
-    # openscreener ships in the optional `prices` extra, so a default install
-    # has no Stock to import; enrichment must return the frame untouched.
-    # `_optional.load` is that seam, so absence is simulated there.
     real_load = _optional.load
 
     def fake_load(module: str):

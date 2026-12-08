@@ -1,13 +1,3 @@
-"""Guards for ``_build_frame_cache``'s NumPy construction.
-
-The cache is built with ``Series.to_numpy(dtype=float)`` rather than
-``Series.astype(float).to_numpy()``. That is a real speedup, but it changes an
-invisible property: for an already-``float64`` column ``to_numpy`` hands back a
-*view* into the caller's DataFrame where ``astype`` produced a private copy.
-Every consumer reads and none write, which is what makes it sound — these tests
-exist so that stops being an accident.
-"""
-
 from __future__ import annotations
 
 import warnings
@@ -39,7 +29,6 @@ def _bars(n: int = 10, close: np.ndarray | None = None, **kwargs) -> pd.DataFram
 
 
 def _reference(bars: pd.DataFrame) -> dict:
-    """The pre-NumPy implementation, kept as the parity oracle."""
     close_f = bars["close"].astype(float)
     return {
         "open_arr": bars["open"].astype(float).to_numpy(),
@@ -76,7 +65,6 @@ CASES = {
 def test_matches_the_pandas_reference(label):
     bars = CASES[label]
     with warnings.catch_warnings():
-        # A RuntimeWarning escaping to a caller would itself be a behaviour change.
         warnings.simplefilter("error", RuntimeWarning)
         cache = _build_frame_cache(bars)
     expected = _reference(bars)
@@ -93,7 +81,6 @@ def test_matches_the_pandas_reference(label):
 
 
 def test_empty_frame_does_not_raise():
-    """``rets[0] = nan`` on a zero-length array is an IndexError."""
     cache = _build_frame_cache(_bars(0))
     assert len(cache.close_arr) == 0
     assert len(cache.rets_arr) == 0
@@ -107,13 +94,6 @@ def test_building_the_cache_does_not_mutate_the_source_frame():
 
 
 def test_no_consumer_writes_through_the_cached_arrays():
-    """``to_numpy`` may alias the caller's frame; every consumer must read only.
-
-    This is the invariant the NumPy construction relies on. If a future caller
-    starts writing into ``open_arr``/``close_arr``/etc., it would silently
-    corrupt the bars frame the cache was built from -- so pin it here rather
-    than leaving it to be discovered in a backtest result.
-    """
     bars = _bars(10)
     cache = _build_frame_cache(bars)
     for field in ("open_arr", "high_arr", "low_arr", "close_arr"):
@@ -121,7 +101,6 @@ def test_no_consumer_writes_through_the_cached_arrays():
 
     from screener.backtester.core import _cached_trailing_liquidity
 
-    # Exercise the read paths that consume the arrays; any write now raises.
     _cached_trailing_liquidity(cache, bars, 5)
     assert float(cache.close_arr[3]) == pytest.approx(bars["close"].iloc[3])
     assert float(cache.open_arr[0]) == pytest.approx(bars["open"].iloc[0])
@@ -156,7 +135,6 @@ def test_cached_liquidity_matches_original_reductions(label, window):
 
 
 def test_cached_liquidity_long_frame_matches_with_gaps():
-    """The whole-frame series path must agree with the per-window reductions."""
     rng = np.random.default_rng(3)
     close = 100 + rng.normal(size=120).cumsum()
     close[[30, 31, 75]] = np.nan

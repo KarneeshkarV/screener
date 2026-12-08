@@ -21,12 +21,10 @@ def _write_history(path: Path) -> None:
 def test_point_in_time_selection_honors_effective_from(tmp_path: Path) -> None:
     path = tmp_path / "lot_sizes_history.csv"
     _write_history(path)
-    # Before the RELIANCE change -> old lot; after -> new lot.
     early = historical_lot_sizes(date(2023, 1, 1), path=path)
     assert early == {"RELIANCE": 505.0, "TCS": 150.0}
     late = historical_lot_sizes(date(2023, 12, 31), path=path)
     assert late["RELIANCE"] == 250.0
-    # A date before any TCS record omits TCS.
     assert historical_lot_sizes(date(2021, 1, 1), path=path) == {"RELIANCE": 505.0}
 
 
@@ -62,10 +60,8 @@ def test_embedded_lot_preferred_over_mapping() -> None:
     chains = normalize_bhavcopy_options(
         frame, as_of=date(2026, 7, 8), lot_sizes={"RELIANCE": 999.0}
     )
-    # Embedded NewBrdLotQty wins over the mapping fallback.
     assert chains["RELIANCE"].contracts[0].lot_size == 500.0
 
-    # When embedded lot is absent, the mapping fills in.
     frame.loc[0, "NewBrdLotQty"] = float("nan")
     chains2 = normalize_bhavcopy_options(
         frame, as_of=date(2026, 7, 8), lot_sizes={"RELIANCE": 999.0}

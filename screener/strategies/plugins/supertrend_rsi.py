@@ -1,5 +1,3 @@
-"""Supertrend bullish AND RSI cross above 50; exit on RSI > 72 or flip."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -30,9 +28,6 @@ def strat_supertrend_rsi(df: pd.DataFrame) -> list[ResearchTrade]:
     return _walk(entries, exits, close, df["date"].values)
 
 
-# One definition: the backtester evaluates this expression and the pine_runner
-# gets a callable synthesised from it. The function above stays unregistered as
-# the reference body tests/test_bucket_b_parity.py compares against.
 register_expression_strategy(
     "supertrend_rsi",
     entry="st_dir < 0 and crossover(rsi(close, 14), 50)",

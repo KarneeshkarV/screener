@@ -1,5 +1,3 @@
-"""CLI command listing persisted screen runs from the history database."""
-
 from __future__ import annotations
 
 import click

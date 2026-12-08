@@ -1,18 +1,3 @@
-"""Earnings-backtest universe and price/volume loaders.
-
-This module owns the earnings backtest's universe resolution and OHLCV
-fetching. The two other data concerns live in focused modules:
-
-* :mod:`screener.earnings_backtest.earnings_dates` — earnings/result-date
-  acquisition (yfinance, NSE announcements, screener.in) + the batch collector.
-* :mod:`screener.earnings_backtest.sentiment` — analyst and options-implied
-  (IV) sentiment providers.
-
-Import those names from their canonical modules directly.
-
-Designed for batch processing under tight RAM constraints (~2 GB).
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -21,11 +6,8 @@ import pandas as pd
 
 from screener.backtester.data import PriceFetcher, YFinancePriceFetcher
 
-# ── Universe loaders ────────────────────────────────────────────────────
-
 
 def load_sp500() -> list[str]:
-    """Return current S&P 500 ticker list (current index membership)."""
     from screener.universes import load_current_universe
 
     univ = load_current_universe("sp500")
@@ -33,7 +15,6 @@ def load_sp500() -> list[str]:
 
 
 def load_nifty500() -> list[str]:
-    """Return Nifty 500 ticker list with .NS suffix (current index membership)."""
     from screener.universes import load_current_universe
 
     univ = load_current_universe("nifty500")
@@ -48,9 +29,6 @@ def load_universe(market: str) -> list[str]:
     raise ValueError(f"Unknown market: {market!r}")
 
 
-# ── Price / volume data ─────────────────────────────────────────────────
-
-
 def fetch_price_data(
     tickers: list[str],
     start: date,
@@ -58,12 +36,6 @@ def fetch_price_data(
     fetcher: PriceFetcher | None = None,
     batch_size: int = 50,
 ) -> dict[str, pd.DataFrame]:
-    """Fetch OHLCV bars for *tickers* from *start* to *end*.
-
-    Accepts any :class:`~screener.backtester.data.PriceFetcher` (the broad
-    protocol both engines already type against); defaults to a yfinance-backed
-    fetcher when none is supplied.
-    """
     if fetcher is None:
         fetcher = YFinancePriceFetcher(auto_adjust=True)
 

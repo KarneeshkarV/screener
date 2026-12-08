@@ -1,9 +1,3 @@
-"""``_master_dates`` must give the dates the full boolean mask gives.
-
-It slices a sorted index with two binary searches instead, and falls back to
-the mask for any bound it cannot search exactly.
-"""
-
 from __future__ import annotations
 
 import numpy as np

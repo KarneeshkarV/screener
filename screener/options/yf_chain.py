@@ -1,5 +1,3 @@
-"""yfinance US option-chain fallback normalized behind the provider protocol."""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
@@ -34,7 +32,7 @@ def _configure() -> None:
 def _spot_from_ticker(ticker: Any) -> float | None:
     try:
         fast_info = ticker.fast_info
-    except Exception:  # noqa: BLE001 - yfinance mapping is lazy and provider-owned
+    except Exception:
         return None
     if isinstance(fast_info, Mapping):
         value = fast_info.get("last_price") or fast_info.get("lastPrice")
@@ -128,7 +126,6 @@ def chain_from_yfinance_ticker(
     risk_free_rate: float = 0.04,
     missing_volume_as_count: bool = False,
 ) -> OptionChain | None:
-    """Normalize selected expiries from an already-created yfinance ticker."""
     as_of = now or datetime.now(UTC)
     if as_of.tzinfo is None:
         as_of = as_of.replace(tzinfo=UTC)
@@ -180,8 +177,6 @@ def chain_from_yfinance_ticker(
 
 
 class YFinanceOptionsProvider:
-    """Fetch up to two near expiries as the no-key US fallback."""
-
     def __init__(
         self,
         *,

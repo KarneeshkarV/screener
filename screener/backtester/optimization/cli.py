@@ -1,5 +1,3 @@
-"""Click commands for backtester parameter optimization."""
-
 from __future__ import annotations
 
 import csv
@@ -95,11 +93,6 @@ def _parse_values(
 
 
 def _validate_hold_values(values: list[Any]) -> list[Any]:
-    """Reject a swept ``hold`` below 1 at parse time, before any bar is fetched.
-
-    The API validates every derived config with ``validated_update``.
-    This parse-time check gives CLI users a direct ``--hold`` error.
-    """
     for value in values:
         if value is None or int(value) < 1:
             raise click.BadParameter(f"{value!r} must be >= 1", param_hint="--hold")
@@ -107,7 +100,6 @@ def _validate_hold_values(values: list[Any]) -> list[Any]:
 
 
 def _validate_n_trials_effective(value: int | None) -> int | None:
-    """Require an explicit effective-trial count to be an int >= 1."""
     if value is None:
         return None
     if isinstance(value, bool) or int(value) < 1:
@@ -119,7 +111,6 @@ def _validate_n_trials_effective(value: int | None) -> int | None:
 
 
 def _validate_experiment_id(value: str | None) -> str | None:
-    """Strip and reject blank experiment ids so family identity stays explicit."""
     if value is None:
         return None
     cleaned = value.strip()
@@ -132,7 +123,6 @@ def _validate_experiment_id(value: str | None) -> str | None:
 
 
 def _pop_trial_identity(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Extract validated trial-register options from shared CLI kwargs."""
     return {
         "experiment_id": _validate_experiment_id(kwargs.pop("experiment_id", None)),
         "trial_db_path": kwargs.pop("trial_db_path", None),
@@ -145,12 +135,6 @@ def _pop_trial_identity(kwargs: dict[str, Any]) -> dict[str, Any]:
 def _check_effective_trials_fit_grid(
     trial_identity: dict[str, Any], parameter_grid: dict[str, list[Any]]
 ) -> None:
-    """Fail before any backtest when ``--n-trials-effective`` exceeds the grid.
-
-    The register holds at least one row per grid combination by the time the
-    effective count is checked, so a larger value can never be valid. Catching
-    it here avoids a crash after the costly stages have run.
-    """
     effective = trial_identity.get("n_trials_effective")
     if effective is None:
         return
@@ -253,7 +237,6 @@ def _optimization_collaborators(
     provider: str | None,
     lag_days: int | None,
 ) -> tuple[BacktestConfig, FundamentalFetcher | None]:
-    """Resolve opt-in fundamentals and validate all CLI configs before price fetches."""
     try:
         resolved = resolve_fundamental_provider(provider)
         if lag_days is None:
@@ -519,8 +502,6 @@ def optimize_grid(**kwargs) -> None:
     print_grid_table(results)
     payload = [result.model_dump(mode="json") for result in results]
     if kwargs["json_path"]:
-        # Wrap with the in-sample/selection-bias warning so the exported artifact
-        # cannot be mistaken for an out-of-sample estimate (M-4).
         write_json_report(
             {"warning": GRID_IN_SAMPLE_DISCLAIMER, "results": payload},
             kwargs["json_path"],
@@ -644,12 +625,6 @@ def optimize_walk_forward(train_days, test_days, step_days, **kwargs) -> None:
 
 
 def _ledger_stamp(value: object) -> date | datetime:
-    """A ledger's trade stamp: a ``date`` for daily runs, else a ``datetime``.
-
-    An intraday ledger stamps every fill with a time of day, which
-    ``date.fromisoformat`` rejects, so ``optimize validate`` could not read the
-    ledger an intraday backtest had just written.
-    """
     text = str(value).strip()
     try:
         return date.fromisoformat(text)
@@ -720,7 +695,6 @@ def _load_trades(path: Path) -> list[Trade]:
                 entry_price=_opt_float(row.get("entry_price")),
                 exit_date=_ledger_stamp(row.get("exit_date")),
                 exit_price=_opt_float(row.get("exit_price")),
-                # Trade (pydantic) re-validates this Literal at construction.
                 exit_reason=type_cast(
                     ExitReason, str(row.get("exit_reason") or "time")
                 ),
@@ -805,7 +779,6 @@ def optimize_validate(
 
 
 def _parse_param_specs(params: tuple[str, ...]) -> dict[str, list[Any]]:
-    """Parse repeated ``--param name=v1,v2`` flags into a parameter grid."""
     grid: dict[str, list[Any]] = {}
     for spec in params:
         if "=" not in spec:
@@ -836,18 +809,6 @@ def pit_active_membership(
     start_date: date,
     end_date: date,
 ) -> tuple[tuple[str, ...], tuple[tuple[str, date, date | None], ...]]:
-    """Restrict a point-in-time universe to the requested run window.
-
-    ``windows`` are half-open ``[from, until)`` eligibility intervals and
-    ``symbols`` is ordered by first appearance, so names that left the index
-    before ``start_date`` come *before* every name added during the run. A flat
-    ``symbols[:max_universe]`` slice would therefore spend the whole cap on dead
-    listings and drop all later additions. Dropping windows that end before the
-    run (or start after it) first makes a later cap spend its slots on names
-    that can actually trade.
-
-    Returns ``(active_symbols, active_windows)`` in the input symbol order.
-    """
     if not windows:
         return symbols, windows
     known = set(symbols)
@@ -871,7 +832,6 @@ def _resolve_universe_tickers(
     end_date: date,
     max_universe: int,
 ) -> tuple[str | None, str | None]:
-    """Return ``(tickers_csv, universe_file)`` for :func:`_base_config`."""
     if tickers or universe_file:
         return tickers, universe_file
     if universe is None:
@@ -987,7 +947,6 @@ def research_report(
     start_date, end_date = _resolve_dates(
         kwargs.pop("start_arg"), kwargs.pop("end_arg"), kwargs.pop("years")
     )
-    # Drop export paths from common options; --out owns artifacts.
     kwargs.pop("json_path", None)
     kwargs.pop("html_path", None)
     trial_identity = _pop_trial_identity(kwargs)
@@ -1015,8 +974,6 @@ def research_report(
     top_values = parameter_grid.get("top")
     top0 = int(top_values[0]) if top_values else int(kwargs["top"])
 
-    # Anything but DEFAULT counts as asked-for, as in backtest-rolling: a
-    # --config file reaches Click as DEFAULT_MAP and means it just as much.
     point_in_time_was_explicit = (
         click.get_current_context().get_parameter_source("point_in_time")
         is not click.core.ParameterSource.DEFAULT
@@ -1042,8 +999,6 @@ def research_report(
         universe_warnings = selection.warnings
         membership_windows = selection.membership_windows
         if membership_windows:
-            # Only the windows that can trade inside the run; exited-before-start
-            # names must not consume --max-universe slots ahead of late additions.
             symbols, membership_windows = pit_active_membership(
                 symbols,
                 membership_windows,
@@ -1058,9 +1013,6 @@ def research_report(
         max_universe = int(kwargs["max_universe"])
         if max_universe > 0:
             if membership_windows and len(symbols) > max_universe:
-                # Mirror backtest-rolling: membership windows already narrow the
-                # pool per date, and capping this flat list would keep only the
-                # oldest listings while dropping later index additions.
                 universe_warnings += (
                     f"--max-universe {max_universe} ignored for point-in-time "
                     f"membership; kept all {len(symbols)} symbols with windows "
@@ -1084,9 +1036,6 @@ def research_report(
                     "no membership history for this window."
                 )
             if universe == "sp500":
-                # Same weaker fallback backtest-rolling uses: the "date added"
-                # column keeps post-as-of additions out but cannot bring removed
-                # ex-members back.
                 try:
                     added_by_symbol = load_sp500_membership(as_of=end_date)
                 except (OSError, ValueError, RuntimeError) as exc:
@@ -1145,8 +1094,6 @@ def research_report(
         kwargs["fundamentals_provider"],
         kwargs["fundamental_lag_days"],
     )
-    # Validate window/interval/MC flags before costly grid work. Do not wrap the
-    # full report run: runtime bugs must surface as themselves.
     try:
         require_daily_walk_forward_scope(cfg, parameter_grid)
         generate_walk_forward_windows(

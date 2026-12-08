@@ -1,5 +1,3 @@
-"""Regression tests for screen field, rank, identity, and policy correctness."""
-
 from datetime import UTC, date, datetime
 
 import numpy as np
@@ -54,8 +52,6 @@ class Prices:
 
 
 class Snapshot:
-    """Apply the actual query filters to offline live snapshot columns."""
-
     def __init__(self, data):
         self.data = data
         self.plans = []
@@ -264,7 +260,6 @@ def test_legacy_history_rows_remain_readable_and_diffable(tmp_path, monkeypatch)
     assert saved.tickers == ["TCS"]
     current = pd.DataFrame({"ticker": ["NSE:TCS"], "name": ["TCS"]})
     assert history.diff(current, saved.rows) == ([], [])
-    # A legacy key cannot identify which of two exchanges it represented.
     ambiguous = pd.DataFrame({"ticker": ["NSE:TCS", "BSE:TCS"], "name": ["TCS", "TCS"]})
     assert history.diff(ambiguous, saved.rows) == (["BSE:TCS", "NSE:TCS"], ["TCS"])
 
@@ -330,7 +325,6 @@ def test_dynamic_policy_fingerprint_uses_resolved_definition(offline_screen, tmp
     assert run().label == first.label
     assert run(symbols=["BBB", "AAA"]).label == first.label
     assert run(symbols=["AAA"]).label != first.label
-    # Market data and selected members change, but the definition does not.
     data["AAA"].loc[:, "volume"] = 10_000_000.0
     assert run().label == first.label
 

@@ -1,5 +1,3 @@
-"""Supertrend direction (matches Pine ``ta.supertrend`` semantics)."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -10,17 +8,6 @@ from screener.indicators.registry import indicator
 
 @indicator("supertrend_dir")
 def supertrend_dir(high, low, close, period: int = 10, mult: float = 3.0) -> np.ndarray:
-    """direction < 0 means uptrend; direction > 0 means downtrend.
-
-    The inputs may be one series each or a ``(bars, symbols)`` panel of them.
-    The band recursion cannot be vectorised along time, but it is independent
-    across symbols, so the panel form runs the loop over *bars* only and does
-    the per-symbol work in numpy: a whole field then costs about what one
-    ticker used to. The two forms agree exactly, which
-    ``tests/test_bar_column_panel.py`` pins; they are written out separately
-    because a row of numpy work per bar is worth it for a panel and several
-    times too expensive for a lone series.
-    """
     if np.ndim(close) > 1:
         return _supertrend_dir_panel(high, low, close, period, mult)
     n = len(close)
@@ -59,12 +46,6 @@ def supertrend_dir(high, low, close, period: int = 10, mult: float = 3.0) -> np.
 def _supertrend_dir_panel(
     high: np.ndarray, low: np.ndarray, close: np.ndarray, period: int, mult: float
 ) -> np.ndarray:
-    """:func:`supertrend_dir` over a ``(bars, symbols)`` panel.
-
-    A column whose history starts late arrives padded with leading NaN. Its
-    ATR is undefined there, so those bars are skipped exactly as bar 0 of a
-    short frame is, and the column gets what its own frame would have given.
-    """
     high = np.asarray(high, dtype=np.float64)
     low = np.asarray(low, dtype=np.float64)
     close = np.asarray(close, dtype=np.float64)
@@ -78,8 +59,6 @@ def _supertrend_dir_panel(
     undefined = np.full(close.shape[1], np.nan, dtype=np.float64)
 
     for i in range(close.shape[0]):
-        # A symbol whose ATR is still undefined is skipped entirely: its bands
-        # stay NaN and its direction stays at the initial 1.
         valid = ~np.isnan(atr_v[i])
         if not valid.any():
             continue

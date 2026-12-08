@@ -20,7 +20,6 @@ from screener.unusual_volume.nse_client import (
 
 
 def _legacy_frame() -> pd.DataFrame:
-    """A tiny legacy-shaped FO bhavcopy (with the trailing junk column)."""
     return pd.DataFrame(
         {
             "INSTRUMENT": ["OPTSTK", "OPTSTK", "FUTSTK", "OPTIDX"],
@@ -45,14 +44,11 @@ def _legacy_frame() -> pd.DataFrame:
 
 def test_normalize_legacy_maps_columns_instruments_and_dates() -> None:
     out = normalize_legacy_fo_bhavcopy(_legacy_frame())
-    # UDiff column names present; legacy names and junk gone.
     for col in ("TckrSymb", "XpryDt", "StrkPric", "OptnTp", "ClsPric", "OpnIntrst"):
         assert col in out.columns
     assert "INSTRUMENT" not in out.columns
     assert not any(str(c).startswith("Unnamed") for c in out.columns)
-    # Instrument codes mapped to UDiff.
     assert list(out["FinInstrmTp"]) == ["STO", "STO", "STF", "IDO"]
-    # Dates parsed to datetime64.
     assert pd.api.types.is_datetime64_any_dtype(out["TradDt"])
     assert out["TradDt"].iloc[0] == pd.Timestamp(2023, 1, 2)
     assert out["XpryDt"].iloc[0] == pd.Timestamp(2023, 1, 25)
@@ -62,7 +58,6 @@ def test_read_fo_bhavcopy_raw_normalizes_cached_legacy(tmp_path: Path) -> None:
     d = date(2023, 1, 2)
     cache_path = fo_bhavcopy_cache_path(d, tmp_path)
     _legacy_frame().to_csv(cache_path, index=False)
-    # Cached legacy CSV must be normalized even without a fresh download.
     df = read_fo_bhavcopy_raw(
         d,
         cache_root=tmp_path,
@@ -75,11 +70,9 @@ def test_read_fo_bhavcopy_raw_normalizes_cached_legacy(tmp_path: Path) -> None:
 def test_normalize_bhavcopy_options_builds_chain_from_legacy() -> None:
     frame = normalize_legacy_fo_bhavcopy(_legacy_frame())
     chains = normalize_bhavcopy_options(frame, as_of=date(2023, 1, 2))
-    # STO (RELIANCE) and IDO (NIFTY) both yield option chains; FUTSTK is dropped.
     assert set(chains) == {"RELIANCE", "NIFTY"}
     chain = chains["RELIANCE"]
     assert chain.market == "india"
-    # Legacy frames have no UndrlygPric, so spot is unresolved here (commit 2).
     assert chain.spot is None
     rights = {contract.right for contract in chain.contracts}
     assert rights == {"call", "put"}
@@ -91,7 +84,6 @@ def test_spot_prices_fill_spot_when_underlying_missing() -> None:
         frame, as_of=date(2023, 1, 2), spot_prices={"RELIANCE": 2600.0}
     )
     assert chains["RELIANCE"].spot == 2600.0
-    # NIFTY has no cash close (index) -> stays None.
     assert chains["NIFTY"].spot is None
 
 
@@ -108,7 +100,6 @@ def test_load_bhavcopy_chains_legacy_uses_injected_cash_closes() -> None:
     )
     assert chains["RELIANCE"].spot == 2600.0
 
-    # Missing cash mapping leaves spot unresolved.
     chains_none = load_bhavcopy_chains(
         date(2023, 1, 2), fetcher=fetcher, cash_fetcher=lambda _d: {}
     )
@@ -124,7 +115,6 @@ def test_load_bhavcopy_chains_udiff_unaffected_by_cash_fetcher() -> None:
         calls.append(d)
         return {"RELIANCE": 9999.0}
 
-    # 2026-07-08 is post-UDiff: spot comes from UndrlygPric, cash_fetcher unused.
     chains = load_bhavcopy_chains(
         date(2026, 7, 8), fetcher=lambda _d: udiff, cash_fetcher=cash_fetcher
     )
@@ -139,7 +129,6 @@ _TIME_YEARS = 30 / 365.25
 
 
 def _iv_frame(vol: float = 0.30, spot: float = 100.0) -> pd.DataFrame:
-    """A synthetic UDiff frame whose ATM call/put are priced with ``vol``."""
     rows = []
     for right in ("CE", "PE"):
         price = black_scholes_price(
@@ -170,7 +159,6 @@ def _iv_frame(vol: float = 0.30, spot: float = 100.0) -> pd.DataFrame:
                 "NewBrdLotQty": 500,
             }
         )
-    # A dead row (no OI, no volume) that must be skipped by IV derivation.
     rows.append(
         {
             "TradDt": _TRAD_DT,
@@ -199,10 +187,8 @@ def test_derived_iv_round_trips_known_vol() -> None:
     contracts = {c.strike: c for c in chains["ABC"].contracts if c.right == "call"}
     atm = contracts[100.0]
     assert atm.iv == pytest.approx(0.30, abs=1e-3)
-    # Greeks populated alongside a found IV.
     assert atm.delta is not None and 0 < atm.delta < 1
     assert atm.gamma is not None and atm.vega is not None
-    # Dead row skipped -> no IV.
     assert contracts[130.0].iv is None
     assert contracts[130.0].delta is None
 
@@ -223,7 +209,6 @@ def test_metrics_use_bhavcopy_derived_iv() -> None:
 
 def test_risk_free_rate_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SCREENER_INDIA_RISK_FREE_RATE", "0.10")
-    # Price the frame at rate 0.065 but invert at 0.10 -> IV shifts off 0.30.
     chains = normalize_bhavcopy_options(_iv_frame(vol=0.30), as_of=date(2024, 1, 1))
     atm = next(
         c for c in chains["ABC"].contracts if c.right == "call" and c.strike == 100.0

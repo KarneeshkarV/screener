@@ -1,5 +1,3 @@
-"""Direction + strength classification for unusual-volume events."""
-
 from __future__ import annotations
 
 from typing import Literal
@@ -9,7 +7,6 @@ Direction = Literal[
 ]
 Strength = Literal["MODERATE", "HIGH", "EXTREME"]
 
-# Canonical ordering of strength tiers (weakest -> strongest).
 STRENGTH_RANK: dict[str, int] = {"MODERATE": 1, "HIGH": 2, "EXTREME": 3}
 
 
@@ -20,15 +17,6 @@ def classify_direction(
     close: float,
     prev_close: float,
 ) -> Direction:
-    """Tag a high-volume bar as BUYING / SELLING / CHURN / REVERSAL.
-
-    Rules (in priority order):
-      • REVERSAL — gap > 2% but bar closes opposite the gap direction.
-      • CHURN    — |daily change| < 1%; volume spike without resolution.
-      • BUYING   — close > open AND close in upper third of day's range.
-      • SELLING  — close < open AND close in lower third of day's range.
-      • Otherwise CHURN (mid-range close on a directionless bar).
-    """
     rng = max(high - low, 1e-9)
     if prev_close > 0:
         gap = (open_px - prev_close) / prev_close
@@ -47,7 +35,6 @@ def classify_direction(
 
 
 def classify_strength(rvol: float, z: float) -> Strength:
-    """Return the strongest tier the event qualifies for."""
     if rvol >= 5.0 or z >= 3.5:
         return "EXTREME"
     if rvol >= 3.0 or z >= 2.5:

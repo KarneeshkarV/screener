@@ -1,5 +1,3 @@
-"""Small shared helpers for bounded parallel fan-out."""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
@@ -41,7 +39,6 @@ def parallel_map(
     drop_none: bool = True,
     on_error: OnError = "raise",
 ) -> list[R] | list[R | None]:
-    """Apply ``fn`` to ``items`` concurrently and collect results in input order."""
     results: list[R | None] = []
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [pool.submit(fn, item) for item in items]

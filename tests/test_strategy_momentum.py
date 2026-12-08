@@ -1,5 +1,3 @@
-"""Unit tests for the Jegadeesh-Titman 12-1 momentum strategy."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -38,7 +36,6 @@ def _ohlcv(close: pd.Series, volume: float) -> pd.DataFrame:
 
 
 def _trend(start: float, daily_growth: float, volume: float) -> pd.DataFrame:
-    """A clean geometric trend so 12-1 momentum has a deterministic sign/size."""
     close = pd.Series(start * (1.0 + daily_growth) ** np.arange(_N), index=_INDEX)
     return _ohlcv(close, volume)
 
@@ -50,12 +47,9 @@ def _trend_then_crash(
     crash_end_price: float,
     volume: float,
 ) -> pd.DataFrame:
-    """Strong trend that collapses late so price sits below SMA200 while 12-1
-    momentum can still be positive (formation ends before the crash leg)."""
     close = start * (1.0 + daily_growth) ** np.arange(_N)
     pre = close[crash_start - 1]
     crash_len = _N - crash_start
-    # Linear drop to crash_end_price over the crash window.
     close[crash_start:] = np.linspace(pre, crash_end_price, crash_len + 1)[1:]
     return _ohlcv(pd.Series(close, index=_INDEX), volume)
 
@@ -122,7 +116,6 @@ def test_strategy_registered() -> None:
 def test_momentum_score_is_causal() -> None:
     close = pd.Series(np.linspace(100.0, 200.0, _N), index=_INDEX)
     mom = momentum_12_1_score(close)
-    # Undefined until 252 prior closes exist.
     assert mom.iloc[:252].isna().all()
     t = 300
     expected = close.iloc[t - 21] / close.iloc[t - 252] - 1.0
@@ -130,9 +123,6 @@ def test_momentum_score_is_causal() -> None:
 
 
 def test_momentum_selects_high_momentum_over_liquidity() -> None:
-    # WIN has the strongest trend but the LOWEST volume; a dollar-volume ranker
-    # would skip it. The factor ranker must pick it. FLAT/LOSE have non-positive
-    # momentum and are excluded by the entry gate.
     data = {
         "WIN": _trend(50.0, 0.0018, volume=5_000.0),
         "MID": _trend(50.0, 0.0008, volume=900_000.0),
@@ -152,11 +142,6 @@ def test_momentum_selects_high_momentum_over_liquidity() -> None:
 
 
 def test_trend_filter_skips_crashed_winner() -> None:
-    """Highest 12-1 name can still have positive mom after a crash, but sits
-    below SMA200 — pure momentum buys it; dual-momentum picks the intact trend.
-    """
-    # CRASH: steeper pre-crash growth than STEADY so 12-1 stays larger through
-    # ~t=309, then collapses under its 200-day average. STEADY never breaks SMA.
     crash = _trend_then_crash(
         start=50.0,
         daily_growth=0.0025,
@@ -167,7 +152,6 @@ def test_trend_filter_skips_crashed_winner() -> None:
     steady = _trend(50.0, 0.0010, volume=900_000.0)
     spy = _trend(400.0, 0.0005, volume=1_000_000.0)
 
-    # Window where CRASH still leads on mom_12_1 but is already below SMA200.
     t = 300
     crash_close = crash["close"]
     steady_close = steady["close"]
@@ -181,8 +165,6 @@ def test_trend_filter_skips_crashed_winner() -> None:
 
     data = {"CRASH": crash, "STEADY": steady, "SPY": spy}
     tickers = ("CRASH", "STEADY")
-    # End before CRASH's 12-1 score falls below STEADY (~t=310) so pure ranking
-    # is unambiguous for the whole span.
     start = _INDEX[290].date()
     end = _INDEX[309].date()
 
@@ -207,7 +189,6 @@ def test_trend_filter_skips_crashed_winner() -> None:
 
 
 def test_riskadj_score_penalizes_volatility() -> None:
-    """Same drift, higher noise => lower mom/vol rank_score."""
     calm = _series_with_noise(growth=0.0015, noise=0.002)
     wild = _series_with_noise(growth=0.0015, noise=0.040)
     t = 300
@@ -215,7 +196,6 @@ def test_riskadj_score_penalizes_volatility() -> None:
     _, _, wild_score = risk_adjusted_momentum(wild)
     calm_mom = momentum_12_1_score(calm).iloc[t]
     wild_mom = momentum_12_1_score(wild).iloc[t]
-    # Formation returns are similar; risk-adj must still prefer calm.
     assert calm_mom > 0 and wild_mom > 0
     assert calm_score.iloc[t] > wild_score.iloc[t]
 
@@ -227,9 +207,6 @@ def _series_with_noise(growth: float, noise: float) -> pd.Series:
 
 
 def test_riskadj_prefers_calm_winner_over_wild_winner() -> None:
-    """Raw mom would pick the wild high-momentum name; risk-adj picks calm."""
-    # WILD: steeper growth + huge noise → high raw mom, mediocre mom/vol.
-    # CALM: solid growth + tiny noise → slightly lower mom, much higher mom/vol.
     wild = _ohlcv(_series_with_noise(growth=0.0022, noise=0.045), volume=900_000.0)
     calm = _ohlcv(_series_with_noise(growth=0.0014, noise=0.002), volume=900_000.0)
     flat = _trend(50.0, 0.0, volume=900_000.0)

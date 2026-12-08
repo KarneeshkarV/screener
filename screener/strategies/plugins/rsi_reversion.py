@@ -1,5 +1,3 @@
-"""RSI reversion: buy when RSI crosses above 30, sell when it crosses below 70."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -24,9 +22,6 @@ def strat_rsi_reversion(df: pd.DataFrame) -> list[ResearchTrade]:
     return _walk(entries, exits, close, df["date"].values)
 
 
-# The rule now lives here once, as the expression both the backtester and the
-# pine_runner evaluate. The function above is kept unregistered as the
-# reference body that tests/test_bucket_a_parity.py compares against.
 register_expression_strategy(
     "rsi_reversion",
     entry="crossover(rsi(close, 14), 30)",

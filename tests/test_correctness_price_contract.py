@@ -1,5 +1,3 @@
-"""Explicit adjustment contracts and incomplete overlap regressions."""
-
 from datetime import date
 from types import SimpleNamespace
 

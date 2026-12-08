@@ -1,5 +1,3 @@
-"""Retry and circuit-breaker helpers for external data providers."""
-
 from __future__ import annotations
 
 import logging
@@ -31,7 +29,6 @@ _PROVIDER_RATES_LOCK = Lock()
 
 
 def redact_secrets(text: str) -> str:
-    """Mask credential-bearing query parameters in log/error text."""
     return _SECRET_PARAM_RE.sub(r"\1=***", text)
 
 
@@ -51,8 +48,7 @@ class CircuitBreakerConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
 
-class CircuitOpenError(RuntimeError):
-    """Raised when a provider's circuit breaker is open."""
+class CircuitOpenError(RuntimeError): ...
 
 
 class CircuitBreaker:
@@ -89,8 +85,6 @@ _BREAKERS_LOCK = Lock()
 
 
 class ProviderRateLimiter:
-    """Thread-safe per-provider minimum-interval rate limiter."""
-
     def __init__(self) -> None:
         self._next_allowed: dict[str, float] = {}
         self._lock = Lock()
@@ -119,7 +113,6 @@ _RATE_LIMITER = ProviderRateLimiter()
 
 
 def set_provider_rates(rates: Mapping[str, float] | None = None) -> None:
-    """Override provider request rates; ``None`` restores the defaults."""
     configured = DEFAULT_PROVIDER_RATES if rates is None else rates
     if any(rate <= 0 for rate in configured.values()):
         raise ValueError("provider rates must be greater than zero")
@@ -183,7 +176,6 @@ def call_with_resilience(
     clock: Callable[[], float] = time.monotonic,
     rate_limiter: ProviderRateLimiter | None = _RATE_LIMITER,
 ) -> T:
-    """Call an external provider with retries and a provider-level circuit."""
     config = retry or RetryConfig()
     breaker = get_breaker(provider)
     try:
@@ -200,7 +192,7 @@ def call_with_resilience(
             rate_limiter.wait(provider, rate, clock=clock, sleep=sleep)
         try:
             result = func()
-        except Exception as exc:  # noqa: BLE001 — provider-agnostic retry wrapper; specific types live at the call site
+        except Exception as exc:
             last_exc = exc
             is_429 = _is_http_429(exc)
             if not is_429:

@@ -1,11 +1,3 @@
-"""Contract tests for the package's public surface.
-
-``screener.api`` is what an outside codebase imports, so the properties pinned
-here are the ones a consumer would notice breaking: the exported names, the
-laziness of ``import screener``, the no-side-effect default, and the fact that
-nothing internal imports the facade back.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -26,8 +18,6 @@ from screener.screen_workflow import ScreenMode, ScreenOutcome, ScreenRequest, S
 _ROOT = Path(__file__).resolve().parents[1]
 
 _PUBLIC_NAMES = {
-    # The bar path's own vocabulary: the gates a screen applies, the interval
-    # it runs at, and the two refusals a caller has to be able to catch.
     "DEFAULT_INTERVAL",
     "IntervalNotScreenableError",
     "StrategyProfile",
@@ -46,7 +36,6 @@ _PUBLIC_NAMES = {
 
 
 def test_package_reexports_the_documented_public_names() -> None:
-    """Every name in the contract resolves through the lazy ``__getattr__``."""
     for name in _PUBLIC_NAMES:
         assert getattr(screener, name) is getattr(api, name)
     assert set(api.__all__) == _PUBLIC_NAMES
@@ -55,7 +44,7 @@ def test_package_reexports_the_documented_public_names() -> None:
 
 def test_unknown_attribute_still_raises_attribute_error() -> None:
     with pytest.raises(AttributeError, match="no attribute 'nope'"):
-        screener.nope  # type: ignore[attr-defined]
+        screener.nope
 
 
 def test_version_is_exposed() -> None:
@@ -64,12 +53,6 @@ def test_version_is_exposed() -> None:
 
 
 def test_bare_import_pulls_in_neither_pandas_nor_the_scanner() -> None:
-    """``import screener`` must stay free for transitive dependants.
-
-    An eager re-export in ``__init__`` would put pandas on the import path of
-    every consumer, including ones that only read ``__version__``. Run in a
-    subprocess because pytest has already imported pandas in this one.
-    """
     probe = (
         "import sys; import screener; "
         "print('pandas' in sys.modules, 'screener.scanner' in sys.modules)"
@@ -84,13 +67,6 @@ def test_bare_import_pulls_in_neither_pandas_nor_the_scanner() -> None:
 
 
 def test_bare_import_does_not_pay_for_importlib_metadata() -> None:
-    """A bare ``import screener`` must not import ``importlib.metadata``.
-
-    Resolving ``__version__`` eagerly would pull in ``importlib.metadata``
-    and ``email.message``, about 20 ms on every import of the package, so
-    the lookup stays behind the lazy ``__getattr__``. Run in a subprocess
-    because pytest has already imported ``importlib.metadata`` in this one.
-    """
     probe = "import sys; import screener; print('importlib.metadata' in sys.modules)"
     result = subprocess.run(
         [sys.executable, "-c", probe],
@@ -102,7 +78,6 @@ def test_bare_import_does_not_pay_for_importlib_metadata() -> None:
 
 
 def test_py_typed_marker_ships_with_the_package() -> None:
-    """Without it, a downstream mypy reads every import as ``Any``."""
     assert (_ROOT / "screener" / "py.typed").is_file()
 
 
@@ -114,7 +89,6 @@ def test_list_helpers_report_the_real_registries() -> None:
 
 
 def _capture_request(monkeypatch: pytest.MonkeyPatch) -> list[ScreenRequest]:
-    """Swap the workflow for a recorder, so no scan or network is attempted."""
     seen: list[ScreenRequest] = []
 
     def fake_workflow(request: ScreenRequest) -> ScreenOutcome:
@@ -135,12 +109,6 @@ def _capture_request(monkeypatch: pytest.MonkeyPatch) -> list[ScreenRequest]:
 def test_screen_defaults_are_side_effect_free(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``persist=False`` must select the workflow's no-write path.
-
-    ``output_csv=True`` is what makes ``run_screen_workflow`` return before the
-    history insert and the report render, so an embedded call touches neither
-    ``~/.screener/history.db`` nor the filesystem.
-    """
     seen = _capture_request(monkeypatch)
     api.screen()
     (request,) = seen
@@ -150,7 +118,6 @@ def test_screen_defaults_are_side_effect_free(
 
 
 def test_screen_defaults_match_the_cli(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Drift here would make the library and the CLI disagree silently."""
     seen = _capture_request(monkeypatch)
     api.screen()
     (request,) = seen
@@ -175,7 +142,6 @@ def test_persist_selects_the_recording_path(
 def test_a_single_criterion_string_is_accepted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``criteria="ema"`` is the obvious call; it must not iterate the string."""
     seen = _capture_request(monkeypatch)
     api.screen(criteria="ema")
     (request,) = seen
@@ -183,7 +149,6 @@ def test_a_single_criterion_string_is_accepted(
 
 
 def test_report_path_without_persist_is_rejected() -> None:
-    """Silently dropping the report would look like a broken render."""
     with pytest.raises(ValueError, match="requires persist=True"):
         api.screen(report_path="out.html")
 
@@ -212,12 +177,6 @@ def _module_scope_imports(path: Path) -> set[str]:
 
 
 def test_nothing_internal_imports_the_public_facade() -> None:
-    """``api.py`` is the outermost layer: it calls in, nothing calls back out.
-
-    An internal module importing it would invert the layering and risk a cycle
-    through ``screener/__init__.py``. Internal code should import the concrete
-    module (``screener.screen_workflow``) instead.
-    """
     offenders: list[str] = []
     for path in (_ROOT / "screener").rglob("*.py"):
         if path.name in {"api.py", "__init__.py"}:
@@ -228,14 +187,12 @@ def test_nothing_internal_imports_the_public_facade() -> None:
 
 
 def test_api_does_not_import_click_adapters() -> None:
-    """The library seam must not depend on the CLI layer."""
     imports = _module_scope_imports(_ROOT / "screener" / "api.py")
     assert not {m for m in imports if m.startswith("screener.commands")}
     assert "click" not in imports
 
 
 def test_screen_outcome_carries_the_frame() -> None:
-    """``outcome.df`` is the documented result handle in both modes."""
     outcome = ScreenOutcome(
         mode=ScreenMode.CSV,
         market="us",
@@ -249,7 +206,6 @@ def test_screen_outcome_carries_the_frame() -> None:
 
 
 def test_public_dataclasses_stay_frozen() -> None:
-    """Consumers may hash and share requests; mutation would surprise them."""
     request = ScreenRequest(
         market="us",
         criteria_names=("ema",),
@@ -262,7 +218,7 @@ def test_public_dataclasses_stay_frozen() -> None:
         report_path=None,
     )
     with pytest.raises(Exception):
-        request.market = "india"  # type: ignore[misc]
+        request.market = "india"
 
 
 def test_dir_lists_the_public_surface() -> None:
@@ -273,7 +229,6 @@ def test_dir_lists_the_public_surface() -> None:
 def test_screen_forwards_strict_timeout_and_retries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The freshness/timeout knobs reach the request untouched."""
     seen = _capture_request(monkeypatch)
     api.screen(strict=True, timeout=7.5, retries=2)
     (request,) = seen
@@ -299,7 +254,6 @@ def _signals_outcome() -> ScreenOutcome:
             "ticker": ["NSE:AAA", "NSE:BBB", "NSE:CCC", "NSE:DDD"],
             "name": ["AAA", "BBB", "CCC", "DDD"],
             "setup_score": [91.5, 80.0, None, 70.0],
-            # DDD's non-positive close is a data hole, not a real price.
             "close": [10.0, 0.0, 55.0, -3.0],
         }
     )
@@ -323,7 +277,6 @@ def test_signals_ranks_rows_and_maps_frame_columns() -> None:
         ("NSE:DDD", 4),
     ]
     assert [r.score for r in rows] == [91.5, 80.0, None, 70.0]
-    # NULL and non-positive closes become None, never 0.0.
     assert [r.close for r in rows] == [10.0, None, 55.0, None]
 
 
@@ -344,16 +297,10 @@ def test_signals_tolerates_missing_columns() -> None:
 def test_signal_row_is_frozen() -> None:
     (row, *_rest) = _signals_outcome().signals()
     with pytest.raises(Exception):
-        row.rank = 99  # type: ignore[misc]
+        row.rank = 99
 
 
 def test_signals_are_consumable_without_pandas() -> None:
-    """A consumer reading the rows must not need pandas at all.
-
-    Serialize the rows to JSON, hand them to a fresh interpreter that never
-    imports pandas, and read every field there. If signals() leaked a pandas
-    or numpy scalar this would fail on the dump or the attribute reads.
-    """
     rows = [
         {"ticker": r.ticker, "rank": r.rank, "score": r.score, "close": r.close}
         for r in _signals_outcome().signals()
@@ -373,7 +320,7 @@ def test_signals_are_consumable_without_pandas() -> None:
         check=True,
     )
     lines = result.stdout.strip().splitlines()
-    assert len(lines) == 5  # one line per row plus the pandas flag
+    assert len(lines) == 5
     assert json.loads(lines[-1].lower()) is False
     assert lines[0].split()[0] == "NSE:AAA"
 
@@ -386,12 +333,6 @@ def test_stale_data_error_is_exported_and_raises() -> None:
 
 
 def test_signals_skips_identity_less_rows_and_keeps_ranks_dense() -> None:
-    """A row with no ticker cannot be traded, so it must not reach a consumer.
-
-    Emitting ``ticker=""`` would hand a caller a rank and a price for a name it
-    cannot place an order in. Ranks are assigned after the skip so they stay
-    dense and 1-based rather than leaving a hole where the bad row was.
-    """
     outcome = ScreenOutcome(
         mode=ScreenMode.CSV,
         market="india",

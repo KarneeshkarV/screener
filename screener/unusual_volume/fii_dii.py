@@ -1,17 +1,3 @@
-"""Market-wide FII/DII net-flow overlay.
-
-NSE publishes a single market-wide FII and DII provisional figure per trading
-day (no per-symbol breakdown, current day only). We fetch today's record,
-append it to an accumulating panel (``~/.screener/panels/fii_dii.parquet``),
-derive 5-day net / trend metrics from the accumulated history, and broadcast
-the *same* values onto every event in the scan (they are market-level signals,
-not per-symbol).
-
-Because NSE has no historical FII/DII archive on this endpoint, the 5d/trend
-metrics are partial/None until enough daily runs accumulate (≥5 rows for the
-5-day sums, ≥20 for the trend baseline). This is expected cold-start behaviour.
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -49,7 +35,6 @@ def _as_float(value: object) -> float | None:
 
 
 def parse_fii_dii(raw: list, as_of: date) -> dict | None:
-    """Reduce the 2-row NSE payload to {date, fii_net, dii_net}."""
     if not raw:
         return None
     fii_net: float | None = None
@@ -76,7 +61,6 @@ _METRIC_COLUMNS = ("fii_5d_net", "dii_5d_net", "fii_trend")
 
 
 def fii_dii_metric_series(panel: pd.DataFrame) -> pd.DataFrame:
-    """Return live-equivalent FII/DII metrics indexed by normalized date."""
     if panel is None or panel.empty:
         return pd.DataFrame(columns=_METRIC_COLUMNS)
     df = panel.copy()
@@ -97,12 +81,6 @@ def fii_dii_metric_series(panel: pd.DataFrame) -> pd.DataFrame:
         dii_5d = float(dii.tail(5).sum()) if not dii.empty else None
         fii_trend: float | None = None
         if len(fii) >= 5:
-            # Normalize by the average *magnitude* of the prior 20 sessions,
-            # not their signed mean. Dividing by a signed baseline flips the
-            # sign when FIIs are net sellers: -3000 / -1000 would read as +3.0
-            # even though selling accelerated, and a +2000 buying reversal
-            # would read as -2.0. The absolute baseline also keeps the ratio
-            # finite when inflows and outflows would otherwise cancel to zero.
             baseline_abs = float(fii.iloc[:-1].tail(20).abs().mean())
             today = float(fii.iloc[-1])
             if baseline_abs != 0.0 and not pd.isna(baseline_abs):
@@ -119,7 +97,6 @@ def fii_dii_metric_series(panel: pd.DataFrame) -> pd.DataFrame:
 
 
 def compute_fii_dii_metrics(panel: pd.DataFrame, as_of: date) -> dict:
-    """Derive fii_5d_net / dii_5d_net / fii_trend from the accumulated panel."""
     empty = {"fii_5d_net": None, "dii_5d_net": None, "fii_trend": None}
     metrics = fii_dii_metric_series(panel)
     if metrics.empty:
@@ -138,7 +115,6 @@ def compute_fii_dii_metrics(panel: pd.DataFrame, as_of: date) -> dict:
 def overlay_fii_dii(
     events: list[Event], as_of: date, *, refresh: bool = False
 ) -> dict | None:
-    """Fetch + persist today's FII/DII, broadcast metrics onto every event."""
     raw = fetch_fii_dii_today(refresh=refresh)
     record = parse_fii_dii(raw, as_of) if raw else None
     panel: pd.DataFrame

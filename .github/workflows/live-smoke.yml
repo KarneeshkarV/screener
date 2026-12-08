@@ -1,13 +1,9 @@
 name: Live smoke
 
-# Nightly canary against the real data providers (yfinance, TradingView, NSE).
-# The main CI suite is fully offline against stubs, so upstream API breakage
-# only shows up here. Each provider gets its own step so a red run points at
-# what broke.
 
 on:
   schedule:
-    - cron: "30 2 * * 1-5" # 02:30 UTC on weekdays (markets closed, data settled)
+    - cron: "30 2 * * 1-5"
   workflow_dispatch:
 
 jobs:

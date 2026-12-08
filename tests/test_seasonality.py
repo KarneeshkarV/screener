@@ -30,7 +30,6 @@ def _bars_from_close(close: pd.Series) -> pd.DataFrame:
 
 
 def _monthly_pattern_close(start: str = "2021-01-01", end: str = "2023-12-31"):
-    """Close held constant within each month; +10% in Jan, -5% in Feb."""
     idx = pd.bdate_range(start, end)
     factors = {1: 1.10, 2: 0.95}
     levels = []
@@ -50,7 +49,6 @@ def test_monthly_stats_known_pattern():
     by_label = {s.label: s for s in report.monthly}
 
     jan = by_label["Jan"]
-    # First January (2021) has no prior month-end, so only 2022/2023 count.
     assert jan.count == 2
     assert jan.mean == pytest.approx(0.10)
     assert jan.median == pytest.approx(0.10)
@@ -87,7 +85,6 @@ def test_day_of_week_known_pattern():
 
 def test_turn_of_month_known_pattern():
     idx = pd.bdate_range("2022-01-03", "2022-12-30")
-    # Independently mark the last 3 + first 3 trading days of each month.
     mask = pd.Series(False, index=idx)
     dates = pd.Series(idx, index=idx)
     for _, group in dates.groupby(idx.to_period("M")):
@@ -104,7 +101,6 @@ def test_turn_of_month_known_pattern():
     other = by_label[OTHER_DAYS_LABEL]
     assert tom.mean == pytest.approx(0.005, rel=1e-9)
     assert tom.win_rate == pytest.approx(1.0)
-    # First trading day's return is dropped by pct_change.
     assert tom.count == int(mask.sum()) - 1
     assert other.mean == pytest.approx(0.0, abs=1e-12)
     assert other.count == int((~mask).sum())

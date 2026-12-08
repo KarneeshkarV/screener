@@ -1,5 +1,3 @@
-"""Check exported portfolio P&L and actual fill dates against frozen bars."""
-
 from __future__ import annotations
 
 import json
@@ -11,7 +9,6 @@ from screener.symbols import tv_to_yf
 
 
 def verify_blog_backtests() -> None:
-    """Reject zero-volume fills or unreconciled ledgers in any completed cell."""
     root = Path(__file__).resolve().parent.parent / "reports/blog_momentum"
     checks = []
     bar_cache: dict[Path, pd.DataFrame] = {}

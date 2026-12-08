@@ -1,9 +1,3 @@
-"""Sector mapping for cross-sectional neutralization.
-
-Sectors are sourced from yfinance ``Ticker.info["sector"]`` with a long-lived
-on-disk cache. Unknown / missing sectors map to the bucket ``"UNKNOWN"``.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -18,14 +12,13 @@ from screener.symbols import tv_to_yf
 LOG = logging.getLogger(__name__)
 
 CACHE_DIR = Path.home() / ".screener" / "sectors"
-SECTOR_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60  # 30 days
+SECTOR_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60
 UNKNOWN_SECTOR = "UNKNOWN"
 
 InfoFetcher = Callable[[str], Mapping[str, Any]]
 
 
 def _cache_path(yf_symbol: str) -> Path:
-    # yfinance symbols can contain characters unsafe for filenames (e.g. ``^``).
     safe = yf_symbol.replace("/", "_").replace("\\", "_").replace(":", "_")
     return CACHE_DIR / f"{safe}.json"
 
@@ -69,9 +62,7 @@ def _resolve_one(
             return cached
     try:
         info = info_fetcher(yf_symbol)
-    except Exception as exc:  # noqa: BLE001 — provider failures -> UNKNOWN
-        # Not cached: a transient failure (e.g. a 429) must not pin UNKNOWN
-        # for the full cache TTL.
+    except Exception as exc:
         LOG.debug("sector lookup failed for %s: %s", yf_symbol, exc)
         return UNKNOWN_SECTOR
     raw = info.get("sector") if isinstance(info, Mapping) else None
@@ -88,18 +79,8 @@ def sector_by_ticker(
     use_cache: bool = True,
     info_fetcher: InfoFetcher | None = None,
 ) -> dict[str, str]:
-    """Return ``{input_ticker: sector}`` for each ticker.
-
-    Tickers may be TradingView-style (``NSE:RELIANCE``) or bare symbols; they are
-    converted to yfinance form via :func:`screener.symbols.tv_to_yf` for the
-    lookup key. The returned map is keyed by the *input* ticker strings so it
-    lines up with rolling-backtest matrix columns.
-
-    Missing / unfetchable sectors are bucketed as ``"UNKNOWN"``.
-    """
     fetcher = info_fetcher or _default_info_fetcher
     out: dict[str, str] = {}
-    # Dedupe yfinance lookups when multiple TV symbols map to the same YF symbol.
     yf_to_sector: dict[str, str] = {}
     for raw in tickers:
         ticker = raw.strip()

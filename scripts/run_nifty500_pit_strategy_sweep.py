@@ -84,12 +84,6 @@ METRIC_KEYS = (
 
 
 def configure_fmp_sources() -> None:
-    """Force FMP for prices and load ``FMP_API_KEY`` from the project ``.env``.
-
-    ``SCREENER_PRICE_PROVIDER=fmp`` selects :class:`FMPPriceFetcher` with no
-    yfinance primary. Fundamentals are selected per request via
-    ``fundamentals_provider='fmp'``.
-    """
     import os
 
     from screener.config import load_env_file
@@ -99,7 +93,6 @@ def configure_fmp_sources() -> None:
 
 
 def window_start(years: int, end: date = END_DATE) -> date:
-    """CLI-identical trailing window: ``end - 365 * years`` calendar days."""
     return end - timedelta(days=365 * int(years))
 
 
@@ -220,7 +213,6 @@ def expression_strategy_names() -> list[str]:
 
 
 def signal_variants() -> list[dict[str, Any]]:
-    """Overlays that change the prepared panel. Each one rebuilds signals."""
     return [
         {"variant": "gates_default", "request": {}},
         {"variant": "sector_neutral", "request": {"sector_neutral": True}},
@@ -275,7 +267,6 @@ def signal_variants() -> list[dict[str, Any]]:
 
 
 def book_overlays() -> list[tuple[str, dict[str, Any]]]:
-    """One-at-a-time book overlays at hold 20, top 10."""
     return [
         (
             "sizing_reinvested_equal_slot",
@@ -432,12 +423,6 @@ def book_overlays() -> list[tuple[str, dict[str, Any]]]:
 
 
 def book_jobs(signal_variant: str) -> list[dict[str, Any]]:
-    """Book-config jobs that reuse one prepared panel.
-
-    Default-gate prepares sweep hold x top plus one-at-a-time overlays at
-    the CLI default of hold=20, top=10. Overlay prepares keep hold/top fixed
-    so the gate change is the only moving piece.
-    """
     jobs: list[dict[str, Any]] = []
     if signal_variant == "gates_default":
         for hold in HOLDS:
@@ -524,7 +509,6 @@ _CLI_BY_FIELD = {
 
 
 def fields_to_cli(fields: dict[str, Any]) -> list[str]:
-    """Turn an overlay dict into `backtest-rolling` flags."""
     flags: list[str] = []
     for key, value in fields.items():
         if key == "adv_window_was_explicit":
@@ -598,7 +582,6 @@ BASELINE_CLI = (
 
 
 def build_config_catalog() -> dict[str, Any]:
-    """Overlay name -> CLI flags, for the HTML config tab."""
     overlays: list[dict[str, Any]] = [
         {
             "name": "rank_exit_weekly",
@@ -763,7 +746,6 @@ def result_record(
 
 
 def sweep_signal_unit(payload: dict[str, Any]) -> dict[str, Any]:
-    """One strategy + one gate variant: prepare once, then every year/book job."""
     from screener.backtester.rolling_simulation import (
         prepare_rolling_backtest,
         run_prepared_rolling_backtest,
@@ -842,7 +824,7 @@ def sweep_signal_unit(payload: dict[str, Any]) -> dict[str, Any]:
                             f"prepared panel does not support book update {job['variant']}"
                         )
                     result = run_prepared_rolling_backtest(sliced, cfg)
-                except Exception as exc:  # noqa: BLE001 - sweep must continue
+                except Exception as exc:
                     error = f"{type(exc).__name__}: {exc}"
                     failed += 1
                 record = result_record(
@@ -870,7 +852,7 @@ def sweep_signal_unit(payload: dict[str, Any]) -> dict[str, Any]:
             "elapsed": round(time.time() - t0, 1),
             "error": None,
         }
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return {
             "strategy": strategy,
             "signal_variant": signal_variant,
@@ -902,7 +884,6 @@ def planned_units(strategies: list[str], smoke: bool) -> list[dict[str, Any]]:
 
 
 def warm_price_cache() -> str:
-    """Fetch the 5-year Nifty 500 PIT panel once so workers hit parquet."""
     configure_fmp_sources()
     from screener.backtester.rolling_simulation import prepare_rolling_backtest
     from screener.backtester.workflow import resolve_backtest_run
@@ -1060,7 +1041,6 @@ def build_markdown(rows: list[dict[str, Any]], universe_note: str) -> str:
     for beats, name, marks in beat_rows:
         lines.append(f"| `{name}` | {beats}/5 | " + " | ".join(marks) + " |")
 
-    # Hold lever on 5y, top=10
     lines += [
         "",
         "## Hold-period lever (5y, top 10, gates default)",
@@ -1260,7 +1240,6 @@ def build_csv(rows: list[dict[str, Any]]) -> str:
 
 
 def build_html(rows: list[dict[str, Any]], universe_note: str) -> str:
-    """Copy the static FMP sweep viewer. Rows live in results.csv next to it."""
     _ = (rows, universe_note)
     viewer = Path(__file__).resolve().parent / "nifty500_pit_sweep_viewer.html"
     return viewer.read_text()
@@ -1375,7 +1354,7 @@ def main() -> int:
                 unit = futs[fut]
                 try:
                     result = fut.result()
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     result = {
                         "strategy": unit["strategy"],
                         "signal_variant": unit["signal_variant"],

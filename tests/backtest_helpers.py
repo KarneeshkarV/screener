@@ -1,5 +1,3 @@
-"""Test helpers that drive the production single-position execution path."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -17,8 +15,6 @@ from screener.backtester.portfolio import Portfolio
 
 @dataclass(frozen=True)
 class SingleTickerResult:
-    """The production ledger and any entry-construction warning."""
-
     trades: tuple[Trade, ...]
     warning: str | None
     cash: float
@@ -26,7 +22,6 @@ class SingleTickerResult:
 
     @property
     def trade(self) -> Trade | None:
-        """Return the final closed trade for single-full-exit test cases."""
         return self.trades[-1] if self.trades else None
 
 
@@ -39,7 +34,6 @@ def simulate_single_ticker(
     ticker: str = "TEST",
     rank: int = 1,
 ) -> SingleTickerResult:
-    """Run one position through the production ``DayLoop`` and force-close path."""
     portfolio = Portfolio(
         cfg.initial_capital,
         slot_count=max(cfg.top, 1),

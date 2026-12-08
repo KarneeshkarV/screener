@@ -28,9 +28,6 @@ def _bars(n: int = 30, seed: int = 0) -> pd.DataFrame:
     )
 
 
-# ── indicator correctness ──────────────────────────────────────────
-
-
 def test_sma_matches_manual_mean():
     bars = _bars(10)
     node = parse("sma(close, 3)")
@@ -47,7 +44,6 @@ def test_ema_matches_pandas_ewm():
 
 
 def test_rsi_bounds_and_known_vector():
-    # Pure monotone up = RSI 100 after warmup; pure down = RSI 0.
     up = pd.DataFrame(
         {
             "open": np.arange(1, 21, dtype=float),
@@ -63,7 +59,6 @@ def test_rsi_bounds_and_known_vector():
 
     down = up.assign(close=up["close"].iloc[::-1].values)
     r2 = evaluate(parse("rsi(close, 14)"), down)
-    # strict down → all losses, no gains → RSI 0
     assert r2.iloc[-1] == pytest.approx(0.0, abs=1e-6)
 
 
@@ -82,7 +77,6 @@ def test_highest_lowest_window():
 def test_atr_length_14():
     bars = _bars(30, seed=3)
     out = evaluate(parse("atr(14)"), bars)
-    # first 13 are NaN (min_periods=14); values are positive after warmup
     assert out.iloc[:13].isna().all()
     assert (out.iloc[14:] > 0).all()
 
@@ -97,7 +91,6 @@ def test_supertrend_matches_the_registered_indicator():
         10,
         3.0,
     )
-    # The expression form and the strategy plugin must never disagree.
     assert np.array_equal(out.to_numpy(), expected.astype(float))
 
 
@@ -117,13 +110,9 @@ def test_supertrend_rejects_bad_arguments():
         evaluate(parse("supertrend(10, 0)"), bars)
 
 
-# ── no-lookahead properties ────────────────────────────────────────
-
-
 def test_rolling_is_causal():
     bars = _bars(20, seed=1)
     out = evaluate(parse("sma(close, 5)"), bars)
-    # Mutating a future bar must NOT change earlier values
     bars2 = bars.copy()
     bars2.iloc[15:, bars2.columns.get_loc("close")] += 1000
     out2 = evaluate(parse("sma(close, 5)"), bars2)
@@ -131,8 +120,6 @@ def test_rolling_is_causal():
 
 
 def test_crossover_only_uses_i_and_iminus1():
-    # Craft two series: fast and slow. A change at bar i-2 should not flip the
-    # crossover result at bar i.
     idx = pd.date_range("2024-01-01", periods=10, freq="D")
     fast = pd.Series([1, 1, 1, 1, 1, 2, 3, 4, 5, 6], index=idx, dtype=float)
     slow = pd.Series([2, 2, 2, 2, 3, 3, 3, 3, 3, 3], index=idx, dtype=float)
@@ -146,19 +133,12 @@ def test_crossover_only_uses_i_and_iminus1():
             "_slow": slow,
         }
     )
-    # Use close as fast, manually-built slow via sma(close, 1) equivalence for test
-    # Instead, evaluate crossover directly by injecting two DataFrames: build one
-    # with close=fast and another with close=slow, then evaluate both externally.
     a = evaluate(parse("close"), bars)
     b = bars["_slow"]
     from screener.backtester.pine import _crossover
 
     out = _crossover(a, b)
-    # First cross happens at index 6 (bar i=6): fast[6]=3>slow[6]=3? actually
-    # fast[6]=3 vs slow[6]=3 -> not strictly greater. Try at index 7:
-    # fast[7]=4 > slow[7]=3 True; prev fast[6]=3 <= slow[6]=3 True => crossover
     assert out.iloc[7] is np.True_ or out.iloc[7]
-    # Mutate bar i-2 (index 5) and confirm crossover at index 7 unchanged
     bars2 = bars.copy()
     bars2.iloc[5, bars2.columns.get_loc("close")] = 999.0
     a2 = evaluate(parse("close"), bars2)
@@ -176,12 +156,8 @@ def test_crossunder_symmetric():
     from screener.backtester.pine import _crossunder
 
     out = _crossunder(evaluate(parse("close"), bars), bars["_b"])
-    # bar 3: a=3<b=4 and prev a=5>=b=4 → True
     assert bool(out.iloc[3])
     assert not bool(out.iloc[2])
-
-
-# ── error handling ─────────────────────────────────────────────────
 
 
 def test_unknown_identifier_raises():
@@ -235,13 +211,10 @@ def test_length_must_be_positive_int_literal():
 
 
 def test_adj_close_alias_when_missing():
-    bars = _bars(5)  # no adj_close column
+    bars = _bars(5)
     out_adj = evaluate(parse("adj_close"), bars)
     out_close = evaluate(parse("close"), bars)
     pd.testing.assert_series_equal(out_adj, out_close, check_names=False)
-
-
-# ── composition / end-to-end expressions ───────────────────────────
 
 
 def test_composite_expression():

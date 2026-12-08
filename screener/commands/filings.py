@@ -1,5 +1,3 @@
-"""Click command group for the FMP-backed US SEC filings reader (US only)."""
-
 from __future__ import annotations
 
 import json
@@ -205,7 +203,6 @@ def filings_report(
 
     patterns = [p for p in sections if p.strip()]
 
-    # Default (no --section) and --list-sections both just list the sections.
     if list_sections or not patterns:
         _print_section_names(symbol, report)
         return

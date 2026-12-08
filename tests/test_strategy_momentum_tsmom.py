@@ -1,5 +1,3 @@
-"""Unit tests for 12-1 momentum confirmed by time-series momentum."""
-
 from __future__ import annotations
 
 from datetime import date
@@ -68,8 +66,6 @@ def test_trailing_return_does_not_skip_last_month() -> None:
 
 
 def test_rolled_over_winner_keeps_12_1_but_fails_short_tsmom() -> None:
-    # Rallies for 11 months, then gives back part of it in the last month: the
-    # 12-1 window still shows a big gain, the 1-month trailing return does not.
     up = 100.0 * 1.003 ** np.arange(_N)
     rolled = up.copy()
     rolled[-21:] = np.linspace(up[-22], up[-22] * 0.8, 21)

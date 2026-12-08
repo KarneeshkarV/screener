@@ -1,17 +1,3 @@
-"""The dividend yield column is one spelling everywhere it is used.
-
-``screen -c dividend`` returned zero rows on both markets for as long as the
-vendor had been retiring ``dividend_yield_recent``. The request still
-succeeded, every row came back with ``None`` in that field, and ``> 3``
-therefore matched nothing - so the screen reported "no candidates", which
-reads like an answer rather than like a broken screen.
-
-The spelling reaches four places that have to agree: the TradingView filter,
-the ranking recipe's declared columns, the scan's detail fetch list, and the
-display label. These tests pin that agreement, because a column named as a
-literal in only three of the four fails the same silent way.
-"""
-
 from __future__ import annotations
 
 from screener.criteria import resolve_criteria
@@ -31,7 +17,6 @@ def test_the_dividend_scorer_fetches_the_shared_column():
 
 
 def test_the_detail_fetch_includes_the_shared_column():
-    """``--detail`` must fetch the column the display is prepared to label."""
     assert DIVIDEND_YIELD_COLUMN in DETAIL_COLUMNS
 
 

@@ -53,7 +53,6 @@ def enrich_fundamentals(df: pd.DataFrame, market: str) -> pd.DataFrame:
 
 
 def _screen_symbols(df: pd.DataFrame) -> list[str]:
-    """Prefer ``name`` (TradingView scanner), fall back to ``ticker``."""
     if df.empty:
         return []
     if "name" in df.columns:
@@ -70,11 +69,6 @@ def enrich_days_to_earnings(
     as_of: date | None = None,
     provider: EarningsDatesProvider | None = None,
 ) -> pd.DataFrame:
-    """Attach a ``days_to_earnings`` column for final screen result rows.
-
-    Only the rows in *df* are queried (post-screen). Provider failures leave the
-    column as all-``None`` and log a warning rather than failing the screen.
-    """
     out = df.copy()
     out["days_to_earnings"] = None
     symbols = _screen_symbols(out)
@@ -104,7 +98,6 @@ def enrich_days_to_earnings(
             days.append(None)
         else:
             days.append(int((pd.Timestamp(nxt).normalize().date() - as_of_d).days))
-    # Object dtype keeps unknown as None rather than coercing to float NaN.
     out["days_to_earnings"] = pd.Series(days, index=out.index, dtype=object)
     return out
 
@@ -113,10 +106,6 @@ def filter_earnings_buffer(
     df: pd.DataFrame,
     buffer_days: int,
 ) -> pd.DataFrame:
-    """Drop rows whose ``days_to_earnings`` is known and ``<= buffer_days``.
-
-    Rows with unknown (null) earnings dates are kept.
-    """
     if buffer_days < 0:
         raise ValueError("buffer_days must be >= 0")
     if df.empty or "days_to_earnings" not in df.columns:

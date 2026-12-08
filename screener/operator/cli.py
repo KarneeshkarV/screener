@@ -1,8 +1,3 @@
-"""Click subcommand: ``screener operator-scan``.
-
-Wired into the existing ``main.py:cli`` group at import time.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -18,7 +13,6 @@ from .screen import label
 
 
 def register(cli_group: click.Group) -> None:
-    """Attach the ``operator-scan`` subcommand to ``cli_group``."""
     cli_group.add_command(operator_scan)
 
 

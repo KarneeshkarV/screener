@@ -73,7 +73,6 @@ def test_scanner_data_cache_refresh_bypasses_cache(tmp_path, monkeypatch):
 
 
 def test_as_of_round_trips_through_the_cache(tmp_path, monkeypatch):
-    """A cached entry reports its original fetch time, not the read time."""
     monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
     query = FakeQuery()
     kwargs = dict(
@@ -86,16 +85,12 @@ def test_as_of_round_trips_through_the_cache(tmp_path, monkeypatch):
     _, first_df, first_as_of = scanner_module._scanner_entry(query, **kwargs)
     _, second_df, second_as_of = scanner_module._scanner_entry(query, **kwargs)
 
-    assert query.calls == 1  # second call served from cache
+    assert query.calls == 1
     assert first_as_of == second_as_of
     assert first_df.equals(second_df)
-    # The sidecar really carries the timestamp, so it survives the parquet
-    # + JSON round-trip on disk.
     sidecar = json.loads(
         list((tmp_path / "tradingview_scanner").glob("*.json"))[0].read_text()
     )
-    # Full precision, not truncated to whole seconds: a truncated stamp reports
-    # the fetch as up to a second older than it was.
     assert sidecar[FETCHED_AT_META_KEY] == first_as_of.isoformat()
 
 
@@ -163,13 +158,6 @@ class EmptySuccessQuery:
 
 
 class FlakyThenHealthyQuery:
-    """Fails the whole first scan (all retries), returns data on the next scan.
-
-    ``call_with_resilience`` retries up to ``RetryConfig.attempts`` (default 3)
-    times within one scan, so a single transient raise would be retried away.
-    To model a real provider outage the first scan must exhaust every attempt.
-    """
-
     def __init__(self, fail_attempts: int = 3) -> None:
         self.calls = 0
         self._fail_attempts = fail_attempts
@@ -213,7 +201,6 @@ def test_failed_scan_is_not_cached(tmp_path, monkeypatch, caplog):
 def test_stale_scan_cache_is_served_when_tradingview_is_down(
     tmp_path, monkeypatch, caplog
 ):
-    """An expired entry beats an empty result when the provider is unreachable."""
     monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
     kwargs = dict(
         key_parts=("market", "filters", 100),
@@ -224,19 +211,17 @@ def test_stale_scan_cache_is_served_when_tradingview_is_down(
     healthy = FakeQuery()
     get_scanner_data_cached(healthy, cache_ttl=60, **kwargs)
 
-    # ttl_seconds=None makes every entry stale, so the next scan must refetch.
     down = RaisingQuery()
     with caplog.at_level(logging.WARNING, logger="screener.providers"):
         count, df = get_scanner_data_cached(down, cache_ttl=None, **kwargs)
 
-    assert down.calls > 0  # the live fetch really was attempted
+    assert down.calls > 0
     assert count == 2
     assert list(df["name"]) == ["AAA", "BBB"]
     assert "Serving stale tradingview_scanner cache data" in caplog.text
 
 
 def test_strict_scan_raises_instead_of_serving_stale(tmp_path, monkeypatch):
-    """strict=True refuses the arbitrarily old entry a default scan would use."""
     monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
     kwargs = dict(
         key_parts=("market", "filters", 100),
@@ -248,13 +233,11 @@ def test_strict_scan_raises_instead_of_serving_stale(tmp_path, monkeypatch):
 
     down = RaisingQuery()
     with pytest.raises(StaleDataError):
-        # One attempt keeps the outage test free of retry backoff sleeps.
         get_scanner_data_cached(down, cache_ttl=None, retries=1, strict=True, **kwargs)
-    assert down.calls == 1  # strict still attempts the live fetch first
+    assert down.calls == 1
 
 
 def test_strict_scan_false_keeps_the_stale_fallback(tmp_path, monkeypatch):
-    """The default path still serves the old frame when TradingView is down."""
     monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
     kwargs = dict(
         key_parts=("market", "filters", 100),
@@ -272,8 +255,6 @@ def test_strict_scan_false_keeps_the_stale_fallback(tmp_path, monkeypatch):
 
 
 class TimeoutRecordingQuery:
-    """Records exactly which kwargs reached the request layer."""
-
     def __init__(self) -> None:
         self.kwargs: dict | None = None
 
@@ -290,7 +271,7 @@ def test_timeout_reaches_the_request_layer(tmp_path, monkeypatch):
         query,
         key_parts=("market", "filters", 100),
         columns=["name", "volume"],
-        cache_ttl=None,  # always refetch so the query runs every call
+        cache_ttl=None,
         refresh=True,
         timeout=7.5,
     )
@@ -305,16 +286,10 @@ def test_timeout_reaches_the_request_layer(tmp_path, monkeypatch):
         refresh=True,
         timeout=None,
     )
-    assert unset.kwargs == {}  # None must not change the library's default
+    assert unset.kwargs == {}
 
 
 class RetryRecordingProvider:
-    """Captures the retry config the scan hands the provider seam.
-
-    Returns a canned payload without running ``fetch_fn``: the point is what
-    the scan passes *to* the seam, and running it would hit the real Query.
-    """
-
     def __init__(self) -> None:
         self.retries: list[RetryConfig | None] = []
 
@@ -342,7 +317,6 @@ def test_retry_override_reaches_the_provider_seam(monkeypatch):
 
 
 def test_scan_without_cache_entry_still_returns_empty_on_failure(tmp_path, monkeypatch):
-    """Stale-serve must not mask a cold outage: no entry still means empty."""
     monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
 
     count, df = get_scanner_data_cached(
@@ -391,7 +365,6 @@ def test_failed_scan_does_not_shadow_later_success(tmp_path, monkeypatch):
 
     _, first_df = get_scanner_data_cached(query, **kwargs)
     assert first_df.empty
-    # The failed scan must not have written a stale empty cache entry.
     frames, metas = _scanner_files(tmp_path)
     assert not frames
     assert not metas
@@ -434,10 +407,6 @@ class FakeScanQuery:
 
 
 def test_scan_cache_key_ignores_filter_order(monkeypatch, fake_provider):
-    # Query.where() ANDs its filters, so reordering them must derive the same
-    # cache key. Now that the scan goes through the provider seam the key parts
-    # can be asserted directly off ``FakeProvider``, instead of inferring them
-    # from a cache hit against a monkeypatched ``CACHE_ROOT``.
     provider = fake_provider()
     monkeypatch.setattr(scanner_module, "SCANNER_PROVIDER", provider)
     monkeypatch.setattr(scanner_module, "Query", FakeScanQuery)
@@ -535,14 +504,6 @@ def test_shape_scan_results_non_setup_order_dedupes_and_limits_without_score():
 def test_legacy_entry_without_timestamp_reports_its_mtime_not_now(
     tmp_path, monkeypatch
 ) -> None:
-    """A pre-``fetched_at`` cache entry must not claim to be freshly fetched.
-
-    The TTL-gated path would make "now" harmless, because a served entry really
-    is within the TTL. ``_read_stale`` is the dangerous one: it ignores the TTL
-    by design, so an arbitrarily old legacy frame reporting ``as_of=now`` would
-    look freshly fetched to a caller sizing real orders. The sidecar is written
-    with the payload, so its mtime is the honest fetch time.
-    """
     sidecar = tmp_path / "legacy.json"
     sidecar.write_text(json.dumps({"count": 1}))
     old = datetime.now(UTC) - timedelta(days=9)
@@ -560,7 +521,6 @@ def test_legacy_entry_without_timestamp_reports_its_mtime_not_now(
 def test_naive_stored_timestamp_is_refused_and_falls_back_to_mtime(
     tmp_path,
 ) -> None:
-    """A naive timestamp cannot be compared against an aware "now" safely."""
     sidecar = tmp_path / "naive.json"
     sidecar.write_text("{}")
     old = datetime.now(UTC) - timedelta(days=3)

@@ -1,17 +1,3 @@
-"""``min_score`` is a candidate gate, not a screen-side post-filter.
-
-Step 1 of the flag-parity work. ``setup_score`` used to be computed in
-``screener.screen_candidates`` after the candidate layer had already answered,
-so a backtest could never see it and the screen could never gate on it. It now
-lives where every other gate lives - the per-day candidate scan the rolling
-engine and the screen both call - which is what lets one ``--min-score`` mean
-the same thing on both commands.
-
-The percentile is taken over the eligible set *before* ``exclude`` and before
-``limit``: a name's score must say where it stands in the field, not where it
-stands among whatever the caller had room for.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -33,12 +19,6 @@ _TICKERS = ("NSE:AAA", "NSE:BBB", "NSE:CCC", "NSE:DDD")
 
 
 def _bars(dates: pd.DatetimeIndex, volume: float) -> pd.DataFrame:
-    """Flat bars whose only distinguishing feature is dollar volume.
-
-    The entry fires on every name every day, so the field is the whole
-    universe and the ranking basis is dollar volume - the legacy basis, and
-    the one a strategy without a factor score uses.
-    """
     close = np.full(len(dates), 100.0)
     return pd.DataFrame(
         {
@@ -124,8 +104,6 @@ def test_min_score_drops_the_names_below_the_threshold() -> None:
 
 
 def test_the_percentile_is_taken_before_exclude_and_before_limit() -> None:
-    # Holding the top name already must not promote the rest of the field: an
-    # excluded name is still part of the field it was ranked against.
     signals, as_of = _panel(_VOLUMES)
 
     excluded = _scores_by_ticker(signals, as_of, exclude={"NSE:DDD"})
@@ -136,17 +114,12 @@ def test_the_percentile_is_taken_before_exclude_and_before_limit() -> None:
 
 
 def test_a_field_of_one_scores_full_marks_and_clears_any_threshold() -> None:
-    # A percentile of a singleton is 100 by definition. The gate must not read
-    # that as "no information" and drop the only name there is.
     signals, as_of = _panel({"NSE:AAA": 1_000.0}, min_score=99.0)
 
     assert _scores_by_ticker(signals, as_of) == {"NSE:AAA": 100.0}
 
 
 def test_ties_share_the_average_rank() -> None:
-    # ``rank(pct=True)`` averages ties, so two names on the same dollar volume
-    # get the same score. Anything else would make the score depend on column
-    # order, which is not a property of the name.
     signals, as_of = _panel(
         {"NSE:AAA": 1_000.0, "NSE:BBB": 1_000.0, "NSE:CCC": 3_000.0}
     )
@@ -157,8 +130,6 @@ def test_ties_share_the_average_rank() -> None:
 
 
 def test_the_rolling_scan_and_the_one_day_reshape_agree() -> None:
-    # ``day_candidates_from_panel`` is a reshape of the rolling engine's own
-    # per-day scan; the score has to travel with the row, not be recomputed.
     signals, as_of = _panel(_VOLUMES, min_score=60.0)
     matrices = signals.candidate_matrices
     assert matrices is not None

@@ -1,22 +1,3 @@
-"""Detect promoter/insider holding increases.
-
-TradingView's screener API does not expose promoter/insider holding fields, so
-we scan a liquid universe with TradingView, then enrich each ticker from two
-complementary sources:
-
-* yfinance ``Ticker.insider_purchases`` — 6-month aggregate of insider buy/sell
-  transactions. Available for both US tickers and ``.NS`` Indian listings.
-  Positive net shares ⇒ insiders bought more than they sold.
-
-* openscreener (screener.in) — quarterly shareholding pattern (``promoters``,
-  ``fiis``, ``diis``). Indian-only. We compute the latest-quarter delta in
-  promoter % vs. the previous quarter; positive ⇒ promoter holding increased.
-
-For India we use openscreener as the primary signal (this is the canonical
-source for "promoter holding") and yfinance as a secondary cross-check.
-For US the yfinance feed is the only signal.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -44,15 +25,9 @@ _SCREENER_URL = "https://www.screener.in/company/{symbol}/"
 _SCREENER_HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; screener-cli/1.0)"}
 
 _FMP_INSIDER_URL = "https://financialmodelingprep.com/api/v4/insider-trading"
-# FMP only exposes Form 3/4/5 (SEC) data, which covers US listings. Indian
-# tickers stay on the screener.in promoter feed.
 _FMP_WINDOW_DAYS = 182
 _FMP_MAX_PAGES = 10
 
-# Provider seams (cache + resilience). Default TTLs match the legacy
-# hand-wired call sites; ``cache_ttl`` is overridden per-call to honour CLI
-# flags. The yfinance feed shares the "yfinance" breaker, FMP the "fmp"
-# breaker, and the screener.in scrape the "screener-in" breaker.
 _YF_INSIDER_PROVIDER = CachedProvider(
     ProviderSpec(provider="yfinance", namespace="yfinance_insiders", ttl_seconds=86400)
 )
@@ -66,9 +41,6 @@ _OPENSCREENER_PROVIDER = CachedProvider(
         ttl_seconds=7 * 86400,
     )
 )
-
-
-# ── yfinance insider purchases ─────────────────────────────────────────────
 
 
 def _row_value(df: pd.DataFrame, label: str, column: str) -> float | None:
@@ -152,31 +124,9 @@ def fetch_yfinance_insiders(
     return pd.DataFrame(rows)
 
 
-# ── FMP insider trading (SEC Form 4) ───────────────────────────────────────
-
-
 def _aggregate_fmp_transactions(
     transactions: list[dict], window_days: int = _FMP_WINDOW_DAYS
 ) -> dict | None:
-    """Aggregate FMP insider rows into 6-month net buy/sell share counts.
-
-    On SEC Form 4 the ``acquistionOrDisposition`` flag (FMP's spelling) only
-    says whether shares were acquired (``A``) or disposed (``D``). An ``A`` row
-    covers open-market purchases *and* grants, awards, option-exercises and
-    gifts, so it cannot stand alone as a "buy" signal. We therefore key off
-    the more specific ``transactionType`` SEC code:
-
-    * a genuine **buy** is ``transactionType`` starting with ``P-`` (Purchase)
-      *and* ``acquistionOrDisposition == "A"``;
-    * a genuine **sell** is ``transactionType`` starting with ``S-`` (Sale)
-      *and* ``acquistionOrDisposition == "D"``.
-
-    Every other code (``A-Award``, ``G-Gift``, ``M-Exempt``,
-    ``F-Payment of Exercise`` …) is skipped. Net shares > 0 ⇒ insiders bought
-    more than they sold over the window. ``transactionType`` may be absent or
-    ``None``; it is coerced to ``str`` (default ``""``) so a missing code just
-    skips the row instead of raising.
-    """
     if not transactions:
         return None
     cutoff = pd.Timestamp.now().normalize() - pd.Timedelta(days=window_days)
@@ -234,9 +184,6 @@ def _fetch_fmp_insider_one(
             payload = client.get("insider-trading", {"symbol": symbol, "page": page})
             return payload if isinstance(payload, list) else None
 
-        # FMP paginates insider rows (newest first). Walk pages until one
-        # is empty/non-list, the oldest row on a page predates the 182-day
-        # window, or we hit a safety cap (no unbounded loop on bad data).
         collected: list[dict] = []
         expected_page_size: int | None = None
         for page in range(_FMP_MAX_PAGES):
@@ -270,8 +217,6 @@ def _fetch_fmp_insider_one(
         agg = _aggregate_fmp_transactions(transactions)
         if agg is None:
             return None
-        # Surface page-cap truncation to callers (not just a log line): the
-        # 6m totals may be incomplete when the history was cut at the cap.
         return {"name": name, "fmp_symbol": symbol, "fmp_truncated": truncated, **agg}
 
     return _FMP_INSIDER_PROVIDER.fetch(
@@ -291,13 +236,6 @@ def load_insider_aggregate(
     cache_ttl: float | None,
     refresh: bool,
 ) -> dict | None:
-    """Load the trailing 6-month FMP Form 4 net buy/sell aggregate for one symbol.
-
-    Public per-symbol seam over :func:`_fetch_fmp_insider_one`: single-ticker
-    callers (the conviction card) key both the display ``name`` and the FMP
-    ``symbol`` on the same value, so this hides that redundant dual argument.
-    Returns ``None`` when there is no aggregatable Form 4 activity in the window.
-    """
     return _fetch_fmp_insider_one(
         symbol, symbol, api_key=api_key, cache_ttl=cache_ttl, refresh=refresh
     )
@@ -310,11 +248,6 @@ def fetch_fmp_insiders(
     cache_ttl: float | None = 86400,
     refresh: bool = False,
 ) -> pd.DataFrame:
-    """Fetch 6-month net insider buying from FMP for each US ticker.
-
-    Returns an empty frame when no ``FMP_API_KEY`` is configured, so callers
-    can fall back to the yfinance feed transparently.
-    """
     if universe.empty:
         return pd.DataFrame()
     api_key = resolve_api_key()
@@ -339,30 +272,14 @@ def fetch_fmp_insiders(
     return pd.DataFrame(rows)
 
 
-# ── openscreener (screener.in) quarterly promoter % ────────────────────────
-
-
 class _HttpScraper:
-    """Minimal scraper compatible with openscreener's Stock(scraper=...) interface.
-
-    Skips Playwright (the bundled scraper hangs on screener.in's networkidle
-    state because of long-tail analytics requests). screener.in returns the
-    full shareholding section in the initial HTML response, so a plain HTTP
-    GET is sufficient.
-    """
-
     base_url = _SCREENER_URL
     consolidated = False
 
     def __init__(self, *, resilient: bool = True) -> None:
-        # Callers already inside a "screener-in" CachedProvider pass
-        # resilient=False so that layer alone owns retries and rate tokens, and
-        # an outage raises (uncached) instead of returning "".
         self.resilient = resilient
 
     def fetch_page(self, symbol: str) -> str:
-        # screener.in slugs use NSE's separators (BAJAJ-AUTO, M&M), not
-        # TradingView's underscore.
         slug = restore_india_separator(symbol.upper())
 
         def _fetch() -> str:
@@ -375,8 +292,6 @@ class _HttpScraper:
                     return str(resp.read().decode("utf-8", "ignore"))
             except HTTPError as exc:
                 if exc.code == 404:
-                    # No such company page: a definitive miss, not an outage,
-                    # so it is neither retried nor counted against the breaker.
                     return ""
                 raise
 
@@ -406,7 +321,7 @@ def _fetch_openscreener_one(
             return None
         scraper = _HttpScraper(resilient=False)
         html = scraper.fetch_page(name)
-        if not html:  # screener.in has no page for this name
+        if not html:
             return None
         rows = Stock(name, scraper=scraper, page_html=html).shareholding_quarterly()
         if not rows:
@@ -450,7 +365,6 @@ def fetch_openscreener_promoters(
     cache_ttl: float | None = 7 * 86400,
     refresh: bool = False,
 ) -> pd.DataFrame:
-    """Fetch quarterly promoter % from screener.in for each Indian ticker."""
     if universe.empty:
         return pd.DataFrame()
 
@@ -463,9 +377,6 @@ def fetch_openscreener_promoters(
     return pd.DataFrame(rows)
 
 
-# ── filtering ──────────────────────────────────────────────────────────────
-
-
 def filter_promoter_increased(
     insiders: pd.DataFrame,
     market: str,
@@ -473,16 +384,6 @@ def filter_promoter_increased(
     min_yf_net_pct: float | None = None,
     require_both: bool = False,
 ) -> pd.DataFrame:
-    """Keep tickers where holdings increased.
-
-    For India: require ``promoter_change > min_promoter_change_pct`` from
-    openscreener. If ``require_both`` is set, also require positive yfinance
-    net buys. A yfinance-only fallback has no ``promoter_change`` column, so
-    the missing metric is treated as unknown and fails the gate instead of
-    raising ``KeyError``.
-
-    For US: require ``yf_net_shares_6m > 0`` (and optional ``min_yf_net_pct``).
-    """
     if insiders.empty:
         return insiders
 
@@ -493,15 +394,11 @@ def filter_promoter_increased(
 
     if market == "india":
         change = optional_numeric("promoter_change")
-        # Strict ``>`` keeps the default ``--min-change 0`` from admitting rows
-        # whose promoter holding did not move at all.
         mask = change > min_promoter_change_pct
         if require_both:
             yf_net = optional_numeric("yf_net_shares_6m")
             mask = mask & (yf_net > 0)
     else:
-        # US: FMP (SEC Form 4) is the primary signal when available; fall back
-        # to the yfinance feed per-row when FMP has no data for a ticker.
         yf_net = optional_numeric("yf_net_shares_6m")
         if "fmp_net_shares_6m" in insiders.columns:
             fmp_net = pd.to_numeric(insiders["fmp_net_shares_6m"], errors="coerce")

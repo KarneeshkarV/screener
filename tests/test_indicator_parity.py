@@ -1,29 +1,3 @@
-"""Cross-check indicator primitives between the engine and the pine-port.
-
-The engine (screener/backtester/pine.py) and the numpy indicator plugins
-(screener/indicators/plugins/) each implement their own SMA/EMA/RSI/ATR/etc.
-for different callers: the engine operates on pandas Series for AST evaluation,
-while the plugins operate on numpy arrays for speed.
-
-If these diverge numerically, downstream backtests can't be compared. This
-module feeds a deterministic OHLCV frame through both and asserts parity.
-
-Parity notes:
-  * SMA / EMA / highest / lowest: seeded identically; exact match (1e-9).
-  * RSI and ATR use Wilder smoothing (alpha = 1/n), and both paths now seed it
-    the way Pine ``ta.rma`` does: from the arithmetic mean of the first n
-    observations. Parity is therefore exact over the whole series, NaN warm-up
-    included - not asymptotic.
-
-    This used to be a documented divergence. The pandas path seeded via
-    ``ewm(adjust=False)``, which starts from the first value alone, and the
-    two differed by ~2e-2 at bar 13 and ~1e-3 at bar 50; the numpy path
-    manufactured a zero change on bar 0, which held it ~0.3-0.9 RSI points
-    off TradingView forever. Both were defects against Pine, not a trade-off
-    between two valid conventions, so the tolerance here is now zero and a
-    reappearing seed difference is a failure rather than a note.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -65,8 +39,6 @@ def test_sma_parity(bars):
 
 
 def test_ema_parity(bars):
-    # engine masks first (length-1) bars as NaN but the underlying recursion
-    # seeds identically — port values on the same bars must match.
     engine = bars["close"].ewm(span=20, adjust=False, min_periods=20).mean().to_numpy()
     port = pp_ema(bars["close"].to_numpy(), 20)
     mask = _aligned_mask(engine, port)
@@ -75,7 +47,6 @@ def test_ema_parity(bars):
 
 
 def test_highest_lowest_parity(bars):
-    # Both call pandas rolling internally (engine via AST; pine-port direct).
     for op in ("max", "min"):
         engine = getattr(bars["close"].rolling(20, min_periods=20), op)().to_numpy()
         port = getattr(
@@ -86,12 +57,9 @@ def test_highest_lowest_parity(bars):
 
 
 def test_rsi_matches_exactly_including_the_warmup(bars):
-    """Both paths are Pine ``ta.rsi``, so they agree bar for bar from bar 0."""
     engine = pine_rsi(bars["close"], 14).to_numpy()
     port = pp_rsi(bars["close"].to_numpy(), 14)
 
-    # The NaN run is part of the answer: a path that starts a bar early is
-    # wrong even where its finite values happen to line up.
     np.testing.assert_array_equal(np.isnan(engine), np.isnan(port))
     finite = ~np.isnan(engine)
     assert finite.sum() > 0
@@ -99,7 +67,6 @@ def test_rsi_matches_exactly_including_the_warmup(bars):
 
 
 def test_atr_matches_exactly_including_the_warmup(bars):
-    """Both paths are Pine ``ta.atr`` = ``ta.rma(ta.tr(true), n)``."""
     engine = pine_atr(bars, 14).to_numpy()
     port = pp_atr(
         bars["high"].to_numpy(),

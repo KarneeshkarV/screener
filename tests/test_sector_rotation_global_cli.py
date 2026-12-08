@@ -1,5 +1,3 @@
-"""Both market catalogues must reach the same offline CLI and pricing path."""
-
 from __future__ import annotations
 
 import io
@@ -22,8 +20,6 @@ from screener.symbols import tv_to_yf
 
 
 class GlobalSectorFetcher:
-    """Return deterministic completed-session prices and record requested symbols."""
-
     def __init__(self):
         self.calls = []
 

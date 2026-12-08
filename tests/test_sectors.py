@@ -1,5 +1,3 @@
-"""Unit tests for sector mapping and sector-neutral rank scores."""
-
 from __future__ import annotations
 
 import sys
@@ -43,7 +41,6 @@ def test_sector_by_ticker_uses_cache_and_fetcher(tmp_path, monkeypatch):
     }
     assert set(calls) == {"AAPL", "JPM", "ZZZ"}
 
-    # Second call hits cache — fetcher not invoked again.
     calls.clear()
     second = sector_by_ticker(
         ["AAPL", "JPM", "ZZZ"],
@@ -72,14 +69,11 @@ def test_sector_by_ticker_india_symbol_mapping(tmp_path, monkeypatch):
     )
     assert out["NSE:RELIANCE"] == "Energy"
     assert out["RELIANCE"] == "Energy"
-    # Both map to RELIANCE.NS — only one yfinance lookup.
     assert seen == ["RELIANCE.NS"]
 
 
 def test_sector_neutralize_zscores_within_sector() -> None:
     idx = pd.bdate_range("2024-01-02", periods=2)
-    # Day 0: Tech has A=3, B=1 (mean 2, pop std 1) -> z = 1, -1
-    #         Fin has C=10 alone -> z = 0
     scores = pd.DataFrame(
         {
             "A": [3.0, 5.0],
@@ -130,7 +124,7 @@ def test_build_matrices_sector_neutral_warns_unknown() -> None:
         lookback_required=0,
         warnings=warnings,
         sector_neutral=True,
-        sector_by_tv={"AAA": "Tech"},  # BBB missing -> UNKNOWN
+        sector_by_tv={"AAA": "Tech"},
     )
     assert mats.rank_score_mat is not None
     assert warnings == [
@@ -202,7 +196,6 @@ def test_sector_fetch_failure_is_not_cached(tmp_path, monkeypatch) -> None:
     assert sector_by_ticker(["AAPL"], "us", info_fetcher=rate_limited) == {
         "AAPL": UNKNOWN_SECTOR
     }
-    # The next healthy run must not be served the failure-derived UNKNOWN.
     assert sector_by_ticker(
         ["AAPL"], "us", info_fetcher=lambda symbol: {"sector": "Technology"}
     ) == {"AAPL": "Technology"}
@@ -212,6 +205,5 @@ def test_sector_neutralize_single_cell_frame():
     idx = pd.DatetimeIndex([pd.Timestamp("2024-01-02")])
     scores = pd.DataFrame({"AAA": [1.5]}, index=idx)
     out = _sector_neutralize_scores(scores, {"AAA": "Tech"})
-    # A single name in its (day, sector) group neutralizes to 0.
     assert out.shape == scores.shape
     assert float(out.iloc[0, 0]) == 0.0

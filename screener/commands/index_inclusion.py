@@ -1,5 +1,3 @@
-"""Click command for the S&P 500 index-inclusion event study (US only)."""
-
 from __future__ import annotations
 
 import click

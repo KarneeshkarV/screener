@@ -1,14 +1,3 @@
-"""Phase 1 hot-loop optimizations: exact-parity guards.
-
-Each optimization here trades a little indirection for less per-bar or per-day
-work. These tests pin the behaviour that must not move: the reserve rejection
-memo only skips work inside one day, the master calendar keeps the set-of-days
-answer, the partial-target sweep keeps its price/tier order and fill moments,
-the candidate ranking is computed once across retry batches, sector
-neutralization is bit-identical, warm-cache snapping keeps the same rows,
-agent mode skips only unsolicited reports, and ``markets`` stays light.
-"""
-
 from __future__ import annotations
 
 import dataclasses
@@ -91,7 +80,7 @@ def _cfg(**overrides: object) -> BacktestConfig:
         "initial_capital": 100_000.0,
     }
     values.update(overrides)
-    return BacktestConfig(**values)  # type: ignore[arg-type]
+    return BacktestConfig(**values)
 
 
 def _state(
@@ -125,18 +114,12 @@ def _open_portfolio(price: float = 100.0, shares: float = 10.0) -> Portfolio:
     return portfolio
 
 
-# ---------------------------------------------------------------------------
-# Reserve rotation: signal before filters, and the per-day rejection memo
-# ---------------------------------------------------------------------------
-
-
 def test_eligible_reserve_checks_the_cached_signal_before_the_filters(monkeypatch):
     index = pd.bdate_range("2024-01-01", periods=8)
     bars = _bars(index)
     cfg = _cfg(min_price=1.0)
     caches = _RunCaches()
     entry_ast = parse("close > 0")
-    # Pre-seed a false signal so no AST walk happens; the filter must not run.
     caches.entry_signals["AAA"] = pd.Series(False, index=index)
 
     def unexpected(*_args, **_kwargs):
@@ -151,7 +134,6 @@ def test_eligible_reserve_checks_the_cached_signal_before_the_filters(monkeypatc
         is None
     )
 
-    # A real signal reaches the filters, and a failing filter still rejects it.
     caches.entry_signals["AAA"] = pd.Series(True, index=index)
     seen: list[pd.Timestamp] = []
 
@@ -234,11 +216,9 @@ def test_a_rejected_reserve_is_checked_once_per_day_not_once_per_slot(monkeypatc
 
     source.after_exits(index[7], [])
 
-    # Two empty slots, two reserves, but each rejection is learned once.
     assert calls == ["R1", "R2"]
     assert [row["ticker"] for row in source.reserve_queue] == ["R1", "R2"]
 
-    # The memo is per call: the next day rescans both reserves.
     source.after_exits(index[8], [])
     assert calls == ["R1", "R2", "R1", "R2"]
     assert [row["ticker"] for row in source.reserve_queue] == ["R1", "R2"]
@@ -260,10 +240,8 @@ def test_budget_and_affordability_rejections_are_also_memoized_per_day(monkeypat
     monkeypatch.setattr(historical, "entry_budget_for", lambda *args, **kwargs: 0.0)
 
     source.after_exits(index[7], [])
-    # Once per reserve even though both slots scan: the budget inputs are fixed.
     assert calls == ["R1", "R2"]
 
-    # India whole-share affordability rejections are also memoized per day.
     india_cfg = _cfg(market="india", top=2, initial_capital=1_000.0)
     india_source = _reserve_source(
         tickers=("R1", "R2"), index=index, slots=2, cfg=india_cfg
@@ -285,11 +263,6 @@ def test_budget_and_affordability_rejections_are_also_memoized_per_day(monkeypat
     india_source.after_exits(index[7], [])
     assert india_calls == ["R1", "R2"]
     assert india_source.pending_entry_orders == {}
-
-
-# ---------------------------------------------------------------------------
-# Master calendar
-# ---------------------------------------------------------------------------
 
 
 def _calendar_oracle(bars_by_tv, as_of_ts, horizon_end):
@@ -329,7 +302,6 @@ def test_master_calendar_matches_the_set_of_days(index):
     got = _master_calendar(bars, as_of, end)
 
     assert got == _calendar_oracle(bars, as_of, end)
-    # The fast path keeps the input resolution instead of normalising to ns.
     assert {stamp.unit for stamp in got} == {index.unit}
 
 
@@ -365,11 +337,6 @@ def test_master_calendar_is_empty_without_bars():
     )
 
 
-# ---------------------------------------------------------------------------
-# Partial-target sweep
-# ---------------------------------------------------------------------------
-
-
 def test_partial_sweep_presorts_targets_with_the_full_target_first_on_ties():
     state = _state(partial_targets=(105.0, 105.0), target_ref=105.0)
     assert state.target_levels == ((105.0, -1), (105.0, 0), (105.0, 1))
@@ -381,8 +348,6 @@ def test_partial_sweep_presorts_targets_with_the_full_target_first_on_ties():
 
     _fire_partial_exits_at_bar(state, bars, 1, _cfg(), portfolio, FillModel(_cfg()))
 
-    # The full target sorts before the partial tiers it ties with, so the
-    # position closes whole and no partial sleeve fires.
     assert state.partial_fired == [False, False]
     assert portfolio.get_position("AAA") is None
 
@@ -425,7 +390,6 @@ def test_partial_sweep_intrabar_still_leaves_the_full_target_to_the_exit_check(
 
 
 def test_day_loop_closes_full_target_intrabar_after_all_partials_have_fired():
-    """Once every partial has fired, the intrabar full target still closes via remaining."""
     index = pd.bdate_range("2024-01-01", periods=3)
     bars = _bars(index, close=np.array([100.0, 106.0, 109.0]))
     bars.loc[index[1], ["open", "high", "low", "close"]] = [101.0, 106.0, 100.0, 106.0]
@@ -477,14 +441,12 @@ def test_partial_sweep_computes_the_bar_label_only_when_a_fill_lands(monkeypatch
 
     monkeypatch.setattr(core, "_bar_label", counting)
 
-    # Below the target: the reach test breaks before any fill.
     no_fill = _state(partial_targets=(105.0,))
     bars = _bars(index)
     bars.loc[index[1], ["open", "high", "low", "close"]] = [104.0, 104.0, 99.0, 103.0]
     _fire_partial_exits_at_bar(no_fill, bars, 1, _cfg(), portfolio, FillModel(_cfg()))
     assert calls == []
 
-    # At the open, the full target fills and the label is computed once.
     fills = _state(target_ref=105.0)
     bars.loc[index[1], ["open", "high", "low", "close"]] = [106.0, 107.0, 99.0, 106.0]
     _fire_partial_exits_at_bar(
@@ -501,11 +463,6 @@ def test_partial_sweep_precomputed_levels_match_the_old_sorted_build():
             if target is not None:
                 expected.append((target, -1))
             assert state.target_levels == tuple(sorted(expected))
-
-
-# ---------------------------------------------------------------------------
-# Pending entries and frame-cache lookups
-# ---------------------------------------------------------------------------
 
 
 def test_fill_pending_entries_returns_before_marking_equity(monkeypatch):
@@ -573,7 +530,6 @@ def test_half_spread_uses_the_cached_array_after_the_first_lookup():
     assert np.array_equal(
         cache.half_spread_arr, cache.half_spread_s.to_numpy(dtype=float)
     )
-    # Every positional read now comes from the ndarray and agrees with pandas.
     for position in range(len(bars)):
         assert _half_spread_at_signal(bars, position, cfg, cache) == float(
             cache.half_spread_s.iloc[position]
@@ -656,7 +612,6 @@ def test_fill_candidate_queue_ranks_the_day_once_across_retry_batches(monkeypatc
         offsets.append(int(kwargs.get("offset", 0)))
         return original_rows(*args, **kwargs)
 
-    # Every open fails, so the slot walks the whole ranking through batches.
     monkeypatch.setattr(rolling_simulation, "entry_budget_for", lambda *a, **k: 0.0)
     monkeypatch.setattr(rolling_simulation, "_ranked_candidates_for_day", counting)
     monkeypatch.setattr(rolling_simulation, "_materialize_candidate_rows", materialize)
@@ -687,13 +642,7 @@ def test_candidate_batches_from_one_ranking_match_the_per_batch_scan():
     assert warnings == []
 
 
-# ---------------------------------------------------------------------------
-# Transposed sector neutralization
-# ---------------------------------------------------------------------------
-
-
 def _sector_neutralize_scores_oracle(rank_score_mat, sector_by_tv):
-    """The pre-optimization stack/groupby/unstack implementation."""
     if rank_score_mat.empty:
         return rank_score_mat
     sectors = {col: sector_by_tv.get(col, "UNKNOWN") for col in rank_score_mat.columns}
@@ -788,11 +737,6 @@ def test_sector_neutralize_is_bit_identical_on_random_fields(seed):
     _assert_bit_identical(expected, actual)
 
 
-# ---------------------------------------------------------------------------
-# Warm-cache snapping
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
 def test_snapped_returns_the_exact_bound_when_the_unit_conversion_is_lossless(unit):
     index = pd.DatetimeIndex(
@@ -817,23 +761,15 @@ def test_snapped_sub_unit_bounds_keep_the_mask_rows(side, unit):
 
     pd.testing.assert_frame_equal(range_slice(frame, start, end), expected)
     if side == "right":
-        # A sub-unit part cannot match a row, so the upper snap is at or below
-        # the bound (and never rounds up into the next bar).
         assert _snapped(index, end, "right") <= end
 
 
 def test_sector_neutralize_handles_all_none_sector_values():
     index = pd.bdate_range("2024-01-01", periods=3)
     mat = pd.DataFrame({"A": [1.0, 2.0, 3.0], "B": [2.0, 4.0, 6.0]}, index=index)
-    # Normalizing None/empty entries into UNKNOWN keeps behavior identical to missing keys.
-    with_none = _sector_neutralize_scores(mat, {"A": None, "B": ""})  # type: ignore[dict-item]
+    with_none = _sector_neutralize_scores(mat, {"A": None, "B": ""})
     with_missing = _sector_neutralize_scores(mat, {})
     pd.testing.assert_frame_equal(with_none, with_missing)
-
-
-# ---------------------------------------------------------------------------
-# Agent-mode reports
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture(autouse=True)
@@ -885,7 +821,6 @@ def test_screen_workflow_skips_the_temp_report_when_skip_temp_report_is_set(
 def test_screen_workflow_default_keeps_rendering_in_agent_mode_for_api_callers(
     monkeypatch, tmp_path
 ):
-    """Python API callers (``skip_temp_report=False``) still get a report under agent env."""
     agentio.configure(enabled=True)
     frame = _df("AAA")
     temp = tmp_path / "api_temp.html"
@@ -993,11 +928,6 @@ def test_screen_cli_passes_skip_temp_report_based_on_agent_mode(monkeypatch):
     assert [req.skip_temp_report for req in captured] == [True, False]
 
 
-# ---------------------------------------------------------------------------
-# markets lazy import
-# ---------------------------------------------------------------------------
-
-
 def test_importing_markets_does_not_load_the_data_layer():
     code = (
         "import sys, screener.markets; "
@@ -1020,6 +950,5 @@ def test_get_price_fetcher_resolves_the_default_builder_lazily(monkeypatch):
     monkeypatch.setattr(data_module, "build_price_fetcher", builder)
 
     assert get_price_fetcher(None, refresh=True) is sentinel
-    # A falsy non-None ctx.obj (e.g. {}) must still build the real fetcher.
-    assert get_price_fetcher({}, refresh=False) is sentinel  # type: ignore[arg-type]
+    assert get_price_fetcher({}, refresh=False) is sentinel
     assert calls == [{"refresh": True}, {"refresh": False}]

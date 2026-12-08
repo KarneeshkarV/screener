@@ -96,17 +96,6 @@ def _supertrend_pandas_reference(
     period: int = SUPERTREND_PERIOD,
     multiplier: float = SUPERTREND_MULTIPLIER,
 ) -> pd.Series:
-    """The Series.iloc recurrence ``supertrend`` was written as.
-
-    Kept verbatim so the numpy rewrite has something to be exactly equal to.
-    Nothing in the package calls it; if it ever disagrees with
-    :func:`~screener.rs_breakout.supertrend`, trades moved.
-
-    The defaults track the production constants rather than restating them.
-    Hardcoded, retuning either one left this oracle validating a
-    parameterisation nothing ships, and every equality test below would have
-    failed pointing at the numpy rewrite instead of at the constant.
-    """
     high = bars["high"].astype(float)
     low = bars["low"].astype(float)
     close = bars["close"].astype(float)
@@ -178,7 +167,6 @@ def _random_walk_bars(seed: int, n: int) -> pd.DataFrame:
 
 @pytest.mark.parametrize("seed", range(12))
 def test_supertrend_is_bit_identical_to_the_pandas_recurrence(seed: int) -> None:
-    """Whipsaw walks hit every branch: seeding, both carry-forwards, both flips."""
     bars = _random_walk_bars(seed, 260)
     result = supertrend(bars)
     expected = _supertrend_pandas_reference(bars)
@@ -192,7 +180,6 @@ def test_supertrend_is_bit_identical_to_the_pandas_recurrence(seed: int) -> None
 def test_supertrend_matches_the_reference_on_frames_shorter_than_the_atr(
     n: int,
 ) -> None:
-    """Below ``period`` bars the ATR is all NaN, so every value stays NaN."""
     bars = _random_walk_bars(99, n) if n else pd.DataFrame()
     result = supertrend(bars)
     if n == 0:
@@ -204,19 +191,6 @@ def test_supertrend_matches_the_reference_on_frames_shorter_than_the_atr(
 
 
 def test_supertrend_re_seeds_the_bands_after_a_mid_frame_gap() -> None:
-    """A NaN gap re-seeds the bands; the numpy form must re-seed identically.
-
-    Blanking only ``high`` does not reach the re-seed branch. Wilder RMA
-    carries an ATR across an interior gap by design, and the carry branch
-    keeps the previous band, so the earlier version of this test seeded once
-    at position 9 (the warmup) and never again. That left
-    ``if i == 0 or np.isnan(final_upper[i - 1])`` - the riskiest line of the
-    ``pd.isna`` to ``np.isnan`` transcription - with no coverage anywhere in
-    this file.
-
-    Blanking ``high`` and ``low`` together takes ``hl2`` to NaN, which takes
-    the bands with it. This input seeds at positions 9, 62, 63 and 64.
-    """
     bars = _random_walk_bars(5, 150)
     for column in ("high", "low"):
         bars.iloc[60:64, bars.columns.get_loc(column)] = np.nan
@@ -240,8 +214,6 @@ def test_previous_completed_week_high_excludes_current_week():
 
 def test_previous_completed_week_high_matches_the_series_on_a_saturday():
     # An NSE Budget Saturday falls in the W-FRI week ending the next Friday.
-    # The live value must read the same week as the backtest series, both on
-    # the Saturday and in the week after it.
     bars = _trend_bars(100.0, 140.0)
     saturday = pd.Timestamp("2026-04-18")
     bars.loc[saturday] = bars.loc[pd.Timestamp("2026-04-17")]
@@ -387,12 +359,6 @@ def test_write_json_serializes_result_dates(tmp_path) -> None:
 
 
 def _equivalence_dataset() -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
-    """Noisy bars, benchmark and a per-bar delivery panel for one symbol.
-
-    Deliberately choppy, with occasional volume spikes, so the entry rule flips
-    on and off inside the compared window: a monotone trend would let both
-    paths agree by always saying yes.
-    """
     rng = np.random.default_rng(11)
     periods = 220
     index = pd.bdate_range(end="2026-04-30", periods=periods)
@@ -430,14 +396,6 @@ def _equivalence_dataset() -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
 
 @pytest.mark.parametrize("require_delivery", [True, False])
 def test_scalar_scan_and_vectorized_backtest_entries_agree(require_delivery: bool):
-    """The live scan's verdict must equal the backtest plugin's entry flag.
-
-    ``evaluate_symbol`` (the scan, one bar at a time) and ``build_signal_frame``
-    (the backtest plugin, the whole history at once) now share one expression of
-    the rule. Nothing pinned them equivalent while it was written twice, so walk
-    the last 120 bars and require the same answer on every one, for both the
-    India variant (delivery increase required) and the US variant (not).
-    """
     bars, benchmark_close, delivery = _equivalence_dataset()
     as_of = bars.index[-1].date()
     vectorized = build_signal_frame(
@@ -460,8 +418,6 @@ def test_scalar_scan_and_vectorized_backtest_entries_agree(require_delivery: boo
             ),
         )
         if evaluated is None:
-            # No row at all means the base filters failed, which is the scan's
-            # way of saying "no entry".
             scalar_entry = False
         else:
             _row, price_pass, delivery_pass = evaluated
@@ -471,5 +427,4 @@ def test_scalar_scan_and_vectorized_backtest_entries_agree(require_delivery: boo
         )
         entries.append(scalar_entry)
 
-    # Guard the guard: an all-False window would agree vacuously.
     assert 0 < sum(entries) < len(entries)

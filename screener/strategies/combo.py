@@ -1,19 +1,3 @@
-"""Generic multi-factor combiner.
-
-Supports strategy names of the form::
-
-    combo:momentum_12_1=0.6,low_volatility=0.4
-
-Each component must be a registered expression strategy that writes
-``rank_score`` via ``prepare_bars``. Component scores are z-scored
-cross-sectionally per day, then combined as a weighted sum into the final
-``rank_score``.
-
-Resolved dynamically (not a static registry entry) so arbitrary weight mixes
-work without pre-registering every combination. See :func:`resolve_combo_spec`
-and :func:`is_combo_strategy`.
-"""
-
 from __future__ import annotations
 
 import math
@@ -34,7 +18,6 @@ from screener.strategies.spec import (
 )
 
 _COMBO_PREFIX = "combo:"
-# name=weight pairs separated by commas; names are registry keys (no commas/'=').
 _COMPONENT_RE = re.compile(
     r"^\s*([A-Za-z0-9_]+)\s*=\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*$"
 )
@@ -45,10 +28,6 @@ def is_combo_strategy(name: str | None) -> bool:
 
 
 def parse_combo_spec(name: str) -> list[tuple[str, float]]:
-    """Parse ``combo:factor=w,...`` into ``[(factor, weight), ...]``.
-
-    Raises ``ValueError`` on malformed input or invalid weights.
-    """
     if not is_combo_strategy(name):
         raise ValueError(f"not a combo strategy name: {name!r}")
     body = name[len(_COMBO_PREFIX) :].strip()
@@ -78,7 +57,6 @@ def parse_combo_spec(name: str) -> list[tuple[str, float]]:
 def validate_combo_components(
     components: Sequence[tuple[str, float]],
 ) -> list[tuple[str, float]]:
-    """Ensure every component exists and can produce a rank_score."""
     discover_plugins()
     validated: list[tuple[str, float]] = []
     for factor_name, weight in components:
@@ -88,8 +66,6 @@ def validate_combo_components(
             raise ValueError("nested combo strategies are not supported")
         spec = registry.get_optional(factor_name)
         if spec is None:
-            # A screen-only scorer name gets the lookahead explanation rather
-            # than a bare "unknown component".
             from screener.scoring import ensure_backtestable_scorer
 
             ensure_backtestable_scorer(factor_name)
@@ -111,19 +87,11 @@ def validate_combo_components(
 
 
 def cross_sectional_zscore(score_mat: pd.DataFrame) -> pd.DataFrame:
-    """Z-score each row (day) across columns (tickers); NaNs ignored.
-
-    Days with population std 0 (or a single non-NaN name) become 0 for
-    non-NaN inputs; input NaNs stay NaN.
-    """
     if score_mat.empty:
         return score_mat
     mu = score_mat.mean(axis=1)
-    # Population std so constant / single-name rows yield sigma 0.
     sigma = score_mat.sub(mu, axis=0).pow(2).mean(axis=1).pow(0.5)
     centered = score_mat.sub(mu, axis=0)
-    # Divide only where sigma > 0; zero-sigma rows become NaN then 0 for
-    # valid inputs, while original NaN scores stay NaN.
     z = centered.div(sigma.where(sigma > 0), axis=0)
     need_zero = score_mat.notna() & z.isna()
     return z.mask(need_zero, 0.0)
@@ -132,14 +100,8 @@ def cross_sectional_zscore(score_mat: pd.DataFrame) -> pd.DataFrame:
 def combine_rank_scores(
     component_scores: Sequence[tuple[pd.DataFrame, float]],
 ) -> pd.DataFrame:
-    """Weighted sum of per-day cross-sectional z-scores of each component.
-
-    A name only receives a blended score on days where every component is
-    defined, so a missing leg does not silently reweight the others.
-    """
     if not component_scores:
         raise ValueError("at least one component score matrix is required")
-    # Align all component matrices to a common index/columns union.
     all_index = component_scores[0][0].index
     all_columns = component_scores[0][0].columns
     for score_mat, _weight in component_scores[1:]:
@@ -205,8 +167,6 @@ def make_combo_prepare(components: Sequence[tuple[str, float]]) -> PrepareBarsFn
                 out[tv] = bars
                 continue
             frame = bars.copy()
-            # Merge aux columns from every component so multi-factor entry
-            # gates (e.g. mom_12_1 and vol_252) still resolve.
             for prepared in prepared_by_factor:
                 aux = prepared.get(tv)
                 if aux is None or aux.empty:
@@ -250,7 +210,6 @@ def make_combo_entry(components: Sequence[tuple[str, float]]) -> str:
 
 
 def resolve_combo_spec(name: str) -> ExpressionStrategySpec:
-    """Build an :class:`ExpressionStrategySpec` for a ``combo:...`` name."""
     components = validate_combo_components(parse_combo_spec(name))
     return ExpressionStrategySpec(
         name=name,

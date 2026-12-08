@@ -1,5 +1,3 @@
-"""EMA150/EMA200 uptrend gated by sequential quarterly revenue growth."""
-
 from __future__ import annotations
 
 from screener.strategies.spec import (

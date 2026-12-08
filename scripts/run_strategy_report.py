@@ -1,19 +1,4 @@
 #!/usr/bin/env python
-"""Regenerate ``results/strategy_report.md`` from the deterministic demo panel.
-
-One command reproduces every number in the report:
-
-    uv run python scripts/run_strategy_report.py
-
-The numbers come from :mod:`screener.research.factor_demo`, a closed-form
-synthetic price panel, so the output is bit-stable across runs and machines.
-``tests/test_strategy_report.py`` asserts the same metrics with hardcoded
-expected values, so the report and the test can never silently drift apart.
-
-This is research, not financial advice. The panel is synthetic and exists to
-prove the factor machinery deterministically, not to forecast live returns.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path

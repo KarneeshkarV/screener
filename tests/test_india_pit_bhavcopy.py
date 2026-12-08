@@ -1,5 +1,3 @@
-"""Entity linking, turnover snapshots and price back-adjustment from NSE bhavcopy."""
-
 import io
 import zipfile
 from datetime import date
@@ -118,14 +116,13 @@ def test_recent_404_is_retried_but_a_settled_one_is_final(tmp_path, monkeypatch)
     )
     today = date.today()
     archive = _Archive((404, b""), (200, _zip("bhav.csv", pd.DataFrame()).getvalue()))
-    # Not yet published today: the next run asks again and gets the file.
     assert download_bhavcopy(today, archive) == "holiday"
     assert download_bhavcopy(today, archive) == "downloaded"
     assert download_bhavcopy(today, archive) == "cached"
     assert archive.calls == 2
 
     old = date(2020, 1, 1)
-    (tmp_path / f"{old}.zip.404").touch()  # written long after the session
+    (tmp_path / f"{old}.zip.404").touch()
     assert download_bhavcopy(old, _Archive()) == "cached"
 
 
@@ -193,7 +190,6 @@ def test_link_entities_joins_isin_and_renames_under_latest_symbol():
         [
             ("MIDCO", "NEWCO", renamed),
             ("GONE", "NEWCO", renamed),
-            # REUSED first trades after its rename date: a new, unrelated listing.
             ("REUSED", "OTHER", renamed),
         ],
     )
@@ -244,7 +240,6 @@ def test_turnover_snapshots_rank_on_prior_sessions_only():
     days = pd.bdate_range("2020-01-01", periods=count)
     first_feb = int(np.flatnonzero(days == pd.Timestamp("2020-02-03"))[0])
     big = [1.0] * count
-    # B outranks A only from the snapshot day on; the snapshot must not see it.
     late = [0.5] * count
     late[first_feb:] = [100.0] * (count - first_feb)
     out = turnover_snapshots(_sessions({"A": big, "B": late}), top=1, window=10)
@@ -258,7 +253,7 @@ def test_turnover_snapshots_require_traded_share_and_enough_names():
     sparse = [500.0 if i % 3 == 0 else np.nan for i in range(count)]
     values = {"A": [1.0] * count, "B": [2.0] * count, "S": sparse}
     out = turnover_snapshots(_sessions(values), top=2, window=10)
-    assert set(out["symbol"]) == {"A.NS", "B.NS"}  # S trades on too few days
+    assert set(out["symbol"]) == {"A.NS", "B.NS"}
     assert turnover_snapshots(_sessions(values), top=3, window=10).empty
 
 
@@ -325,7 +320,6 @@ def test_unlisted_clean_gap_is_inferred_but_a_crash_is_not():
 
 
 def test_rights_gap_is_not_inferred_as_a_split():
-    # A 1:1 rights issue at Rs 5 halves the price, like a clean 2:1 split.
     sessions = _bars([300, 300, 152.5, 152.5])
     rights = ActionTerms(rights=(1.0, 1.0, 0.0))
     out, log = adjust_prices(sessions, [_action(sessions, 2, rights, face=5.0)], {})
@@ -433,7 +427,6 @@ def test_output_name_tags_exit_options(stop_loss, lower_circuit_exit, expected):
 
 def test_prepare_bars_ranks_12_1_momentum_and_skips_last_month():
     days = pd.bdate_range("2020-01-01", periods=300)
-    # FAST gets all its gain in the last month, so 12-1 momentum flips the rank.
     steady = np.linspace(100, 200, len(days))
     fast = np.r_[np.full(len(days) - 21, 100.0), np.linspace(100, 200, 21)]
     bars = {
@@ -484,7 +477,7 @@ def test_dry_powder_moves_sleeve_in_steps_and_resets_on_a_new_high():
     momentum = pd.Series([1.0, 0.85, 0.7, 1.1], index=days)
     returns = pd.DataFrame({"mom": momentum.pct_change().fillna(0.0), "gold": 0.0})
     out = dry_powder(returns, momentum, {"gold": 1.0}, core=0.6, triggers=(-0.1, -0.2))
-    day1 = 0.6 * 0.85 + 0.4  # -15%: one of two steps moves in at this close
-    day2 = day1 * (1 + 0.8 * (0.7 / 0.85 - 1))  # -30%: whole sleeve moves in
-    day3 = day2 * (1.1 / 0.7)  # new high: back to 60/40 at this close
+    day1 = 0.6 * 0.85 + 0.4
+    day2 = day1 * (1 + 0.8 * (0.7 / 0.85 - 1))
+    day3 = day2 * (1.1 / 0.7)
     np.testing.assert_allclose(out, [1.0, day1, day2, day3])

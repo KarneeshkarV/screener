@@ -30,8 +30,6 @@ class _FakeResponse:
 
 
 class _FakeSession:
-    """Serves the CDX index from ``captures`` and replays from ``bodies``."""
-
     def __init__(self, captures, bodies, *, failing_urls=()) -> None:
         self._captures = captures
         self._bodies = bodies
@@ -74,8 +72,6 @@ def test_parse_nse_index_csv_matches_the_live_nifty500_vocabulary(monkeypatch) -
         text, label="Nifty 500 constituents", suffix=universes.NSE_SYMBOL_SUFFIX
     )
 
-    # The backfill must not drift from the live loader: a window naming a
-    # symbol the price panel never keys would drop the name silently.
     assert live == archived == ["RELIANCE.NS", "TCS.NS"]
 
 
@@ -87,8 +83,6 @@ def test_snapshots_drop_repeat_digests_and_keep_the_last_crawl_of_a_day() -> Non
             ["20240301120000", f"https://{mirror_a}", "DIGEST1", "200"],
             ["20240601120000", f"https://{mirror_a}", "DIGEST2", "200"],
         ],
-        # Same day as the DIGEST2 crawl, and later: one date carries one
-        # membership, and the later crawl is the one that saw the change.
         mirror_b: [["20240601180000", f"https://{mirror_b}", "DIGEST3", "200"]],
     }
     session = _FakeSession(captures, {})
@@ -108,8 +102,6 @@ def test_a_membership_revert_is_not_deduped_away() -> None:
         mirror: [
             ["20240101120000", f"https://{mirror}", "A", "200"],
             ["20240201120000", f"https://{mirror}", "B", "200"],
-            # Back to the January membership. Deduping against every digest
-            # ever seen would drop this and leave B eligible forever.
             ["20240301120000", f"https://{mirror}", "A", "200"],
         ]
     }
@@ -169,7 +161,6 @@ def test_backfill_writes_dated_snapshots_and_skips_unchanged_membership(
     }
     bodies = {
         _replay("20240101120000", mirror): _csv(["AAA", "BBB"]),
-        # Different bytes (reordered), same membership: not a new boundary.
         _replay("20240401120000", mirror): _csv(["BBB", "AAA"]),
         _replay("20240701120000", mirror): _csv(["BBB", "CCC"]),
     }
@@ -202,7 +193,6 @@ def test_backfill_rejects_a_truncated_crawl(tmp_path) -> None:
     }
     bodies = {
         _replay("20240101120000", mirror): _csv(["AAA", "BBB", "CCC"]),
-        # A partial capture would otherwise erase the index for its whole window.
         _replay("20240401120000", mirror): _csv(["AAA"]),
     }
     output = tmp_path / "snapshots.csv"
@@ -312,7 +302,6 @@ def test_backfill_cli_reports_a_dead_archive_as_a_clean_error(
 def test_backfill_keeps_an_existing_snapshot_for_a_date_it_also_crawled(
     tmp_path,
 ) -> None:
-    """A live ``sync`` row is first-hand; an archived crawl of that day is not."""
     output = tmp_path / "snapshots.csv"
     pd.DataFrame({"effective_date": ["2024-01-01"], "symbol": ["LIVE.NS"]}).to_csv(
         output, index=False
@@ -354,7 +343,6 @@ def test_replace_existing_overwrites_a_conflicting_date(tmp_path) -> None:
 
 
 def test_min_symbols_defaults_to_the_index_floor(tmp_path) -> None:
-    """The Nifty 500 floor must reject a two-symbol crawl without being asked."""
     mirror = _NIFTY500_MIRRORS[0]
     captures = {mirror: [["20240101120000", f"https://{mirror}", "D1", "200"]]}
     bodies = {_replay("20240101120000", mirror): _csv(["AAA", "BBB"])}
@@ -377,11 +365,6 @@ def test_min_symbols_must_be_positive(tmp_path) -> None:
 
 
 def test_a_timestamp_tie_is_resolved_the_same_way_whatever_the_source_order() -> None:
-    """Two mirrors crawled in the same second must not depend on list order.
-
-    The winner is arbitrary, but it has to be stable: editing BACKFILL_SOURCES
-    must not silently change which membership a date carries.
-    """
     mirror_a, mirror_b = _NIFTY500_MIRRORS[0], _NIFTY500_MIRRORS[1]
     captures = {
         mirror_a: [["20240601120000", f"https://{mirror_a}", "DIGEST_A", "200"]],
@@ -402,11 +385,6 @@ def test_a_timestamp_tie_is_resolved_the_same_way_whatever_the_source_order() ->
 def test_replace_existing_clears_a_date_the_crawl_saw_but_deduped_away(
     tmp_path,
 ) -> None:
-    """A date dropped as unchanged still has its membership from the archive.
-
-    Its window comes from the earlier snapshot, so a stale row left behind
-    would reopen a membership the archive says had already ended.
-    """
     output = tmp_path / "snapshots.csv"
     pd.DataFrame({"effective_date": ["2024-02-01"], "symbol": ["OLD.NS"]}).to_csv(
         output, index=False
@@ -418,7 +396,6 @@ def test_replace_existing_clears_a_date_the_crawl_saw_but_deduped_away(
             ["20240201120000", f"https://{mirror}", "D2", "200"],
         ]
     }
-    # Distinct bytes, same membership: the second snapshot is deduped away.
     bodies = {
         _replay("20240101120000", mirror): _csv(["AAA"]),
         _replay("20240201120000", mirror): _csv(["AAA", "AAA"]),
@@ -439,7 +416,6 @@ def test_replace_existing_clears_a_date_the_crawl_saw_but_deduped_away(
 
 
 def test_a_crawl_that_replaces_most_of_the_membership_is_rejected(tmp_path) -> None:
-    """A different 500-row CSV passes the count floor but is not the index."""
     mirror = _NIFTY500_MIRRORS[0]
     captures = {
         mirror: [

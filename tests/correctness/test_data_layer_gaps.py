@@ -1,5 +1,3 @@
-"""Two data-layer gaps: a dividend re-base on the FMP leg, and volume-less bars."""
-
 from __future__ import annotations
 
 from datetime import date
@@ -15,9 +13,6 @@ from tests.test_fmp_fetcher import DummySession, _fmp_full_key
 def test_fmp_dividend_rebase_is_not_stitched_into_the_cache(
     tmp_path, monkeypatch
 ) -> None:
-    # A 0.5% dividend makes FMP scale every earlier adjusted bar by 0.995. That
-    # is under the split tolerance, so the tail refresh used to merge the new
-    # bars onto the old scale and the seam read as a one-day 0.5% return.
     cached = pd.DataFrame(
         {"open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0, "volume": 1000},
         index=pd.bdate_range("2023-01-02", "2023-06-30"),
@@ -43,7 +38,7 @@ def test_fmp_dividend_rebase_is_not_stitched_into_the_cache(
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=DummySession(payload),  # type: ignore[arg-type]
+        session=DummySession(payload),
     )
 
     out = fetcher.fetch(["AAA"], date(2023, 1, 2), date(2023, 7, 14))["AAA"]
@@ -75,7 +70,6 @@ def test_a_bar_dropped_only_for_missing_volume_is_logged(monkeypatch) -> None:
 
     out = normalize_price_frame(raw)
 
-    # The bar with no open is not a session; the bar with no volume is.
     assert list(out.index) == [days[0], days[3]]
     assert events == [
         (

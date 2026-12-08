@@ -1,5 +1,3 @@
-"""Regression tests for provider scales, bar completion, and causal fundamentals."""
-
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 
@@ -274,7 +272,6 @@ def test_fmp_undated_sections_wait_for_both_period_statements():
         "key_metrics": [{"date": "2023-12-31", "peRatioTTM": 19}],
         "enterprise_values": [
             {"date": "2023-12-31", "marketCapitalization": 1000000},
-            # No statements for this period, so it is never published.
             {"date": "2023-09-30", "marketCapitalization": 900000},
         ],
     }

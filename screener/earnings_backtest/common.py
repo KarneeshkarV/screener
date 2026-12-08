@@ -1,5 +1,3 @@
-"""Shared constants and serialization helpers for earnings data providers."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -12,7 +10,6 @@ MAX_WORKERS = 12
 
 
 def jsonable(value: Any) -> Any:
-    """Recursively coerce provider values into JSON-safe primitives."""
     if value is None:
         return None
     if isinstance(value, (str, bool, int)):

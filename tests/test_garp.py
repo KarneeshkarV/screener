@@ -152,8 +152,6 @@ def test_run_garp_screen_returns_none_on_empty_universe(monkeypatch) -> None:
     assert out is None
 
 
-# ── FMP-backed US fundamentals ──────────────────────────────────────────────
-
 _ANNUAL_DATES = ["2025-12-31", "2024-12-31", "2023-12-31", "2022-12-31", "2021-12-31"]
 _REVENUE = [5.0e9, 4.5e9, 4.0e9, 3.5e9, 2.5e9]
 _OPERATING = [1.2e9, 1.0e9, 0.9e9, 0.8e9, 0.7e9]
@@ -206,12 +204,10 @@ def test_fmp_us_row_maps_fmp_fields_to_scorer_inputs() -> None:
     assert row["market_cap"] == pytest.approx(2.0e9)
     assert row["sales"] == pytest.approx(5.0e9)
     assert row["peg"] == pytest.approx(1.2)
-    # CAGR over 4 years: (5e9 / 2.5e9) ** (1/4) - 1
     assert row["sales_growth_5y"] == pytest.approx((2.0**0.25 - 1.0) * 100.0, rel=1e-9)
     assert row["operating_profit_growth"] == pytest.approx(20.0)
     assert row["eps_growth_5y"] == pytest.approx((2.0**0.25 - 1.0) * 100.0, rel=1e-9)
     assert row["roe_5y"] == pytest.approx(20.0)
-    # NOPAT = operating income * (1 - 0.2); invested capital = debt + equity.
     assert row["roce_or_roic"] == pytest.approx((19.2 + 1600.0 / 90.0 + 18.0) / 3.0)
     assert row["expected_quarterly_profit"] == pytest.approx(1.3)
     assert row["profit_3q_back"] == pytest.approx(0.9)
@@ -402,15 +398,12 @@ def test_screen_us_garp_falls_back_when_fmp_has_no_statements(
     assert list(out["name"]) == ["AAA"]
 
 
-# ── public per-symbol GARP loader (used by the conviction card) ─────────────
-
 _INDIA_SALES_CAGR = ((2200.0 / 1000.0) ** (1 / 5) - 1) * 100.0
 _INDIA_EPS_CAGR = ((40.0 / 16.0) ** (1 / 5) - 1) * 100.0
 _INDIA_PEG = 30.0 / _INDIA_EPS_CAGR
 
 
 def _india_sections() -> dict:
-    """openscreener section payloads: tables are lists, oldest period first."""
     years = [f"Mar {y}" for y in range(2019, 2026)]
     sales = [900.0, 1000.0, 1200.0, 1400.0, 1600.0, 1800.0, 2200.0]
     eps = [15.0, 16.0, 20.0, 24.0, 28.0, 32.0, 40.0]
@@ -434,7 +427,6 @@ def _india_sections() -> dict:
         {"year": year, "equity_capital": 100.0, "reserves": 900.0, "borrowings": 0.0}
         for year in years
     ]
-    # Trailing half-year column has no P&L partner and must be ignored.
     balance_sheet.append(
         {"year": "Sep 2025", "equity_capital": 1.0, "reserves": 1.0, "borrowings": 0.0}
     )
@@ -477,16 +469,13 @@ def test_load_garp_row_india_returns_scorer_shape(monkeypatch) -> None:
     assert row["name"] == "RELIANCE"
     assert set(_GARP_ROW_KEYS) <= set(row)
     assert row["market_cap"] == pytest.approx(5000.0)
-    assert row["sales"] == pytest.approx(2100.0)  # TTM, not the last fiscal year
+    assert row["sales"] == pytest.approx(2100.0)
     assert row["sales_growth_5y"] == pytest.approx(_INDIA_SALES_CAGR)
     assert row["eps_growth_5y"] == pytest.approx(_INDIA_EPS_CAGR)
     assert row["peg"] == pytest.approx(_INDIA_PEG)
     assert row["operating_profit_growth"] == pytest.approx(25.0)
-    # Net profit / (equity capital + reserves), last five fiscal years.
     assert row["roe_5y"] == pytest.approx(20.0)
-    # (PBT + interest) / (equity + borrowings), last three fiscal years.
     assert row["roce_or_roic"] == pytest.approx(25.0)
-    # Latest quarter against the same quarter a year earlier.
     assert row["quarterly_profit_growth"] == pytest.approx(50.0)
 
 
@@ -497,8 +486,6 @@ def test_india_garp_passes_on_openscreener_tables() -> None:
 
 
 def test_india_row_averages_opening_and_closing_balances() -> None:
-    # screener.in divides by the mean of the prior and current year-end
-    # balances; closing balances alone understate a growing company.
     sections = _india_sections()
     for i, bs in enumerate(sections["balance_sheet"][:-1]):
         bs["reserves"] = 900.0 + 100.0 * i
@@ -506,12 +493,8 @@ def test_india_row_averages_opening_and_closing_balances() -> None:
 
     row = garp_module._india_row("AAA", "", sections)
 
-    # Equity at year-ends 2..6 is 1200..1600, so the five averages are
-    # 1150..1550; net profit is 200 each year.
     equity_avgs = [1150.0, 1250.0, 1350.0, 1450.0, 1550.0]
     assert row.roe_5y == pytest.approx(sum(200.0 / e * 100.0 for e in equity_avgs) / 5)
-    # Capital employed adds borrowings 100*i, so the last three averages are
-    # 1350+350, 1450+450, 1550+550 against PBT + interest of 250.
     employed_avgs = [1700.0, 1900.0, 2100.0]
     assert row.roce_or_roic == pytest.approx(
         sum(250.0 / e * 100.0 for e in employed_avgs) / 3
@@ -519,8 +502,6 @@ def test_india_row_averages_opening_and_closing_balances() -> None:
 
 
 def test_india_row_reads_lender_table_columns() -> None:
-    # Banks and NBFCs label the same lines revenue / financing_profit and keep
-    # borrowing (singular) plus deposits on the balance sheet.
     sections = _india_sections()
     for row in sections["profit_loss"]:
         row["revenue"] = row.pop("sales")
@@ -535,7 +516,6 @@ def test_india_row_reads_lender_table_columns() -> None:
     assert row.sales == pytest.approx(2100.0)
     assert row.sales_growth_5y == pytest.approx(_INDIA_SALES_CAGR)
     assert row.operating_profit_growth == pytest.approx(25.0)
-    # Deposits double capital employed: (200 + 50) / (1000 + 1000).
     assert row.roce_or_roic == pytest.approx(12.5)
 
 

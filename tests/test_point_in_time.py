@@ -206,12 +206,6 @@ def test_point_in_time_rejects_explicit_ticker_universe():
 
 
 def test_default_point_in_time_does_not_reject_ticker_universe():
-    """The flag is on by default, so a ticker list must downgrade, not fail.
-
-    Asserting only the absence of the rejection would pass on any other
-    failure, including one that aborts before the downgrade is reached, so the
-    downgrade note itself is what this checks.
-    """
     runner = CliRunner()
     result = runner.invoke(
         backtest_rolling,
@@ -223,7 +217,6 @@ def test_default_point_in_time_does_not_reject_ticker_universe():
 
 
 def _request(**overrides):
-    """A minimal rolling BacktestRequest; overrides name what the test is about."""
     from datetime import datetime
 
     from screener.backtester.workflow import BacktestRequest
@@ -282,11 +275,6 @@ def _request(**overrides):
 
 
 def test_the_ticker_downgrade_reports_survivorship_bias():
-    """A silent downgrade is the dangerous one: the run still looks unbiased.
-
-    The universe branch never runs for --tickers, so this note has nothing to
-    append to and has to be created. It was missing entirely before.
-    """
     from screener.backtester.workflow import resolve_backtest_run
 
     note = resolve_backtest_run(_request(tickers="AAA,BBB")).universe_note or ""
@@ -304,11 +292,6 @@ def test_the_universe_file_downgrade_names_the_file_not_the_ticker_flag():
 
 
 def test_a_defaulted_point_in_time_degrades_when_membership_history_fails(monkeypatch):
-    """sp500 rebuilds history from dozens of web fetches; offline that raises.
-
-    Point-in-time is on by default, so this run never asked for that history
-    and must fall back to the current list instead of aborting.
-    """
     from screener.backtester import workflow as workflow_mod
     from screener.universes import UniverseSelection
 
@@ -332,11 +315,6 @@ def test_a_defaulted_point_in_time_degrades_when_membership_history_fails(monkey
 
 
 def test_sp500_falls_back_to_date_added_when_membership_windows_fail(monkeypatch):
-    """The weaker filter is still worth trying, and it has its own cache.
-
-    A raise from the windows loader and an empty return from it are the same
-    underlying condition, so they must not produce two different universes.
-    """
     from screener.backtester import workflow as workflow_mod
     from screener.universes import UniverseSelection
 
@@ -359,11 +337,6 @@ def test_sp500_falls_back_to_date_added_when_membership_windows_fail(monkeypatch
 
 
 def test_a_date_added_failure_degrades_instead_of_aborting(monkeypatch):
-    """load_sp500_membership refetches Wikipedia and raises on a cold cache.
-
-    It sits outside the fallback that keeps a flagless run alive, so an
-    unreachable Wikipedia used to escape as a bare OSError, not a UsageError.
-    """
     from screener.backtester import workflow as workflow_mod
     from screener.universes import UniverseSelection
 
@@ -406,7 +379,6 @@ def test_a_typed_point_in_time_still_fails_when_date_added_fails(monkeypatch):
 
 
 def test_a_typed_point_in_time_still_fails_when_membership_history_fails(monkeypatch):
-    """Typing the flag means asking for it, so silently dropping it would lie."""
     import click
     import pytest
 

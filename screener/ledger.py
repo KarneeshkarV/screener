@@ -1,11 +1,3 @@
-"""Neutral contracts for completed trades and event-study summaries.
-
-The concrete ``Trade`` base deliberately contains only lifecycle fields whose
-meaning and units are shared across every backtest subsystem.  Accounting,
-research, event, and multi-leg option fields belong to their subsystem
-extensions rather than as nullable fields here.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -33,8 +25,6 @@ ExitReason = Literal[
 
 
 class Trade(BaseModel):
-    """Completed trade lifecycle shared by all trade extensions."""
-
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     entry_date: TradeTime
@@ -43,8 +33,6 @@ class Trade(BaseModel):
 
 @runtime_checkable
 class EventTradeSummary(Protocol):
-    """Completed event trade fields consumed by event-study aggregation."""
-
     @property
     def entry_date(self) -> date: ...
 
@@ -59,18 +47,12 @@ class EventTradeSummary(Protocol):
 
 
 def positive_return_rate_pct(returns: np.ndarray) -> float:
-    """Return the percentage-point share of positive reported trade returns."""
     return round(float((returns > 0).mean()) * 100, 2)
 
 
 def trade_return_sharpe_by_holding_period(
     returns: np.ndarray, average_holding_days: float
 ) -> float:
-    """Annualize per-trade returns using their average holding period.
-
-    This is intentionally distinct from an equity-curve Sharpe ratio because
-    its inputs are completed trades rather than a daily portfolio return series.
-    """
     if len(returns) <= 1 or np.std(returns) == 0 or average_holding_days <= 0:
         return 0.0
     average_annualized = np.mean(returns) / average_holding_days * 252
@@ -82,7 +64,6 @@ def trade_return_sharpe_by_holding_period(
 
 
 def _aggregate_event_fees(trades: Sequence[EventTradeSummary]) -> dict[str, float]:
-    """Sum fee components stored in event-trade details."""
     if not trades:
         return {}
     first_details = getattr(trades[0], "details", None) or {}
@@ -108,7 +89,6 @@ def _aggregate_event_fees(trades: Sequence[EventTradeSummary]) -> dict[str, floa
 def compute_event_trade_summary(
     trades: Sequence[EventTradeSummary], strategy: str = ""
 ) -> dict[str, str | int | float]:
-    """Compute event-study statistics without depending on an event subsystem."""
     if not trades:
         return {
             "total_events": 0,

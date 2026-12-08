@@ -1,5 +1,3 @@
-"""Canonical history keys must reach replay and backup without a migration."""
-
 from datetime import date
 
 import pandas as pd

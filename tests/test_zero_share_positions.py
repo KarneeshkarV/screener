@@ -1,20 +1,3 @@
-"""Regression: equal_slot cash exhaustion must not park zero-share ghost lots.
-
-Under fixed ``equal_slot``, a refill can see ``entry_budget == 0`` after earlier
-fills consume cash. Opening that lot still occupied a slot and excluded the
-ticker until exit, which blocked later eligible candidates. The zero-share
-guard must apply for every sizing rule, not only ``reinvested_equal_slot``.
-
-Every scenario here therefore runs ``compounding=False`` on purpose, and that
-is not a stale default left behind. Cash exhaustion with a slot still free is
-a frozen-slot artefact: a compounding slot is capped at
-``realized_equity / slot_count`` while cash is ``realized_equity - basis``, so
-a free slot always has cash to draw on and the budget never reaches zero.
-Dropping the flag here does not modernise these tests, it deletes them - the
-ghost lot simply stops being reachable. The guard's mode-independent coverage
-lives in ``tests/test_sizing.test_entry_opens_no_shares_gates_every_empty_quote``.
-"""
-
 from __future__ import annotations
 
 import csv
@@ -58,16 +41,9 @@ def _ohlcv(close: np.ndarray, volume: float | np.ndarray) -> pd.DataFrame:
 
 
 def _ghost_panel() -> dict[str, pd.DataFrame]:
-    """Lossy book that parks a CCC ghost under the ungated equal_slot bug.
-
-    First cycle deploys three full slots, then prices crash so exit cash cannot
-    refill all three. CCC would open at ``shares=0`` and stay active, so the
-    early AAA exit cannot give CCC a real fill and DDD takes the cash instead.
-    """
     base = np.full(_N, 100.0)
     base[8:] = 40.0
     aaa = base.copy()
-    # Exit + stay below the entry floor so AAA is not immediately reselected.
     aaa[19:23] = 30.0
     return {
         "AAA": _ohlcv(aaa, 4_000_000.0),
@@ -109,7 +85,6 @@ def _assert_no_ghost_trades(trades) -> None:
 
 
 def test_cli_rolling_equal_slot_cash_exhaustion_has_no_ghost_trades():
-    """Offline rolling CLI with stub prices must not emit shares=0 ledger rows."""
     fetcher = StubPriceFetcher(_ghost_panel())
     result = CliRunner().invoke(
         cli,
@@ -153,8 +128,6 @@ def test_cli_rolling_equal_slot_cash_exhaustion_has_no_ghost_trades():
     ghosts = [row for row in rows if float(row["shares"]) == 0.0]
     assert ghosts == [], f"CLI ghost rows: {ghosts!r}"
 
-    # After AAA's early exit frees cash, higher-ranked CCC must be able to take
-    # a real fill. Under the bug CCC is still parked as a ghost so DDD wins.
     post = [
         row
         for row in rows
@@ -182,7 +155,6 @@ def test_rolling_equal_slot_skips_zero_budget_and_lets_later_candidate_fill():
     assert post_ccc, "expected CCC to receive a real fill once cash returns"
     assert all(t.entry_cost > 0.0 for t in post_ccc)
 
-    # Intentional fractional-share sizing must remain intact.
     assert any(t.shares > 0.0 and t.shares != int(t.shares) for t in result.trades)
 
 
@@ -198,7 +170,6 @@ def test_rolling_volume_impact_equal_slot_skips_zero_share_quotes():
 
 
 def test_historical_reserve_refill_skips_zero_share_equal_slot():
-    """Reserve promotion after a lossy exit must not park a shares=0 lot."""
     n = 60
     idx = pd.bdate_range("2024-01-01", periods=n)
     as_of_i = 20
@@ -245,9 +216,6 @@ def test_historical_reserve_refill_skips_zero_share_equal_slot():
     )
     result = run_backtest(cfg, StubPriceFetcher(panel))
     _assert_no_ghost_trades(result.trades)
-    # First lossy refill previously opened R3 at shares=0. With no cash on that
-    # refill R3 must not open; it stays queued and opens only once an exit has
-    # freed cash, with real shares.
     r3 = [t for t in result.trades if t.ticker == "R3"]
     assert all(t.shares > 0.0 for t in r3)
     first_reserve_signal = min(
@@ -259,7 +227,6 @@ def test_historical_reserve_refill_skips_zero_share_equal_slot():
 
 
 def test_tiny_positive_cash_still_opens_fractional_shares():
-    """Exact-zero is the bug; a tiny positive budget must still buy fractions."""
     from screener.backtester.portfolio import Portfolio
 
     portfolio = Portfolio(0.01, 1)

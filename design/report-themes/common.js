@@ -1,5 +1,3 @@
-// Renders the library-independent parts of every mockup (KPIs, heatmap,
-// tables, warnings, palette strip) from window.REPORT and the theme's CSS tokens.
 (function () {
   const R = window.REPORT;
   const css = getComputedStyle(document.documentElement);
@@ -22,7 +20,6 @@
     <div class="label">${m.label}</div><div class="value">${m.value}</div>
     <div class="delta">${m.delta || (m.tone === "pos" ? "above target" : m.tone === "neg" ? "worst peak-to-trough" : "&nbsp;")}</div></div>`).join("");
 
-  // Diverging heatmap: theme pos/neg poles mixed into a neutral midpoint.
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const all = Object.values(R.monthly).flat().filter((v) => v !== null);
   const max = Math.max(...all.map(Math.abs));
@@ -44,7 +41,6 @@
   const sw = ["bg", "surface", "ink", "muted", "accent", "series-1", "series-2", "series-3", "pos", "neg", "status-good", "status-warning", "status-critical"];
   $("swatches").innerHTML = sw.map((n) => `<span class="swatch"><b style="background:var(--${n})"></b>--${n} ${tok(n)}</span>`).join("");
 
-  // Histogram bins shared by every library.
   const lo = -20, hi = 22, w = 2, bins = [];
   for (let x = lo; x < hi; x += w) bins.push({ x0: x, x1: x + w, n: R.trades.filter((t) => t.ret >= x && t.ret < x + w).length });
   window.HIST = bins;

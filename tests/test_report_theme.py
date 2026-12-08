@@ -1,5 +1,3 @@
-"""Contract tests for the shared report theme (:mod:`screener.report_theme`)."""
-
 from __future__ import annotations
 
 import json
@@ -40,7 +38,6 @@ def test_html_page_always_carries_the_theme_and_only_inlines_charts_on_request()
         "t", "", rt.chart_html("c", rt.bar_chart(["a"], [1])), charts=True
     )
     assert "screenerCharts" in charted
-    # The bundle is inlined, so a report opens offline.
     assert "<script src=" not in charted
     assert len(rt.echarts_js()) > 500_000
 
@@ -141,5 +138,4 @@ def test_charts_show_a_skeleton_and_animate_only_their_first_draw() -> None:
     page = html_page("t", "", rt.chart_html("c", rt.bar_chart(["a"], [1])), charts=True)
     assert ".echart:not(.is-ready)" in page
     assert "prefers-reduced-motion: reduce" in page
-    # Re-theming repaints without animation; only draw() passes animate=true.
     assert "themed(c.spec, false)" in page and "themed(c.spec, true)" in page

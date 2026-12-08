@@ -1,5 +1,3 @@
-"""Small on-disk cache helpers for external market-data providers."""
-
 from __future__ import annotations
 
 import contextlib
@@ -86,7 +84,6 @@ _CACHE_AREAS: dict[str, CacheArea] = {
 
 
 def cache_area_path(name: str) -> Path:
-    """Return the owned path for a named cache area."""
     if name in _CACHE_AREA_OVERRIDES:
         return _CACHE_AREA_OVERRIDES[name]
     try:
@@ -97,7 +94,6 @@ def cache_area_path(name: str) -> Path:
 
 
 def set_cache_area_path(name: str, path: Path) -> None:
-    """Override a cache area path, primarily for tests."""
     if name not in _CACHE_AREAS:
         known = ", ".join(sorted(_CACHE_AREAS))
         raise KeyError(f"unknown cache area {name!r}; known areas: {known}")
@@ -111,7 +107,6 @@ def set_cache_area_path(name: str, path: Path) -> None:
 
 
 def reset_cache_area_paths() -> None:
-    """Clear test overrides for all cache areas."""
     global CACHE_ROOT, PANEL_ROOT
     _CACHE_AREA_OVERRIDES.clear()
     CACHE_ROOT = _DEFAULT_CACHE_ROOT
@@ -119,12 +114,10 @@ def reset_cache_area_paths() -> None:
 
 
 def known_cache_dirs() -> dict[str, Path]:
-    """Name -> directory for every on-disk cache area with cleanup policy."""
     return {name: cache_area_path(name) for name in _CACHE_AREAS}
 
 
 def stable_key(*parts: Any) -> str:
-    """Return a deterministic key for JSON-serializable or repr-able parts."""
     payload = json.dumps(parts, sort_keys=True, default=repr, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -132,7 +125,6 @@ def stable_key(*parts: Any) -> str:
 def parse_ttl(
     value: str | float | None, *, default: float | None = None
 ) -> float | None:
-    """Parse a TTL value in seconds, or with s/m/h/d suffixes."""
     if value is None:
         return default
     if isinstance(value, (int, float)):
@@ -159,12 +151,6 @@ def is_fresh(
 
 
 def all_fresh(paths: Iterable[Path], ttl_seconds: float | None) -> bool:
-    """True only when *every* path exists and is fresh under one shared clock.
-
-    Used for multi-file cache entries (e.g. a parquet frame plus its JSON
-    metadata) so a missing or stale partner file consistently forces a
-    refetch of the whole entry.
-    """
     now = time.time()
     return all(is_fresh(path, ttl_seconds, now=now) for path in paths)
 
@@ -182,7 +168,6 @@ def read_json(path: Path, default: T | None = None) -> Any | T | None:
 
 @contextlib.contextmanager
 def _atomic_cache_write(path: Path) -> Iterator[Path]:
-    """Commit one cache entry atomically from a writer-owned temporary file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(
         dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
@@ -197,13 +182,11 @@ def _atomic_cache_write(path: Path) -> Iterator[Path]:
 
 
 def write_text(path: Path, text: str) -> None:
-    """Atomically save text, so a concurrent reader never sees a partial file."""
     with _atomic_cache_write(path) as tmp:
         tmp.write_text(text)
 
 
 def write_json(path: Path, value: Any) -> None:
-    """Atomically save JSON without sharing temporary files with other writers."""
     with _atomic_cache_write(path) as tmp:
         tmp.write_text(json.dumps(value, sort_keys=True, default=str))
 
@@ -216,13 +199,11 @@ def read_frame(path: Path) -> pd.DataFrame | None:
 
 
 def write_frame(path: Path, frame: pd.DataFrame) -> None:
-    """Atomically save parquet without sharing temporary files with other writers."""
     with _atomic_cache_write(path) as tmp:
         frame.to_parquet(tmp)
 
 
 def panel_path(name: str) -> Path:
-    """Path to an accumulating snapshot panel parquet (``~/.screener/panels``)."""
     return cache_area_path("panels") / f"{name}.parquet"
 
 
@@ -258,12 +239,6 @@ def _normalize_dedupe_key_dates(
 
 @contextlib.contextmanager
 def _file_lock(path: Path) -> Iterator[None]:
-    """POSIX advisory lock on ``<path>.lock`` (dependency-free, Linux-only).
-
-    Serializes the read-modify-write in ``append_panel_snapshot`` across
-    concurrent processes so a snapshot append never loses rows to a racing
-    writer.
-    """
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_suffix(path.suffix + ".lock")
     fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
@@ -283,20 +258,6 @@ def append_panel_snapshot(
     dedupe_keys: list[str],
     transform: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
 ) -> pd.DataFrame:
-    """Append ``rows`` to the named panel, dedupe (keep last), persist, return.
-
-    Live-only sources (option chain, FII/DII) have no historical backfill, so
-    each scan appends today's snapshot here and the panel accumulates over
-    time into a backtestable history. Re-runs on the same key overwrite the
-    prior row (``keep="last"``). The read-modify-write is serialized with a
-    POSIX file lock and the parquet is written via a per-writer unique temp
-    file + atomic ``os.replace`` so concurrent processes can't lose rows or
-    clobber each other's ``.tmp``.
-
-    ``transform`` runs on the merged panel inside the lock, before the write.
-    Use it for fields derived from the whole panel, so they are computed from
-    the rows another writer committed just before this one.
-    """
     if rows is None or rows.empty:
         existing = read_frame(panel_path(name))
         return existing if existing is not None else pd.DataFrame()
@@ -356,28 +317,15 @@ def cached_frame_call(
 
 FrameWithMeta = tuple[pd.DataFrame, dict[str, Any]]
 
-# One token per write, stored in both files of a frame-plus-metadata entry.
-# Each file is replaced atomically, but the pair is not: a crash between the two
-# writes, or two writers that interleave, can leave a parquet from one fetch
-# next to the JSON of another. Different tokens identify that pair.
 _GENERATION_KEY = "_screener_cache_generation"
 
 
 def frame_meta_paths(namespace: str, key_parts: Any) -> tuple[Path, Path]:
-    """``(parquet, json)`` pair backing one frame-plus-metadata cache entry."""
     key = stable_key(key_parts)
     return cache_path(namespace, key, "parquet"), cache_path(namespace, key, "json")
 
 
 def read_frame_meta(namespace: str, key_parts: Any) -> FrameWithMeta | None:
-    """Read a frame-plus-metadata entry ignoring freshness, or ``None``.
-
-    Both files must be readable and come from the same write: a lone parquet
-    has lost the metadata that describes it, and a parquet next to the JSON of
-    another write is not one entry, so either is a miss rather than a partial
-    hit. Entries written before the generation token existed carry no token in
-    either file and are still read.
-    """
     frame_path, meta_path = frame_meta_paths(namespace, key_parts)
     frame = read_frame(frame_path)
     if frame is None:
@@ -400,13 +348,6 @@ def cached_frame_meta_call(
     refresh: bool,
     fetch: Callable[[], FrameWithMeta],
 ) -> FrameWithMeta:
-    """TTL cache for a DataFrame plus a small JSON metadata sidecar.
-
-    Sources whose payload is a frame *and* a scalar the frame cannot carry
-    (the TradingView scanner's total match count, say) need both halves to
-    expire together, so freshness is evaluated across the pair with
-    :func:`all_fresh`.
-    """
     frame_path, meta_path = frame_meta_paths(namespace, key_parts)
     if not refresh and all_fresh((frame_path, meta_path), ttl_seconds):
         cached = read_frame_meta(namespace, key_parts)

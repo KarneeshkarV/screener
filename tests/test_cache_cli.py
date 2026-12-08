@@ -1,5 +1,3 @@
-"""Tests for `screener cache status` / `screener cache clean` — offline."""
-
 from __future__ import annotations
 
 import os
@@ -60,7 +58,6 @@ def test_cache_status_lists_every_dir_with_counts(cache_dirs):
     assert "150 B" in prices_row
     panels_row = next(line for line in res.output.splitlines() if " panels " in line)
     assert " 1 " in panels_row
-    # Empty dirs are reported, not skipped.
     scanner_row = next(line for line in res.output.splitlines() if " scanner " in line)
     assert " 0 " in scanner_row
 

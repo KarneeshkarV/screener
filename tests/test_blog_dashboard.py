@@ -1,5 +1,3 @@
-"""Check the offline report exports finite, self-contained result data."""
-
 import json
 
 import pandas as pd

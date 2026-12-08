@@ -1,5 +1,3 @@
-"""Data loading helpers for the research Pine runner."""
-
 from __future__ import annotations
 
 from datetime import date
@@ -39,7 +37,6 @@ def load_universe(market: str, universe: str | None = None) -> list[str]:
 
     from tradingview_screener import col
 
-    # Price floor strips OTC sub-penny tickers that volume-rank to the top.
     price_floor = {"us": 5.0, "india": 50.0}.get(market, 5.0)
     filters = [col("type") == "stock", col("close") >= price_floor]
     _total, df, _as_of = _tv_scan(

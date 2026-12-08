@@ -14,11 +14,6 @@ def _series(values: list[float], start: str = "2020-01-01") -> pd.Series:
     return pd.Series(values, index=idx, dtype=float)
 
 
-# ---------------------------------------------------------------------------
-# classify_regimes
-# ---------------------------------------------------------------------------
-
-
 def test_classify_regimes_warmup_is_unknown():
     close = _series([100.0 + i for i in range(150)])
     labels = classify_regimes(close)
@@ -52,19 +47,12 @@ def test_classify_regimes_flat_series_is_pullback():
 
 
 def test_classify_regimes_no_lookahead():
-    # Uptrend that crashes at the end: labels computed on a truncated series
-    # must match the full-series prefix (each date uses only past data).
     values = [100.0 + 0.5 * i for i in range(240)] + [50.0] * 20
     close = _series(values)
     full = classify_regimes(close)
     cut = 230
     truncated = classify_regimes(close.iloc[:cut])
     assert truncated.equals(full.iloc[:cut])
-
-
-# ---------------------------------------------------------------------------
-# vol_regime
-# ---------------------------------------------------------------------------
 
 
 def test_vol_regime_warmup_is_unknown():
@@ -74,8 +62,6 @@ def test_vol_regime_warmup_is_unknown():
 
 
 def test_vol_regime_flat_series_is_normal_after_warmup():
-    # Constant returns: realized vol is identical across the trailing window,
-    # so the percentile rank sits mid-distribution -> 'normal'.
     close = _series([100.0] * 300)
     labels = vol_regime(close)
     assert (labels.iloc[:271] == "unknown").all()
@@ -88,13 +74,7 @@ def test_vol_regime_spike_is_high_vol():
     close = _series(calm + wild)
     labels = vol_regime(close)
     assert labels.iloc[-1] == "high_vol"
-    # Calm stretch (past warmup, before the spike) stays normal.
     assert (labels.iloc[271:279] == "normal").all()
-
-
-# ---------------------------------------------------------------------------
-# rolling backtest integration (--regime-filter + per-regime metrics)
-# ---------------------------------------------------------------------------
 
 
 def _trend_bars(
@@ -133,8 +113,6 @@ def _cfg(**overrides) -> BacktestConfig:
 
 
 def _stub_data() -> dict[str, pd.DataFrame]:
-    # Benchmark needs >200 bars of pre-window history so its regime is
-    # defined ('bull': monotonic uptrend) by the backtest window.
     return {
         "AAA": _trend_bars(),
         "BBB": _trend_bars(),

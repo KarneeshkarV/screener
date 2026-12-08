@@ -82,7 +82,7 @@ def test_before_call_raises_while_open_within_cooldown() -> None:
         "unit-open",
         CircuitBreakerConfig(failure_threshold=1, cooldown_seconds=60.0),
     )
-    breaker.record_failure()  # opens the circuit
+    breaker.record_failure()
     with pytest.raises(CircuitOpenError, match="unit-open circuit is open"):
         breaker.before_call()
 
@@ -93,8 +93,6 @@ def test_call_with_resilience_returns_fallback_when_circuit_open(
     import logging
 
     provider = "test-open-circuit"
-    # Force this provider's shared breaker open with a long cooldown so the
-    # next call short-circuits in before_call().
     breaker = get_breaker(provider)
     breaker.config = CircuitBreakerConfig(failure_threshold=1, cooldown_seconds=60.0)
     breaker.record_failure()
@@ -117,7 +115,6 @@ def test_call_with_resilience_returns_fallback_when_circuit_open(
     assert result == "fallback"
     assert called is False
     assert "unavailable" in caplog.text
-    # Clean up the module-level breaker registry to avoid cross-test leakage.
     resilience._BREAKERS.pop(provider, None)
 
 

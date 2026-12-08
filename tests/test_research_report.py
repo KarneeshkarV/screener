@@ -1,5 +1,3 @@
-"""Offline tests for the one-command research report orchestration."""
-
 from __future__ import annotations
 
 import json
@@ -81,7 +79,6 @@ def _config(**overrides) -> BacktestConfig:
 
 
 def test_parameter_stability_plateau_vs_spike():
-    # hold=5 is clearly best (spike); top scores nearly identical (plateau).
     results = [
         GridSearchResult(
             params={"hold": 5, "top": 1},
@@ -138,7 +135,6 @@ def test_parameter_stability_empty_and_errors_ignored():
 
 
 def test_run_research_report_end_to_end_stub(tmp_path, monkeypatch):
-    """Tiny synthetic universe + 2-point grid; asserts real module wiring."""
     bars_a = make_bars(n=120, seed=11, open_base=100.0, drift=0.05)
     bars_b = make_bars(n=120, seed=12, open_base=50.0, drift=0.03)
     spy = make_bars(n=120, seed=99, open_base=400.0, drift=0.02)
@@ -440,7 +436,6 @@ def test_run_research_report_empty_oos_is_insufficient_not_full_period(
 
     assert progress == ["grid", "walk_forward", "monte_carlo"]
     assert wf_calls[0][1]["cache_path"].name == "grid_research_wf.json"
-    # Original complete grid reaches walk-forward, not a fixed winner.
     assert wf_calls[0][0][2] == {"hold": [5, 8]}
     assert payload["summary"]["verdict"] == INSUFFICIENT_DATA_VERDICT
     assert payload["summary"]["insufficient_data"] is True
@@ -699,7 +694,6 @@ def test_walk_forward_forwards_trial_identity_to_grid_search(monkeypatch, tmp_pa
 
 
 def test_holding_period_warning_converts_sessions_to_calendar_days():
-    # 45 sessions need about 63 calendar days, so a 63-day fold cannot fit it.
     assert holding_period_fold_warnings({"hold": [10, 45]}, test_days=63)
     assert holding_period_fold_warnings({"hold": [10, 44]}, test_days=63) == []
     assert holding_period_fold_warnings({"hold": [10]}, test_days=63) == []
@@ -794,7 +788,6 @@ def test_nan_inf_train_scores_rejected(monkeypatch):
             error="boom",
         )
     )
-    # Finite score with zero trades is still ineligible (floor max(1, min_trades)).
     assert not train_result_eligible(
         GridSearchResult(
             params={"hold": 5},
@@ -861,7 +854,6 @@ def test_walk_forward_combined_compounding_and_exposure(monkeypatch):
         capitals_seen.append(float(cfg_arg.initial_capital))
         idx = pd.bdate_range(start_date, end_date)
         start_cap = float(cfg_arg.initial_capital)
-        # First fold +10%, second fold (on carried capital) -5% end-to-end.
         if len(capitals_seen) == 1:
             end_cap = start_cap * 1.10
         else:
@@ -874,7 +866,6 @@ def test_walk_forward_combined_compounding_and_exposure(monkeypatch):
             index=idx,
             dtype=float,
         )
-        # Two overlapping-slot trades so exposure uses slot_count=2.
         trades = [
             Trade(
                 ticker="AAA",
@@ -944,7 +935,6 @@ def test_walk_forward_combined_compounding_and_exposure(monkeypatch):
     assert len(summary.windows) >= 2
     assert capitals_seen[0] == pytest.approx(100_000.0)
     assert capitals_seen[1] == pytest.approx(110_000.0)
-    # Combined path compounds fold returns on carried capital (not a trade-weighted mean).
     expected_end = 100_000.0
     for i, start_cap in enumerate(capitals_seen):
         assert start_cap == pytest.approx(expected_end)
@@ -955,7 +945,6 @@ def test_walk_forward_combined_compounding_and_exposure(monkeypatch):
     assert summary.aggregate_metrics["total_return"] == pytest.approx(
         expected_end / 100_000.0 - 1.0, abs=1e-6
     )
-    # Drawdown/exposure come from the combined chronological path.
     assert "max_drawdown" in summary.aggregate_metrics
     assert "exposure" in summary.aggregate_metrics
     assert summary.aggregate_metrics["exposure"] > 0.0
@@ -1070,7 +1059,6 @@ def test_oos_equity_excludes_training_period(monkeypatch):
     assert summary.evidence["oos_anchor"] is not None
     assert pd.Timestamp(summary.oos_equity.index[0]).date() < first_test_start
     assert pd.Timestamp(summary.oos_equity.index[0]).date() >= date(2024, 1, 19)
-    # Training span must not appear in the OOS curve.
     assert all(ts.date() >= date(2024, 1, 19) for ts in summary.oos_equity.index)
     assert all(ts.date() <= date(2024, 3, 31) for ts in summary.oos_equity.index)
     assert float(summary.oos_equity.iloc[0]) == pytest.approx(100_000.0)
@@ -1097,12 +1085,10 @@ def test_no_rescale_preserves_fee_drop_and_carries_terminal(monkeypatch):
         idx = pd.bdate_range(start_date, end_date)
         start_cap = float(cfg_arg.initial_capital)
         if len(capitals_seen) == 1:
-            # First bar already below capital due to fees; do not rescale away.
             values = [start_cap - 100.0]
             for _ in range(1, len(idx)):
                 values.append(values[-1] * 1.01)
             dividend = 25.0
-            # Equity terminal includes dividend; pnl excludes it.
             trades = [
                 Trade(
                     ticker="AAA",
@@ -1204,7 +1190,6 @@ def test_no_rescale_preserves_fee_drop_and_carries_terminal(monkeypatch):
     expected_fees = 100.0 + 40.0 * (len(summary.windows) - 1)
     assert summary.aggregate_metrics["total_fees"] == pytest.approx(expected_fees)
     assert summary.aggregate_metrics["fee_brokerage"] == pytest.approx(expected_fees)
-    # Trade cash + dividends vs final equity. Engine same-bar paths need PR156.
     final_eq = float(summary.oos_equity.iloc[-1])
     ledger = (
         100_000.0
@@ -1239,7 +1224,6 @@ def test_min_trades_zero_never_passes_without_trades(monkeypatch):
     cfg = _config()
 
     def fake_grid(*args, **kwargs):
-        # Stub returns a finite score despite zero trades (cache/stub lie).
         return [
             GridSearchResult(
                 params={"hold": 5},
@@ -1309,7 +1293,6 @@ def test_missing_oos_objective_is_insufficient(tmp_path, monkeypatch):
             }
         ],
         stability_score=1.0,
-        # Selected objective absent / non-finite; other metrics may be NaN.
         aggregate_metrics={"sharpe": float("nan"), "dsr": float("nan")},
         overfit_flag=False,
         train_test_score_ratio=0.0,
@@ -1385,7 +1368,6 @@ def test_mc_block_too_large_is_insufficient(tmp_path, monkeypatch):
         metrics={"sharpe": 1.5},
         trade_count=2,
     )
-    # 16 bars => 15 returns; default-like block 20 must not silently cap.
     idx = pd.bdate_range("2024-02-01", periods=16)
     oos_equity = pd.Series(
         [100_000.0 * ((1.001) ** i) for i in range(len(idx))],
@@ -1563,7 +1545,6 @@ def test_train_test_ratio_uses_aggregate_oos_metric(monkeypatch, growth):
     )
     oos = float(summary.aggregate_metrics["total_return"])
     assert summary.train_test_score_ratio == pytest.approx(2.0 / oos)
-    # A large OOS loss gives |ratio| below 2 but is still overfit.
     assert summary.overfit_flag is True
 
 
@@ -1662,13 +1643,6 @@ def test_reject_duplicated_fold_equity(monkeypatch):
 
 
 def test_walk_forward_selects_finite_runner_up(tmp_path, monkeypatch):
-    """An infinite winner must not hide an eligible finite training result.
-
-    hold=5/10/15 all score an infinite profit_factor here (no losing trade);
-    only hold=2 is finite, so it has to win. The pinned score tracks the
-    compounding default and moves with it: under --no-compounding the same
-    fold scores 5.674788208448603.
-    """
     monkeypatch.setenv("SCREENER_OPTIMIZER_TRIALS_DB", str(tmp_path / "trials.db"))
     bars = make_bars(n=60, seed=2, drift=0.1)
     summary = walk_forward_optimize(
@@ -1703,7 +1677,6 @@ def test_research_report_records_calendar_windows_and_hold_warnings(
     )
 
     def fake_grid(*args, **kwargs):
-        # Descriptive grid must accept trial identity kwargs without error.
         assert "experiment_id" in kwargs
         return [best]
 
@@ -1728,7 +1701,6 @@ def test_research_report_records_calendar_windows_and_hold_warnings(
         capital_policy="carry_ending_capital_restart_flat",
     )
 
-    # Walk-forward must not receive n_trials_effective from research-report.
     seen: dict[str, object] = {}
 
     def capture_wf(*args, **kwargs):

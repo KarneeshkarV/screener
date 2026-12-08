@@ -1,39 +1,3 @@
-"""Phase 4 — hand-computed trade mechanics correctness tests.
-
-Every expected value is derived from formulas READ in the source, with the
-derivation shown in comments.  No expected value was obtained by running the
-engine and copying output.
-
-Signal→entry offset (verified): signal_idx=3 → entry_idx=4 (next-bar open).
-
-Gap-fill behaviour (verified from _resolve_stop_fill / _resolve_target_fill):
-  stop:   open <= stop_ref  → fill at open  (gap_fills=True)
-  target: open >= target_ref → fill at open  (gap_fills=True)
-  Both default to fill at ref price when gap condition is False.
-
-Slippage (_apply_slip with FixedBpsSlippage, verified from core.py lines 32-52):
-  buy:  ref * (1 + bps/10_000)
-  sell: ref * (1 - bps/10_000)
-
-Portfolio.open (verified from portfolio.py Portfolio.open / entry_budget):
-  gross_per_share = entry_price * (1 + commission_bps/10_000)
-  budget = min(current_slot_capital, cash), where current_slot_capital is
-           realized_equity / slot_count when compounding is on (the default)
-           and the frozen initial_capital / slot_count when it is off. Every
-           scenario below runs top=1 with one lot at a time, so both modes
-           give the same slot and the derivations hold for either.
-  shares = budget / gross_per_share
-  entry_cost = shares * entry_price + shares * entry_price * (commission_bps/10_000)
-             = shares * entry_price * (1 + c)  [i.e. == budget by construction]
-
-Portfolio.close (verified from portfolio.py lines 134-172):
-  proceeds   = shares * exit_price
-  commission = proceeds * (commission_bps/10_000)
-  exit_value = proceeds - commission
-  pnl        = exit_value - entry_cost
-  return_pct = pnl / entry_cost
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -58,23 +22,16 @@ from tests.correctness.fixtures.explicit_bars import (
     make_spy_bars,
 )
 
-TOL = 1e-6  # tight tolerance for all exact arithmetic assertions
-
-
-# ---------------------------------------------------------------------------
-# Config factory
-# ---------------------------------------------------------------------------
+TOL = 1e-6
 
 
 def _cfg(**overrides) -> BacktestConfig:
     defaults = dict(
         market="us",
-        as_of=date(
-            2024, 1, 5
-        ),  # bars index[3] = 2024-01-04 (Thu); index[4]=Fri 2024-01-05
-        hold=100,  # far beyond bar count → eod exit unless overridden
+        as_of=date(2024, 1, 5),
+        hold=100,
         top=1,
-        entry_expr="close > 0",  # always-true signal for run_backtest scenarios
+        entry_expr="close > 0",
         exit_expr=None,
         stop_loss=None,
         take_profit=None,
@@ -88,32 +45,6 @@ def _cfg(**overrides) -> BacktestConfig:
     )
     defaults.update(overrides)
     return BacktestConfig(**defaults)
-
-
-# ===========================================================================
-# Scenario 1 — Buy-and-hold to EOD (force-close at last bar)
-# ===========================================================================
-# Bars: 10 bars; signal_idx=3, entry at bar4 open=100.0
-# hold=100 (no time-limit hit in 10 bars) → eod exit at bar9 close=115.0
-# No slippage, no commission.
-#
-# Layer A derived values:
-#   entry_date  = bars.index[4].date()
-#   entry_price = 100.0  (bar4 open, no slippage)
-#   exit_date   = bars.index[9].date()  (last bar)
-#   exit_price  = 115.0  (bar9 close, no slippage)
-#   exit_reason = 'eod'
-#
-# Layer B derived values:
-#   slot_capital = 100_000 / 1 = 100_000
-#   budget       = min(100_000, 100_000) = 100_000
-#   gross_per_share = 100.0 * (1 + 0) = 100.0
-#   shares       = 100_000 / 100.0 = 1000.0
-#   entry_cost   = 1000.0 * 100.0 = 100_000.0
-#   exit_value   = 1000.0 * 115.0 = 115_000.0  (commission=0)
-#   pnl          = 115_000.0 - 100_000.0 = 15_000.0
-#   return_pct   = 15_000.0 / 100_000.0 = 0.15
-#   final_equity = 100_000 - 100_000 + 115_000 = 115_000.0
 
 
 class TestS1BuyAndHold:
@@ -147,19 +78,6 @@ class TestS1BuyAndHold:
         assert out.cash == pytest.approx(115_000.0, abs=TOL)
 
 
-# ===========================================================================
-# Scenario 2 — Stop hit intrabar → fill at stop_ref (open > stop_ref)
-# ===========================================================================
-# signal_idx=3, entry at bar4 open=100.0; stop_loss=0.05
-# stop_ref = entry_fill * (1 - 0.05) = 100.0 * 0.95 = 95.0
-# bar5: open=99.0 > stop_ref=95.0 → NOT a gap-through; low=89.0 ≤ 95.0 → stop hit
-# _resolve_stop_fill(99.0, 95.0, gap_fills=True): open=99>stop_ref=95 → fill=95.0
-# No slippage → exit_fill = 95.0
-#
-# Layer B:
-#   shares=1000, entry_cost=100_000, exit_value=95_000, pnl=-5_000, return_pct=-0.05
-
-
 class TestS2StopIntrabar:
     def setup_method(self):
         self.bars = bars_s2_stop_intrabar()
@@ -189,18 +107,6 @@ class TestS2StopIntrabar:
         assert tr.return_pct == pytest.approx(-0.05, abs=TOL)
 
 
-# ===========================================================================
-# Scenario 3 — Target hit intrabar → fill at target_ref (open < target_ref)
-# ===========================================================================
-# signal_idx=3, entry at bar4 open=100.0; take_profit=0.10
-# target_ref = 100.0 * 1.10 = 110.0
-# bar5: open=102.0 < target_ref=110.0; high=115.0 ≥ 110.0 → target hit
-# _resolve_target_fill(102.0, 110.0, gap_fills=True): open=102<target=110 → fill=110.0
-#
-# Layer B:
-#   shares=1000, entry_cost=100_000, exit_value=110_000, pnl=10_000, return_pct=0.10
-
-
 class TestS3TargetIntrabar:
     def setup_method(self):
         self.bars = bars_s3_target_intrabar()
@@ -228,19 +134,6 @@ class TestS3TargetIntrabar:
         assert tr.return_pct == pytest.approx(0.10, abs=TOL)
 
 
-# ===========================================================================
-# Scenario 4 — Gap-DOWN through stop: gap_fills=True → fill at open
-#              Companion with gap_fills=False → fill at stop_ref
-# ===========================================================================
-# signal_idx=3, entry at bar4 open=100.0; stop_loss=0.05 → stop_ref=95.0
-# bar5: open=90.0 ≤ stop_ref=95.0 → gap condition true
-#   gap_fills=True:  _resolve_stop_fill(90.0, 95.0, True)  → 90.0  (fill at open)
-#   gap_fills=False: _resolve_stop_fill(90.0, 95.0, False) → 95.0  (fill at stop_ref)
-#
-# gap_fills=True  Layer B: exit_value=90_000, pnl=-10_000, return_pct=-0.10
-# gap_fills=False Layer B: exit_value=95_000, pnl=-5_000,  return_pct=-0.05
-
-
 class TestS4GapDown:
     def setup_method(self):
         self.bars = bars_s4_gap_down()
@@ -252,7 +145,6 @@ class TestS4GapDown:
         assert t is not None
         assert t.exit_reason == "stop"
         assert t.exit_date == self.bars.index[5].date()
-        # fill at bar5 open=90.0 (gap fill)
         assert t.exit_price == pytest.approx(90.0, abs=TOL)
 
     def test_gap_fills_false_fill_at_stop_ref(self):
@@ -261,7 +153,6 @@ class TestS4GapDown:
         t = out.trade
         assert t is not None
         assert t.exit_reason == "stop"
-        # fill at stop_ref=95.0 despite open=90.0
         assert t.exit_price == pytest.approx(95.0, abs=TOL)
 
     def test_layer_b_gap_fills_true(self):
@@ -281,16 +172,6 @@ class TestS4GapDown:
         assert tr.return_pct == pytest.approx(-0.05, abs=TOL)
 
 
-# ===========================================================================
-# Scenario 5 — Gap-UP through target: gap_fills=True → fill at open
-# ===========================================================================
-# signal_idx=3, entry at bar4 open=100.0; take_profit=0.10 → target_ref=110.0
-# bar5: open=115.0 ≥ target_ref=110.0 → gap condition true
-#   gap_fills=True: _resolve_target_fill(115.0, 110.0, True) → 115.0 (fill at open)
-#
-# Layer B: exit_value=115_000, pnl=15_000, return_pct=0.15
-
-
 class TestS5GapUp:
     def setup_method(self):
         self.bars = bars_s5_gap_up()
@@ -302,7 +183,6 @@ class TestS5GapUp:
         assert t is not None
         assert t.exit_reason == "target"
         assert t.exit_date == self.bars.index[5].date()
-        # gap fill at open=115.0 (not at target_ref=110.0)
         assert t.exit_price == pytest.approx(115.0, abs=TOL)
 
     def test_layer_b_portfolio_mechanics(self):
@@ -311,27 +191,6 @@ class TestS5GapUp:
         assert tr is not None
         assert tr.pnl == pytest.approx(15_000.0, abs=TOL)
         assert tr.return_pct == pytest.approx(0.15, abs=TOL)
-
-
-# ===========================================================================
-# Scenario 6 — Trailing-stop ratchet (price rises then reverses)
-# ===========================================================================
-# signal_idx=3, entry at bar4 open=100.0; trailing_stop=0.10
-# Initial: peak = entry_fill = 100.0, initial_trail_ref = 90.0
-#
-# bar5 (i=5): Evaluation order in _check_exit_at_bar:
-#   trail_ref = peak * (1 - 0.10) = 100.0 * 0.9 = 90.0
-#   stop_hit=False, target_hit=False (no stop/target)
-#   trail_hit: low=99.5 ≤ 90.0? No → no exit
-#   THEN: high=120.0 > peak=100.0 → peak = 120.0
-#
-# bar6 (i=6): peak=120.0
-#   trail_ref = 120.0 * 0.9 = 108.0
-#   low=105.0 ≤ 108.0 → trail_hit=True
-#   _resolve_stop_fill(bar6_open=119.0, trail_ref=108.0, gap_fills=True):
-#     open=119.0 > trail_ref=108.0 → NOT a gap-through → fill at trail_ref=108.0
-#
-# Layer B: exit_value=108_000, pnl=8_000, return_pct=0.08
 
 
 class TestS6TrailingStop:
@@ -349,8 +208,6 @@ class TestS6TrailingStop:
     def test_layer_a_fill_at_trail_ref(self):
         out = simulate_single_ticker(self.bars, signal_idx=3, cfg=self.cfg)
         t = out.trade
-        # peak lifted to 120 at bar5; trail_ref = 120*0.9 = 108.0
-        # bar6 open=119 > trail_ref=108 → fill at trail_ref, not gap
         assert t.exit_price == pytest.approx(108.0, abs=TOL)
 
     def test_layer_b_portfolio_mechanics(self):
@@ -362,36 +219,9 @@ class TestS6TrailingStop:
         assert tr.return_pct == pytest.approx(0.08, abs=TOL)
 
 
-# ===========================================================================
-# Scenario 7 — Partial scale-out (50% at +10%) then time exit (via run_backtest)
-# ===========================================================================
-# as_of = bars.index[3].date() → signal_idx=3, entry_idx=4, open=100.0
-# partial_exits=((0.10, 0.5),): partial target = entry_fill*1.10 = 110.0
-# hold=5 → hold_limit_idx = 4 + 5 = 9
-#
-# _run_event_driven_sim calls _fire_partial_exits_at_bar before _check_exit_at_bar
-#
-# bar5 (i=5): high=115.0 ≥ partial_target=110.0; open=102.0 < 110.0
-#   fill = _resolve_target_fill(102.0, 110.0, gap_fills=True) = 110.0  (open<target)
-#   close_shares = 1000.0 * 0.5 = 500.0
-#   pro_rata_cost = 100_000.0 * 0.5 = 50_000.0
-#   exit_value_A = 500.0 * 110.0 = 55_000.0   (commission=0)
-#   pnl_A = 55_000.0 - 50_000.0 = 5_000.0
-#   Portfolio cash after partial = 0 + 55_000 = 55_000
-#   Remaining: 500 shares, slot_capital = 50_000.0
-#
-# bar9 (i=9 ≥ hold_limit_idx=9): time exit at close=112.0
-#   exit_value_B = 500.0 * 112.0 = 56_000.0
-#   pnl_B = 56_000.0 - 50_000.0 = 6_000.0
-#   Portfolio cash = 55_000 + 56_000 = 111_000.0
-#
-# Total pnl = 5_000 + 6_000 = 11_000
-
-
 class TestS7PartialThenTime:
     def setup_method(self):
         self.bars = bars_s7_partial_then_time()
-        # as_of must be bars.index[3]; first business day = 2024-01-01 (Mon), index[3]=2024-01-04
         self.as_of = self.bars.index[3].date()
         spy = make_spy_bars(len(self.bars))
         self.fetcher = StubPriceFetcher({"TEST": self.bars, "SPY": spy})
@@ -440,23 +270,7 @@ class TestS7PartialThenTime:
 
     def test_layer_b_final_cash(self):
         result = run_backtest(self.cfg, self.fetcher)
-        # Equity curve last value should reflect all cash received
-        # final_equity = 100_000 - 100_000 (entry) + 55_000 (partial) + 56_000 (time) = 111_000
         assert result.equity_curve.iloc[-1] == pytest.approx(111_000.0, abs=TOL)
-
-
-# ===========================================================================
-# Scenario 8 — Time-based exit (max-hold-days)
-# ===========================================================================
-# signal_idx=3, entry at bar4 open=100.0; hold=3
-# hold_limit_idx = 4 + 3 = 7
-# Loop starts at i=5:
-#   i=5: 5 >= 7? No  → continues
-#   i=6: 6 >= 7? No  → continues
-#   i=7: 7 >= 7? Yes → time exit at bar7 close=105.0
-#
-# Layer A: exit_reason='time', exit_date=bars.index[7], exit_price=105.0
-# Layer B: shares=1000, pnl=5_000, return_pct=0.05
 
 
 class TestS8TimeExit:
@@ -486,50 +300,14 @@ class TestS8TimeExit:
         assert tr.return_pct == pytest.approx(0.05, abs=TOL)
 
 
-# ===========================================================================
-# Scenario 9 — Commission + slippage: verify exact shares / pnl
-# ===========================================================================
-# slippage_bps=10 (0.1%), commission_bps=0
-# bar4 open = 100.5 → entry_ref = 100.5
-#
-# _apply_slip(100.5, 'buy', cfg):
-#   entry_fill = 100.5 * (1 + 10/10_000) = 100.5 * 1.001 = 100.6005
-#
-# Portfolio.open(entry_price=100.6005, commission_bps=0):
-#   gross_per_share = 100.6005 * (1 + 0) = 100.6005
-#   budget = min(100_000, 100_000) = 100_000
-#   shares = 100_000 / 100.6005 = 994.0308447771...
-#   entry_cost = shares * 100.6005 = 100_000.0  (exactly by construction)
-#
-# Plan says shares ≈ 994.0308 (matches: 100_000 / (100.5 * 1.001) = 994.0308...)
-#
-# take_profit=0.185 → target_ref = 100.6005 * 1.185 = 119.2115925...
-# bar5: open=119.4 ≥ target_ref=119.2116 → gap fill
-#   _resolve_target_fill(119.4, 119.2116, gap_fills=True) → 119.4
-#   exit_fill = _apply_slip(119.4, 'sell') = 119.4 * (1 - 10/10_000)
-#             = 119.4 * 0.999 = 119.2806
-#
-# Portfolio.close(exit_price=119.2806, commission_bps=0):
-#   proceeds   = 994.0308... * 119.2806 = 118_568.5956...
-#   commission = 0
-#   exit_value = 118_568.5956...
-#   pnl        = 118_568.5956... - 100_000.0 = 18_568.5956...
-#   return_pct = 18_568.5956... / 100_000.0 = 0.185685956...
-#
-# Plan's claimed values: shares=994.0308, pnl=18568.5956
-# This test verifies our reading matches (and reports discrepancies if any).
-
-
 class TestS9CommissionSlippage:
-    # Exact hand-computed constants (derived above)
     ENTRY_REF = 100.5
     SLIPPAGE_BPS = 10.0
-    ENTRY_FILL = 100.5 * 1.001  # = 100.6005
-    SHARES = 100_000 / (100.5 * 1.001)  # = 994.030844...
+    ENTRY_FILL = 100.5 * 1.001
+    SHARES = 100_000 / (100.5 * 1.001)
     TAKE_PROFIT = 0.185
-    # target_ref = ENTRY_FILL * 1.185
     GAP_OPEN = 119.4
-    EXIT_FILL = 119.4 * 0.999  # = 119.2806
+    EXIT_FILL = 119.4 * 0.999
     EXIT_VALUE = SHARES * (119.4 * 0.999)
     PNL = EXIT_VALUE - 100_000.0
     RETURN_PCT = PNL / 100_000.0
@@ -547,7 +325,6 @@ class TestS9CommissionSlippage:
         out = simulate_single_ticker(self.bars, signal_idx=3, cfg=self.cfg)
         t = out.trade
         assert t is not None
-        # entry_fill = 100.5 * 1.001 = 100.6005
         assert t.entry_price == pytest.approx(self.ENTRY_FILL, abs=TOL)
 
     def test_layer_a_gap_fill_target(self):
@@ -555,85 +332,27 @@ class TestS9CommissionSlippage:
         t = out.trade
         assert t.exit_reason == "target"
         assert t.exit_date == self.bars.index[5].date()
-        # exit_fill = 119.4 * 0.999 = 119.2806 (gap fill at open, then sell slippage)
         assert t.exit_price == pytest.approx(self.EXIT_FILL, abs=TOL)
 
     def test_layer_b_shares_match_plan(self):
-        """Verify shares = 100_000 / (100.5 * 1.001) ≈ 994.0308 as plan states."""
         out = simulate_single_ticker(self.bars, signal_idx=3, cfg=self.cfg)
         tr = out.trade
         assert tr is not None
-        # Plan's claimed value is 994.0308; our exact value is 994.030844...
         assert tr.shares == pytest.approx(self.SHARES, abs=TOL)
-        # Confirm it's approximately 994.0308 (matches plan's claim to 4dp)
         assert abs(tr.shares - 994.0308) < 0.0001
 
     def test_layer_b_pnl_match_plan(self):
-        """Verify pnl ≈ 18568.5956 as stated in the plan."""
         out = simulate_single_ticker(self.bars, signal_idx=3, cfg=self.cfg)
         tr = out.trade
         assert tr is not None
-        # Exact derived value
         assert tr.pnl == pytest.approx(self.PNL, abs=TOL)
-        # Plan's claim: 18568.5956 — verify within 4 decimal places
         assert abs(tr.pnl - 18568.5956) < 0.001
 
     def test_layer_b_entry_cost_exact(self):
         out = simulate_single_ticker(self.bars, signal_idx=3, cfg=self.cfg)
         tr = out.trade
         assert tr is not None
-        # entry_cost = budget = 100_000 (no commission)
         assert tr.entry_cost == pytest.approx(100_000.0, abs=TOL)
-
-
-# ===========================================================================
-# Scenario 10 — Slot ceiling under compounding vs frozen (Portfolio arithmetic)
-# ===========================================================================
-# The other scenarios all run top=1 with one lot at a time, where both modes
-# give the same slot, so none of them can tell the default apart from the
-# legacy behaviour. This one drives Portfolio directly with two slots.
-#
-# No slippage, no commission. Portfolio(100_000, slot_count=2).
-#
-# Portfolio.realized_equity  = max(cash, 0) + sum(shares * entry_fill)
-# Portfolio.current_slot_capital
-#     compounding : realized_equity / slot_count
-#     frozen      : initial_capital / slot_count
-# Portfolio.entry_budget     = min(current_slot_capital, max(cash, 0))
-#
-# Step 1 — open AAA @ 100.0
-#   realized_equity = 100_000 + 0            = 100_000
-#   slot            = 100_000 / 2            = 50_000
-#   budget          = min(50_000, 100_000)   = 50_000
-#   shares          = 50_000 / 100.0         = 500.0
-#   cash            = 100_000 - 50_000       = 50_000
-#   basis           = 500.0 * 100.0          = 50_000
-#
-# Step 2 — open BBB @ 50.0 (same moment: the second slot must match the first)
-#   realized_equity = 50_000 + 50_000        = 100_000   (unchanged by step 1)
-#   budget          = min(50_000, 50_000)    = 50_000
-#   shares          = 50_000 / 50.0          = 1000.0
-#   cash            = 0 ; basis = 100_000
-#
-# Step 3 — close AAA @ 130.0
-#   proceeds        = 500.0 * 130.0          = 65_000
-#   cash            = 0 + 65_000             = 65_000
-#   basis           = 1000.0 * 50.0          = 50_000   (BBB only)
-#   realized_equity = 65_000 + 50_000        = 115_000  = 100_000 + 15_000 pnl
-#
-# Step 4 — the next slot ceiling
-#   compounding : slot = 115_000 / 2 = 57_500 ; budget = min(57_500, 65_000)
-#                                                      = 57_500
-#   frozen      : slot = 100_000 / 2 = 50_000 ; budget = min(50_000, 65_000)
-#                                                      = 50_000
-#
-# Step 5 — open CCC @ 10.0 with the compounded budget
-#   shares          = 57_500 / 10.0          = 5750.0
-#   cash            = 65_000 - 57_500        = 7_500
-#   basis           = 50_000 + 57_500        = 107_500
-#   realized_equity = 7_500 + 107_500        = 115_000  (unchanged by step 5)
-#   BBB still holds its 50_000 basis while CCC holds 57_500: an open lot keeps
-#   the basis it was bought at, so only the successor slot is resized.
 
 
 class TestS10SlotCeiling:
@@ -645,7 +364,6 @@ class TestS10SlotCeiling:
 
     @staticmethod
     def _book(compounding: bool) -> Portfolio:
-        """Steps 1-3: two equal slots, then the first exits at +30%."""
         portfolio = Portfolio(
             TestS10SlotCeiling.INITIAL,
             TestS10SlotCeiling.SLOTS,
@@ -683,7 +401,6 @@ class TestS10SlotCeiling:
 
     def test_frozen_ceiling_stays_at_day_one_and_leaves_cash_idle(self):
         portfolio = self._book(compounding=False)
-        # Same realized equity; only the ceiling differs.
         assert portfolio.realized_equity() == pytest.approx(
             self.REALIZED_AFTER_WIN, abs=TOL
         )
@@ -691,7 +408,6 @@ class TestS10SlotCeiling:
             self.FIRST_SLOT, abs=TOL
         )
         assert portfolio.entry_budget() == pytest.approx(self.FIRST_SLOT, abs=TOL)
-        # 65_000 came back but only 50_000 can be redeployed.
         assert portfolio.cash() - portfolio.entry_budget() == pytest.approx(
             15_000.0, abs=TOL
         )
@@ -704,11 +420,9 @@ class TestS10SlotCeiling:
         )
         assert position.shares == pytest.approx(5_750.0, abs=TOL)
         assert portfolio.cash() == pytest.approx(7_500.0, abs=TOL)
-        # The pool is unchanged by a buy: cash moved into basis, nothing else.
         assert portfolio.realized_equity() == pytest.approx(
             self.REALIZED_AFTER_WIN, abs=TOL
         )
-        # The older lot keeps the smaller basis it was bought at.
         held = portfolio.get_position("BBB")
         assert held is not None
         assert held.shares * held.entry_fill == pytest.approx(self.FIRST_SLOT, abs=TOL)

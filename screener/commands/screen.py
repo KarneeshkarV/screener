@@ -1,5 +1,3 @@
-"""Click command for the TradingView-based technical screener."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -222,15 +220,11 @@ def screen(
         cache_ttl=cache_ttl,
         report_path=report_path,
         open_report=open_report,
-        # Print the table first, then render. The report takes about 0.4s that
-        # the terminal spent waiting on a result it already had.
         defer_report=True,
         skip_temp_report=agentio.is_agent_mode(),
         earnings=earnings,
         earnings_buffer=earnings_buffer,
         price_adjustment=price_adjustment,
-        # The same builder ``backtest-rolling`` uses, so a gate flag typed here
-        # resolves to exactly the gate it resolves to there.
         gate_overrides=gate_overrides(
             min_price=min_price,
             min_avg_dollar_volume=min_avg_dollar_volume,

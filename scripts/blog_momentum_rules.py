@@ -1,9 +1,3 @@
-"""Causal daily momentum rules for the blog research backtests.
-
-These are research adapters, not exact replicas of long/short portfolios.
-Source rules and all adaptations are recorded in findings/blog_momentum.md.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -19,7 +13,6 @@ from screener.strategies.spec import (
 
 
 def blog_momentum_columns(bars: pd.DataFrame) -> pd.DataFrame:
-    """Compute trailing-only signals, with 252 sessions representing 12 months."""
     frame = bars.copy()
     close = frame["close"].where(frame["close"] > 0)
     frame["chan_return_12m"] = close / close.shift(252) - 1
@@ -40,7 +33,6 @@ def blog_momentum_columns(bars: pd.DataFrame) -> pd.DataFrame:
 
 
 def prepare_blog_trend_filters(ctx: PrepareCtx) -> dict[str, pd.DataFrame]:
-    """Prepare published trend filters as long/cash research adaptations."""
     out = {}
     for ticker, bars in ctx.bars_by_tv.items():
         frame = bars.copy()
@@ -78,12 +70,10 @@ def prepare_blog_trend_filters(ctx: PrepareCtx) -> dict[str, pd.DataFrame]:
 
 
 def prepare_chan_return_rank(ctx: PrepareCtx) -> dict[str, pd.DataFrame]:
-    """Rank candidates by full 12-month return, without a skipped month."""
     return _prepare_chan_rank(ctx, "chan_return_12m")
 
 
 def prepare_chan_weighted_rank(ctx: PrepareCtx) -> dict[str, pd.DataFrame]:
-    """Rank candidates by the 13612W signal, not the full canary allocation rule."""
     return _prepare_chan_rank(ctx, "chan_weighted_13612")
 
 
@@ -100,7 +90,6 @@ def _prepare_chan_rank(ctx: PrepareCtx, column: str) -> dict[str, pd.DataFrame]:
 
 
 def prepare_chan_log_ma(ctx: PrepareCtx) -> dict[str, pd.DataFrame]:
-    """Prepare log-price crossover signals for next-session execution."""
     out = {}
     for ticker, bars in ctx.bars_by_tv.items():
         frame = blog_momentum_columns(bars)
@@ -113,12 +102,10 @@ def prepare_chan_log_ma(ctx: PrepareCtx) -> dict[str, pd.DataFrame]:
 
 
 def chan_daily_lookback() -> int:
-    """Return the maximum trailing price window required by these adapters."""
     return 253
 
 
 def register_blog_momentum_rules() -> None:
-    """Register research-only strategies explicitly without changing CLI discovery."""
     for monthly_name in MONTHLY_RULES:
 
         def prepare_monthly(

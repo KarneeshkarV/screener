@@ -1,5 +1,3 @@
-"""Typed enrichment selection and diagnostics for unusual-volume scans."""
-
 from __future__ import annotations
 
 from enum import Enum

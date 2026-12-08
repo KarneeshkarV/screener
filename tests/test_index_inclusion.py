@@ -1,5 +1,3 @@
-"""Tests for the S&P 500 index-inclusion event study."""
-
 from __future__ import annotations
 
 from datetime import date
@@ -44,8 +42,6 @@ def test_run_inclusion_study_computes_excess_vs_flat_benchmark(stub_fetcher_fact
     event = study.events[0]
     assert event.symbol == "NEWCO"
     assert event.date_added == added
-    # Baseline is 5 trading days before the addition; SPY is flat so the
-    # excess equals the raw cumulative return over (horizon + 5) sessions.
     for horizon in (5, 20, 60):
         assert event.excess[horizon] == pytest.approx(1.01 ** (horizon + 5) - 1.0)
     assert [s.horizon for s in study.summaries] == [5, 20, 60]
@@ -72,12 +68,11 @@ def test_run_inclusion_study_subtracts_benchmark_return(stub_fetcher_factory):
 
 def test_run_inclusion_study_skips_insufficient_data(stub_fetcher_factory):
     good_added = IDX[100].date()
-    recent_added = IDX[-10].date()  # fewer than 60 sessions after the addition
+    recent_added = IDX[-10].date()
     fetcher = stub_fetcher_factory(
         {
             "GOOD": _frame(IDX, _growth_closes(IDX, 0.01)),
             "RECENT": _frame(IDX, 100.0),
-            # "NODATA" intentionally absent from the stub.
             "SPY": _frame(IDX, 100.0),
         }
     )
@@ -95,7 +90,7 @@ def test_run_inclusion_study_skips_insufficient_data(stub_fetcher_factory):
 def test_run_inclusion_study_ignores_old_and_undated_additions(stub_fetcher_factory):
     fetcher = stub_fetcher_factory({"SPY": _frame(IDX, 100.0)})
     membership: dict[str, date | None] = {
-        "ANCIENT": date(1990, 1, 2),  # outside the trailing window
+        "ANCIENT": date(1990, 1, 2),
         "UNDATED": None,
     }
     study = run_inclusion_study(membership, fetcher, years=5, as_of=AS_OF)
@@ -105,11 +100,7 @@ def test_run_inclusion_study_ignores_old_and_undated_additions(stub_fetcher_fact
     assert study.summaries == []
 
 
-# ── CLI ─────────────────────────────────────────────────────────────────────
-
-
 def _patch_cli_inputs(monkeypatch, stub_fetcher_factory):
-    """Wire the command to synthetic membership + prices anchored to today."""
     idx = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=250)
     added = idx[100].date()
     fetcher = stub_fetcher_factory(

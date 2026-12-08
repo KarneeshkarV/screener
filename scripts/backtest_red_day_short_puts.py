@@ -94,7 +94,6 @@ def norm_cdf(x: float) -> float:
 
 
 def norm_ppf(p: float) -> float:
-    # Acklam inverse-normal approximation. Accurate enough for strike selection.
     a = [
         -3.969683028665376e01,
         2.209460984245205e02,

@@ -1,5 +1,3 @@
-"""Monthly equal-weight research baskets with explicit missing-data failures."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -16,8 +14,6 @@ from screener.symbols import tv_to_yf
 
 @dataclass(frozen=True)
 class SectorRotationResult:
-    """Descriptive current-membership analysis, never historical trading signals."""
-
     selection: SectorSelection
     start: date
     end: date
@@ -45,15 +41,12 @@ def _missing_benchmark_sessions(
     benchmark_sessions: pd.DatetimeIndex,
     end: date,
 ) -> list[pd.Timestamp]:
-    """Member trading sessions inside the window that the benchmark omits."""
     stock_sessions: set[pd.Timestamp] = set()
     anchor = benchmark_sessions[0]
     for group in selection.groups:
         for ticker in group.members:
             frame = prices.get(tv_to_yf(ticker, selection.catalogue.market))
             close = _usable_close(frame)
-            # Providers sometimes emit flat, zero-volume holiday placeholders.
-            # Those are not evidence that the exchange held a session.
             if frame is not None and "volume" in frame:
                 volume = frame.copy()
                 volume["close"] = volume["volume"]
@@ -79,13 +72,6 @@ def _benchmark_window_sessions(
 def build_sector_basket(
     closes: pd.DataFrame, *, minimum_coverage: float = 0.8
 ) -> tuple[pd.Series, pd.Series]:
-    """Equal weight at the anchor and each month end, for the next session.
-
-    Weights drift between rebalances. Unpriced constituents cannot be silently
-    sold or assigned a zero return. A missing held price invalidates the rest
-    of the curve. Selection uses only prices known at the rebalance close.
-    Coverage counts quoted members, including those not held yet.
-    """
     if not 0 < minimum_coverage <= 1 or closes.shape[1] == 0:
         raise ValueError("Sector rotation: coverage must be in (0, 1] with members")
     if not closes.index.is_monotonic_increasing or not closes.index.is_unique:
@@ -160,7 +146,6 @@ def compute_sector_rotation(
     benchmark: str | None = None,
     minimum_coverage: float = 0.8,
 ) -> SectorRotationResult:
-    """Analyze one common benchmark window without filling missing stock prices."""
     if start >= end:
         raise ValueError("Sector rotation: start must be before end")
     if not 0 < minimum_coverage <= 1:
@@ -189,8 +174,6 @@ def compute_sector_rotation(
     )
     warnings = [selection.catalogue.membership_note]
     if missing_sessions:
-        # Keep member sessions in the common calendar so month-end rebalances
-        # stay where the stocks traded; the benchmark holds its last close.
         warnings.append(
             f"Benchmark {benchmark} has no price for "
             f"{len(missing_sessions)} session(s) where member stocks traded "
@@ -316,14 +299,6 @@ def fetch_sector_rotation(
     minimum_coverage: float = 0.8,
     fallback: PriceFetcher | None = None,
 ) -> SectorRotationResult:
-    """Fetch adjusted history once, including 400 calendar days for breadth warmup.
-
-    ``fallback`` (FMP) supplies the entire history of any ticker the primary
-    provider returns empty. When the benchmark omits sessions where members
-    traded, the whole benchmark history comes from ``fallback`` if that
-    provider has them all. Mixing two providers inside one series would splice
-    different adjustment bases, so the fallback replaces a ticker or is unused.
-    """
     benchmark = benchmark or selection.catalogue.benchmark
     tickers = sorted(
         {
@@ -358,8 +333,6 @@ def fetch_sector_rotation(
         )
     benchmark_close = _usable_close(prices.get(benchmark)).loc[: str(end)]
     if not benchmark_close.empty:
-        # Anchor calendar periods to the effective end session, not a weekend
-        # or holiday requested by the caller. Keep requested end for stale checks.
         start = benchmark_close.index[-1].date() - (end - start)
     fallback_warning: str | None = None
     sessions = _benchmark_window_sessions(prices.get(benchmark), start, end)

@@ -1,18 +1,3 @@
-"""Every price-ratio and price-dispersion factor rejects an untradeable window.
-
-The 12-1 momentum recipe was gated first, after a dormant OTC line carried at a
-flat $0.0001 stub divided a $4.26 close by it and topped a 13,326-name field.
-The gate belonged on every factor of that shape, not only on the one where the
-defect was noticed, so these tests pin the behaviour factor by factor: a stub
-denominator, and a series the vendor carried forward through months of no
-trading, must both produce "no reading" rather than a number.
-
-Each test builds the smallest series that exhibits the defect and asserts the
-factor is NaN (or ``None``) there while an otherwise identical real series
-still gets a value. Asserting the real series keeps a gate that rejects
-everything from passing.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -44,7 +29,6 @@ def _index(n: int = _BARS) -> pd.DatetimeIndex:
 
 
 def _real(n: int = _BARS) -> pd.Series:
-    """A plain rising series well above the price floor."""
     return pd.Series(np.linspace(10.0, 40.0, n), index=_index(n))
 
 
@@ -53,17 +37,11 @@ def _traded(n: int = _BARS) -> pd.Series:
 
 
 def _stub_then_real(n: int = _BARS) -> pd.Series:
-    """A sub-cent stub for the first half, a real quote for the second.
-
-    This is the shape that manufactures the defect: any window whose far leg
-    lands in the stub half divides a real price by $0.0001.
-    """
     values = np.concatenate([np.full(n // 2, 0.0001), np.full(n - n // 2, 4.26)])
     return pd.Series(values, index=_index(n))
 
 
 def _mostly_untraded(n: int = _BARS) -> pd.Series:
-    """Volume that is zero on four sessions in every five."""
     volume = np.zeros(n)
     volume[::5] = 1_000_000.0
     return pd.Series(volume, index=_index(n))
@@ -84,12 +62,6 @@ class TestGatePrimitives:
         assert not bool(gate.iloc[-1])
 
     def test_span_rejects_a_stub_anywhere_inside_the_window(self):
-        """A span factor reads every close, so one stub bar is enough.
-
-        The endpoints here are both real prices - only a bar in the middle is a
-        stub - which is exactly the case ``tradeable_window`` would pass and a
-        dispersion measure must not.
-        """
         close = _real().copy()
         close.iloc[-10] = 0.0001
         assert bool(tradeable_window(close, _traded(), lookback=50).iloc[-1])
@@ -102,10 +74,6 @@ class TestGatePrimitives:
         assert not bool(tradeable_window(below, _traded(), lookback=50).iloc[-1])
 
     def test_without_volume_only_the_price_rule_applies(self):
-        """A close-only frame cannot answer the liquidity question.
-
-        It must still answer the price one rather than failing open.
-        """
         assert bool(tradeable_window(_real(), None, lookback=50).iloc[-1])
         assert not bool(
             tradeable_window(_stub_then_real(), None, lookback=PERF_Y_LOOKBACK).iloc[-1]
@@ -130,12 +98,6 @@ class TestPerfY:
 
 class TestRelativeStrength:
     def test_ratio_rejects_a_stub_leg(self):
-        """Checked at a bar whose 55-session window straddles the stub seam.
-
-        The stub half is far longer than the ratio window, so by the last bar
-        both legs are real prices again and the reading is legitimate. The
-        defect lives on the bars whose far leg is still in the stub half.
-        """
         got = relative_strength_ratio(
             _stub_then_real(), _real(), stock_volume=_traded()
         )
@@ -146,15 +108,6 @@ class TestRelativeStrength:
         assert got.iloc[-1] == pytest.approx(0.0, abs=1e-9)
 
     def test_rank_drops_a_stub_name_instead_of_ranking_it_first(self):
-        """The percentile is competitive: a bad name must not take a slot.
-
-        Ungated, the stub name's five-figure return is the largest in the
-        field and ranks 100. Gated, it is absent and the real names are ranked
-        against each other alone.
-        """
-        # A constant multiple would leave REAL_B's *return* identical to
-        # REAL_A's and the two would tie mid-field, so give it a genuinely
-        # weaker trajectory.
         closes = {
             "REAL_A": _real(),
             "REAL_B": pd.Series(np.linspace(10.0, 12.0, _BARS), index=_index()),
@@ -176,7 +129,6 @@ class TestRelativeStrength:
 
     def test_spread_is_unknown_rather_than_a_number_on_a_stub(self):
         stub = _stub_then_real()
-        # Put the spread window across the stub-to-real seam.
         seam = stub.iloc[: _BARS // 2 + RS_SPREAD_WINDOW]
         got = relative_strength_spread(
             seam,
@@ -192,12 +144,6 @@ class TestRelativeStrength:
 
 class TestLowVolatility:
     def test_a_flat_stub_is_not_the_calmest_stock(self):
-        """Zero variance is the failure, not the goal.
-
-        A line pinned at $0.0001 has a realized volatility of exactly zero, so
-        an ungated ``rank_score = -vol`` hands it the first slot in the
-        portfolio every time.
-        """
         flat_stub = pd.Series(0.0001, index=_index())
         got = realized_volatility(flat_stub, pd.Series(0.0, index=_index()))
         assert pd.isna(got.iloc[-1])

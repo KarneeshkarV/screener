@@ -18,11 +18,6 @@ def _full_key(ticker: str) -> str:
     return YFinancePriceFetcher()._cache_key(ticker)
 
 
-#: Anchor for the synthetic series below. Prices are a function of the *date*,
-#: not of the window that asked for them, so the same session carries the same
-#: close through every path: a cached slice, a fresh download, a backfill. A
-#: window-relative ramp made an overlapping session disagree with itself, which
-#: is the exact signature split detection now reads as a re-based history.
 _PRICE_EPOCH = pd.Timestamp("2018-01-01")
 
 
@@ -204,11 +199,6 @@ def test_yfinance_stale_tail_without_scale_overlap_reloads_window(
 ):
     import yfinance as yf
 
-    # The newest *complete* session rather than today: a bar for a session
-    # still trading is dropped on the way in and on the way out, so anchoring
-    # this on today would make the test read the clock. Yesterday by the local
-    # clock is not enough either: ahead of New York (IST after midnight) it is
-    # a US session still trading.
     today = US_SESSION.last_complete_date()
     start = today - pd.Timedelta(days=5)
     cached = _plain_bars(start, today + pd.Timedelta(days=1))
@@ -272,14 +262,8 @@ def test_yfinance_tail_refresh_skips_fresh_and_historical_caches(tmp_path, monke
 def test_yfinance_refresh_merges_into_stored_history_instead_of_truncating_it(
     tmp_path, monkeypatch
 ):
-    """--refresh re-downloads its window but must keep bars outside it on disk."""
     import yfinance as yf
 
-    # A cent off the vendor's current series: a revision, not a re-basing.
-    # Split and dividend detection read a *ratio*, and a cent on a four-figure
-    # price stays inside even the exact dividend tolerance, so the ordinary
-    # merge runs - which is what this test is about. A uniform offset of a few
-    # dollars is a dividend re-base and is now discarded instead.
     wide = _plain_bars(date(2018, 1, 1), date(2024, 6, 1), base=99.99).rename(
         columns=str.lower
     )
@@ -297,7 +281,6 @@ def test_yfinance_refresh_merges_into_stored_history_instead_of_truncating_it(
     fetcher = YFinancePriceFetcher(cache_dir=tmp_path, refresh=True)
     out = fetcher.fetch(["AAA"], narrow_start, narrow_end)["AAA"]
 
-    # The refresh forced a full re-download of exactly the requested window.
     assert len(calls) == 1
     assert calls[0] == (
         pd.Timestamp(narrow_start),
@@ -308,13 +291,11 @@ def test_yfinance_refresh_merges_into_stored_history_instead_of_truncating_it(
     assert stored.index.min() == wide.index.min()
     assert stored.index.max() == wide.index.max()
 
-    # Overlapping dates carry the freshly downloaded values, not the old ones.
     first_fresh = out.index[0]
     fresh_close = float(out.loc[first_fresh, "close"])
     assert fresh_close != float(wide.loc[first_fresh, "close"])
     assert float(stored.loc[first_fresh, "close"]) == pytest.approx(fresh_close)
 
-    # Bars outside the refreshed window stay as they were.
     outside = wide.index[~wide.index.isin(out.index)]
     sample = outside[len(outside) // 2]
     assert float(stored.loc[sample, "close"]) == pytest.approx(
@@ -350,7 +331,6 @@ def _throttling_download(throttled_calls: int):
 
 
 def test_yfinance_rate_limited_names_are_downloaded_again(tmp_path, monkeypatch):
-    """A 429 is not an empty history: the throttled names are asked again."""
     import yfinance as yf
 
     cached = _plain_bars(date(2024, 1, 2), date(2024, 1, 20)).rename(columns=str.lower)
@@ -363,7 +343,7 @@ def test_yfinance_rate_limited_names_are_downloaded_again(tmp_path, monkeypatch)
     fetcher = YFinancePriceFetcher(cache_dir=tmp_path, refresh=True, strict=True)
     out = fetcher.fetch(["AAA", "BBB"], date(2024, 1, 2), date(2024, 1, 25))
 
-    assert calls == [["AAA", "BBB"], ["AAA", "BBB"]]  # throttled, then retried
+    assert calls == [["AAA", "BBB"], ["AAA", "BBB"]]
     assert sleeps == [data_module.YFINANCE_RETRY_DELAYS[0]]
     assert out["AAA"].index.max() == pd.Timestamp("2024-01-25")
     assert out["BBB"].index.max() == pd.Timestamp("2024-01-25")
@@ -372,7 +352,6 @@ def test_yfinance_rate_limited_names_are_downloaded_again(tmp_path, monkeypatch)
 def test_yfinance_persistent_rate_limit_is_named_and_not_cached_as_empty(
     tmp_path, monkeypatch
 ):
-    """Throttled on every attempt: strict refuses it, and says why."""
     import yfinance as yf
 
     from screener.backtester.price_cache import empty_history_path
@@ -389,8 +368,6 @@ def test_yfinance_persistent_rate_limit_is_named_and_not_cached_as_empty(
 
     assert "AAA (newest bar 2024-01-19" in str(caught.value)
     assert "yfinance rate limited every attempt" in str(caught.value)
-    # BBB has no cache, so it is not refused, but the failure must not be
-    # remembered as "Yahoo has no bars for BBB".
     assert not empty_history_path(_full_key("BBB"), tmp_path).exists()
     retries = len(data_module.YFINANCE_RETRY_DELAYS)
     assert len(calls) == 1 + retries
@@ -399,7 +376,6 @@ def test_yfinance_persistent_rate_limit_is_named_and_not_cached_as_empty(
 def test_yfinance_rate_limit_capture_works_under_a_quiet_log_level(
     tmp_path, monkeypatch
 ):
-    """``--log-level ERROR`` or quieter must not hide a throttled name."""
     import logging
 
     import yfinance as yf
@@ -420,7 +396,6 @@ def test_yfinance_rate_limit_capture_works_under_a_quiet_log_level(
 
 
 def _empty_download(tmp_path, monkeypatch):
-    """Force every yfinance download to the empty-frame fallback."""
     import yfinance as yf
 
     monkeypatch.setattr(yf, "download", lambda *args, **kwargs: pd.DataFrame())
@@ -433,7 +408,6 @@ def _empty_download(tmp_path, monkeypatch):
 def test_yfinance_refresh_without_strict_still_merges_failed_download_with_cache(
     tmp_path, monkeypatch
 ):
-    """Availability-first: a failed refresh still returns leftover parquet."""
     cached = _empty_download(tmp_path, monkeypatch)
     fetcher = YFinancePriceFetcher(cache_dir=tmp_path, refresh=True)
 
@@ -446,7 +420,6 @@ def test_yfinance_refresh_without_strict_still_merges_failed_download_with_cache
 def test_yfinance_strict_refresh_raises_instead_of_ranking_on_cache(
     tmp_path, monkeypatch
 ):
-    """strict+refresh must not score leftover cache after a failed download."""
     cached = _empty_download(tmp_path, monkeypatch)
     monkeypatch.setattr(data_module, "_retry_sleep", lambda _seconds: None)
     fetcher = YFinancePriceFetcher(cache_dir=tmp_path, refresh=True, strict=True)
@@ -472,11 +445,6 @@ def test_yfinance_strict_refresh_raises_instead_of_ranking_on_cache(
 def test_yfinance_strict_refresh_asks_again_for_a_name_served_empty(
     tmp_path, monkeypatch
 ):
-    """Under load Yahoo serves some names nothing, with no 429, then serves them.
-
-    The name's cache holds bars inside the window, so the empty answer is the
-    request failing, and a strict refresh must ask again before it refuses.
-    """
     import yfinance as yf
 
     cached = _plain_bars(date(2024, 1, 2), date(2024, 1, 20)).rename(columns=str.lower)
@@ -488,7 +456,6 @@ def test_yfinance_strict_refresh_asks_again_for_a_name_served_empty(
         batch = tickers.split() if isinstance(tickers, str) else list(tickers)
         calls.append(batch)
         if len(calls) == 1:
-            # The first answer serves BBB and nothing for AAA.
             return _download_frame(["BBB"], kwargs["start"], kwargs["end"])
         return _download_frame(batch, kwargs["start"], kwargs["end"])
 
@@ -507,7 +474,6 @@ def test_yfinance_strict_refresh_asks_again_for_a_name_served_empty(
 def test_yfinance_refresh_without_strict_does_not_ask_again_for_an_empty_name(
     tmp_path, monkeypatch
 ):
-    """The retry exists for strict's refusal; elsewhere the cache serves."""
     import yfinance as yf
 
     cached = _plain_bars(date(2024, 1, 2), date(2024, 1, 20)).rename(columns=str.lower)
@@ -528,7 +494,6 @@ def test_yfinance_refresh_without_strict_does_not_ask_again_for_an_empty_name(
 
 
 def test_yfinance_strict_without_refresh_keeps_cache(tmp_path, monkeypatch):
-    """strict alone governs the scan snapshot; leftover bars still serve."""
     cached = _empty_download(tmp_path, monkeypatch)
     fetcher = YFinancePriceFetcher(cache_dir=tmp_path, refresh=False, strict=True)
 
@@ -541,7 +506,6 @@ def test_yfinance_strict_without_refresh_keeps_cache(tmp_path, monkeypatch):
 def test_yfinance_strict_refresh_returns_fresh_bars_when_download_works(
     tmp_path, monkeypatch
 ):
-    """A successful strict refresh must still return the downloaded bars."""
     import yfinance as yf
 
     cached = _plain_bars(date(2024, 1, 2), date(2024, 1, 20)).rename(columns=str.lower)
@@ -560,7 +524,6 @@ def test_yfinance_strict_refresh_returns_fresh_bars_when_download_works(
 
 
 def test_yfinance_strict_refresh_empty_without_cache_stays_empty(tmp_path, monkeypatch):
-    """No leftover cache means there is nothing stale to refuse; stay empty."""
     import yfinance as yf
 
     monkeypatch.setattr(yf, "download", lambda *args, **kwargs: pd.DataFrame())
@@ -572,7 +535,6 @@ def test_yfinance_strict_refresh_empty_without_cache_stays_empty(tmp_path, monke
 
 
 def test_yfinance_fetcher_frame_equal_fixture(tmp_path, monkeypatch):
-    """Regression: batched fetch matches per-ticker normalization for a small fixture."""
     import yfinance as yf
 
     tickers = ["AAPL", "MSFT", "NVDA"]
@@ -607,13 +569,6 @@ def test_ticker_fetch_timeout_bounds_caller(monkeypatch) -> None:
 def test_yfinance_fetcher_coalesces_partial_windows_into_one_download(
     tmp_path, monkeypatch
 ):
-    """Tickers needing the same *kind* of window download together.
-
-    Each ticker's backfill window ends at its own first cached bar, so keying
-    the download group on the exact window gave every name a request of its
-    own. yfinance charges per request, so that is what a warm screen spends
-    its time on.
-    """
     import yfinance as yf
 
     calls = []
@@ -627,14 +582,11 @@ def test_yfinance_fetcher_coalesces_partial_windows_into_one_download(
 
     monkeypatch.setattr(yf, "download", fake_download)
 
-    # Two caches that start late, at different dates: both want older history.
     _save_cache(
         _full_key("AAA"),
         _plain_bars(date(2024, 1, 15), date(2024, 1, 31)).rename(columns=str.lower),
         tmp_path,
     )
-    # ``_download_frame`` prices the second name of a batch from base 110, so
-    # the cache does too: the vendor serves one series, whatever the batch.
     _save_cache(
         _full_key("BBB"),
         _plain_bars(date(2024, 1, 22), date(2024, 1, 31), base=110.0).rename(
@@ -648,8 +600,6 @@ def test_yfinance_fetcher_coalesces_partial_windows_into_one_download(
 
     assert len(calls) == 1, "both backfills belong in one request"
     assert calls[0][0] == "AAA BBB"
-    # The union window is a superset of what either ticker asked for, and the
-    # result is still sliced back to the caller's range.
     assert calls[0][1] == pd.Timestamp("2024-01-01")
     for ticker in ("AAA", "BBB"):
         assert out[ticker].index.min() == pd.Timestamp("2024-01-01")
@@ -659,7 +609,6 @@ def test_yfinance_fetcher_coalesces_partial_windows_into_one_download(
 def test_yfinance_fetcher_skips_a_window_a_recent_request_found_empty(
     tmp_path, monkeypatch
 ):
-    """A vendor with no bars for a window still has none on the next run."""
     import yfinance as yf
 
     calls = {"count": 0}
@@ -679,7 +628,6 @@ def test_yfinance_fetcher_skips_a_window_a_recent_request_found_empty(
 
 
 def test_empty_history_marker_only_covers_the_window_it_answered(tmp_path, monkeypatch):
-    """A wider window was never asked for, so it is still worth asking."""
     import yfinance as yf
 
     calls = []
@@ -700,7 +648,6 @@ def test_empty_history_marker_only_covers_the_window_it_answered(tmp_path, monke
 def test_empty_history_marker_is_ignored_by_refresh_and_cleared_by_bars(
     tmp_path, monkeypatch
 ):
-    """``--refresh`` re-asks, and a download that finds bars drops the marker."""
     import yfinance as yf
 
     from screener.backtester.price_cache import empty_history_path
@@ -728,14 +675,6 @@ def test_empty_history_marker_is_ignored_by_refresh_and_cleared_by_bars(
 
 
 def test_a_failed_download_is_never_recorded_as_empty_history(tmp_path, monkeypatch):
-    """An outage is "unknown", not "the vendor has no bars for this name".
-
-    ``call_with_resilience`` returns an empty frame both when the vendor
-    answered with nothing and when every attempt raised, so recording the
-    marker off emptiness alone let one rate-limit or timeout suppress the
-    ticker's downloads for a whole day - served from whatever the cache held,
-    with no warning and no way past it but ``--refresh``.
-    """
     import yfinance as yf
 
     from screener.backtester.price_cache import empty_history_path
@@ -762,14 +701,6 @@ def test_a_failed_download_is_never_recorded_as_empty_history(tmp_path, monkeypa
 def test_the_empty_marker_records_the_ticker_s_own_window_not_the_group_s(
     tmp_path, monkeypatch
 ):
-    """One ticker's short window must not inherit a peer's long one.
-
-    Both names are "extend" cases, so they download together under the union
-    of their two windows. The marker is a claim about a single ticker, so it
-    records what that ticker asked for. Recording the union would let ``AAA``,
-    which is only missing the last ten days, be skipped on a later request
-    reaching back to ``BBB``'s much older cache edge.
-    """
     import yfinance as yf
 
     from screener.backtester.price_cache import has_empty_history
@@ -779,7 +710,6 @@ def test_the_empty_marker_records_the_ticker_s_own_window_not_the_group_s(
 
     monkeypatch.setattr(yf, "download", empty_download)
 
-    # Same cause ("extend"), different windows: AAA wants ten days, BBB six weeks.
     _save_cache(
         _full_key("AAA"),
         _plain_bars(date(2023, 12, 1), date(2024, 1, 21)).rename(columns=str.lower),
@@ -796,10 +726,7 @@ def test_the_empty_marker_records_the_ticker_s_own_window_not_the_group_s(
 
     union_start = pd.Timestamp("2023-12-16")
     end = pd.Timestamp("2024-01-31")
-    # BBB asked for the union window, so the union window is known empty.
     assert has_empty_history(_full_key("BBB"), union_start, end, tmp_path)
-    # AAA never asked past its own cache edge, so that older stretch is still
-    # unknown and worth a request.
     assert not has_empty_history(_full_key("AAA"), union_start, end, tmp_path)
     assert has_empty_history(
         _full_key("AAA"), pd.Timestamp("2024-01-22"), end, tmp_path
@@ -849,7 +776,6 @@ def test_open_session_bars_are_neither_served_nor_cached(tmp_path, monkeypatch):
 
 
 def test_an_already_cached_open_session_bar_stops_being_served(tmp_path, monkeypatch):
-    """A row an earlier build wrote is dropped on the way out too."""
     import yfinance as yf
 
     monkeypatch.setattr(yf, "download", lambda *a, **k: pd.DataFrame())
@@ -876,7 +802,6 @@ def test_an_already_cached_open_session_bar_stops_being_served(tmp_path, monkeyp
 
 
 def _late_listing_download(listed_on):
-    """A vendor that has no bars before ``listed_on``, whatever is asked for."""
 
     def fake_download(tickers, **kwargs):
         batch = tickers.split() if isinstance(tickers, str) else list(tickers)
@@ -890,15 +815,6 @@ def _late_listing_download(listed_on):
 
 
 def test_a_late_listing_name_is_downloaded_once_not_on_every_run(tmp_path, monkeypatch):
-    """The cache is complete once it holds every bar the vendor has.
-
-    ``frame_has_range`` measures against the caller's window, so a name that
-    listed inside that window could never satisfy it: its first bar is always
-    later than the window's start. Roughly 15% of a real price cache is in
-    that state, and re-downloading it was most of the wall time of a warm
-    screen. The coverage marker records that the vendor has nothing earlier,
-    which is what makes the second run a cache hit.
-    """
     import yfinance as yf
 
     from screener.backtester.price_cache import coverage_path
@@ -924,7 +840,6 @@ def test_a_late_listing_name_is_downloaded_once_not_on_every_run(tmp_path, monke
 
 
 def test_a_coverage_bound_never_hides_bars_inside_the_window(tmp_path, monkeypatch):
-    """The marker excuses the window's edges, never a gap the cache really has."""
     import yfinance as yf
 
     calls = []
@@ -939,15 +854,12 @@ def test_a_coverage_bound_never_hides_bars_inside_the_window(tmp_path, monkeypat
     fetcher = YFinancePriceFetcher(cache_dir=tmp_path)
     fetcher.fetch(["AAA"], date(2024, 1, 1), date(2024, 1, 31))
 
-    # A later window the cache does not reach is still fetched: the bound says
-    # where the vendor starts, not that the cache holds everything after it.
     fetcher.fetch(["AAA"], date(2024, 1, 1), date(2024, 2, 29))
 
     assert len(calls) == 2
 
 
 def test_a_backfilled_vendor_drops_the_coverage_bound(tmp_path, monkeypatch):
-    """A window that reaches past the bound and comes back full retires it."""
     import yfinance as yf
 
     from screener.backtester.price_cache import coverage_path, load_coverage
@@ -973,7 +885,6 @@ def test_a_backfilled_vendor_drops_the_coverage_bound(tmp_path, monkeypatch):
 
 
 def test_a_failed_download_is_never_recorded_as_a_coverage_bound(tmp_path, monkeypatch):
-    """An outage that truncates a response must not become a listing date."""
     import yfinance as yf
 
     from screener.backtester.price_cache import coverage_path
@@ -995,7 +906,6 @@ def test_a_failed_download_is_never_recorded_as_a_coverage_bound(tmp_path, monke
 
 
 def test_the_coverage_marker_expires(tmp_path, monkeypatch):
-    """The TTL is what bounds how long a vendor backfill can stay hidden."""
     import yfinance as yf
 
     calls = []
@@ -1018,7 +928,6 @@ def test_the_coverage_marker_expires(tmp_path, monkeypatch):
 
 
 def test_a_narrow_window_does_not_retire_an_older_coverage_bound(tmp_path):
-    """An "extend" request landing on today says nothing about a listing date."""
     from screener.backtester.price_cache import load_coverage, record_coverage
 
     record_coverage(
@@ -1031,7 +940,6 @@ def test_a_narrow_window_does_not_retire_an_older_coverage_bound(tmp_path):
     )
     assert load_coverage("AAA", tmp_path)[0] == pd.Timestamp("2024-01-15")
 
-    # A tail-shaped window: it never reached back past the recorded bound.
     record_coverage(
         "AAA",
         pd.Timestamp("2024-02-01"),
@@ -1045,13 +953,6 @@ def test_a_narrow_window_does_not_retire_an_older_coverage_bound(tmp_path):
 
 
 def test_an_empty_probe_past_a_cached_edge_records_the_bound(tmp_path, monkeypatch):
-    """The backlog case: a name cached by an earlier run is never re-downloaded whole.
-
-    Its bounds can therefore only be learned from the "backfill" request that
-    probes past its first bar and comes back with nothing. Without this the
-    marker only ever covered names downloaded fresh, which is a small minority
-    of a populated cache.
-    """
     import yfinance as yf
 
     from screener.backtester.price_cache import load_coverage
@@ -1074,12 +975,6 @@ def test_an_empty_probe_past_a_cached_edge_records_the_bound(tmp_path, monkeypat
 
 
 def test_a_future_ended_window_records_no_vendor_last_bound(tmp_path, monkeypatch):
-    """A window past the last finished session is short by construction.
-
-    Recording its newest bar as where the vendor's history stops clipped later
-    windows to it, and the bars that arrived after it stayed hidden until the
-    coverage marker expired.
-    """
     import yfinance as yf
 
     from screener.backtester.price_cache import load_coverage
@@ -1108,12 +1003,6 @@ def test_a_future_ended_window_records_no_vendor_last_bound(tmp_path, monkeypatc
 def test_an_entry_written_before_the_window_s_last_sessions_is_extended(
     tmp_path, monkeypatch
 ):
-    """The weekend slack must not serve a cache that predates sessions it lacks.
-
-    The entry was written on Wednesday evening, and the window ends on Friday.
-    Its newest bar is within the three-day slack, but Thursday and Friday had
-    not happened yet when it was written.
-    """
     import yfinance as yf
 
     calls = []
@@ -1145,7 +1034,6 @@ def test_an_entry_written_before_the_window_s_last_sessions_is_extended(
     assert out.index.max() == pd.Timestamp("2024-01-26")
     assert len(calls) == 1
 
-    # Rewritten after Friday's close, it is complete: no re-download loop.
     fetcher.fetch(["AAA"], date(2024, 1, 2), date(2024, 1, 26))
     assert len(calls) == 1
 
@@ -1153,7 +1041,6 @@ def test_an_entry_written_before_the_window_s_last_sessions_is_extended(
 def test_a_holiday_after_the_newest_bar_does_not_hide_the_next_session(
     tmp_path, monkeypatch
 ):
-    """July 4 is a holiday, so an entry written that evening still lacks July 5."""
     import yfinance as yf
 
     calls = []
@@ -1187,11 +1074,6 @@ def test_a_holiday_after_the_newest_bar_does_not_hide_the_next_session(
 
 
 def test_a_long_halted_name_does_not_widen_the_tail_refresh(tmp_path, monkeypatch):
-    """The tail group downloads one union window, so its oldest member sets it.
-
-    A name whose vendor history stopped months ago has nothing new to fetch,
-    and refreshing it pulled every live name's download back to its last bar.
-    """
     import yfinance as yf
 
     from screener.backtester.price_cache import record_coverage

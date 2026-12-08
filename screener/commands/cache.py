@@ -1,12 +1,3 @@
-"""Click commands for inspecting and pruning the on-disk cache directories.
-
-The price cache (``~/.screener/prices``, ``~/.screener/fmp_prices``) and the
-panel snapshots appended by :func:`screener.cache.append_panel_snapshot` grow
-without bound; ``screener cache status`` shows what is on disk and
-``screener cache clean`` prunes files older than a cutoff. Cleaning is
-restricted to the known cache directories discovered from the codebase.
-"""
-
 from __future__ import annotations
 
 import time
@@ -20,18 +11,12 @@ from rich.table import Table
 
 
 def known_cache_dirs() -> dict[str, Path]:
-    """Name -> directory for every on-disk cache the codebase uses.
-
-    Resolved through the cache ownership Module so tests and feature Modules
-    use one Interface for cache path Locality.
-    """
     from screener.cache import known_cache_dirs as cache_known_cache_dirs
 
     return cache_known_cache_dirs()
 
 
 def _iter_files(root: Path) -> Iterator[Path]:
-    """Yield regular files under ``root``, never escaping it via symlinks."""
     if not root.is_dir():
         return
     resolved_root = root.resolve()

@@ -1,11 +1,3 @@
-"""Regression tests for FMP section pacing and aliased ``--from-run`` replay.
-
-Two independent defects share this file because both were invisible to the
-suite: the FMP fundamentals fetcher charged one rate-limit slot for five HTTP
-calls, and a strategy-aliased criterion could never be replayed from a bare
-``MARKET:CRITERIA`` spec.
-"""
-
 from __future__ import annotations
 
 import sqlite3
@@ -18,12 +10,8 @@ from screener import history as history_mod
 from screener.backtester import fundamentals
 
 
-# --- FMP fundamentals: one resilience call per endpoint ------------------------
-
-
 @pytest.fixture(autouse=True)
 def _reset_fmp_breaker():
-    """Leave the module-level ``fmp`` breaker clean for the rest of the suite."""
     yield
     from screener.resilience import get_breaker
 
@@ -31,11 +19,6 @@ def _reset_fmp_breaker():
 
 
 def _record_resilience_calls(monkeypatch) -> list[tuple[str, str]]:
-    """Record every ``(provider, operation)`` while keeping real retry logic.
-
-    Sleeps and rate-limit waits are neutralised so the test stays offline and
-    instant; retry counts and fallbacks still come from the real helper.
-    """
     calls: list[tuple[str, str]] = []
     real = fundamentals.call_with_resilience
 
@@ -56,12 +39,6 @@ def _record_resilience_calls(monkeypatch) -> list[tuple[str, str]]:
 
 
 def test_fmp_sections_are_wrapped_and_paced_individually(monkeypatch):
-    """Five endpoints must take five resilience slots, not one.
-
-    Wrapping the whole payload meant ``ProviderRateLimiter`` charged one token
-    for five HTTP calls (5x the configured FMP rate), which is how a cold
-    fetch earned 429s.
-    """
     calls = _record_resilience_calls(monkeypatch)
     requested: list[str] = []
 
@@ -75,7 +52,7 @@ def test_fmp_sections_are_wrapped_and_paced_individually(monkeypatch):
         "AAA",
         api_key="k",
         session=object(),
-        limit=8,  # type: ignore[arg-type]
+        limit=8,
     )
 
     assert [operation for _provider, operation in calls] == [
@@ -85,7 +62,6 @@ def test_fmp_sections_are_wrapped_and_paced_individually(monkeypatch):
         "backtest fundamentals AAA key-metrics",
         "backtest fundamentals AAA enterprise-values",
     ]
-    # Every request shares the provider breaker and rate limiter.
     assert {provider for provider, _operation in calls} == {"fmp"}
     assert requested == [
         "income-statement",
@@ -106,11 +82,6 @@ def test_fmp_sections_are_wrapped_and_paced_individually(monkeypatch):
 def test_a_transient_failure_on_the_last_endpoint_retries_only_that_endpoint(
     monkeypatch,
 ):
-    """A failure on endpoint five must not re-fetch endpoints one to four.
-
-    The old single wrapper retried the whole payload, so one transient error on
-    ``enterprise-values`` produced up to 15 HTTP requests for one ticker.
-    """
     calls = _record_resilience_calls(monkeypatch)
     requested: list[str] = []
     enterprise_attempts = 0
@@ -130,7 +101,7 @@ def test_a_transient_failure_on_the_last_endpoint_retries_only_that_endpoint(
         "AAA",
         api_key="k",
         session=object(),
-        limit=8,  # type: ignore[arg-type]
+        limit=8,
     )
 
     assert len(calls) == 5
@@ -148,12 +119,6 @@ def test_a_transient_failure_on_the_last_endpoint_retries_only_that_endpoint(
 def test_an_exhausted_endpoint_fails_the_ticker_instead_of_caching_partials(
     monkeypatch,
 ):
-    """A section that never answers must not be cached as if it were empty.
-
-    The provider seam serves a stale entry (or the empty fallback) on failure;
-    a partial payload would instead be persisted for a full TTL as authoritative
-    data, silently dropping the failed section's fundamentals.
-    """
     _record_resilience_calls(monkeypatch)
     requested: list[str] = []
 
@@ -170,10 +135,9 @@ def test_an_exhausted_endpoint_fails_the_ticker_instead_of_caching_partials(
             "AAA",
             api_key="k",
             session=object(),
-            limit=8,  # type: ignore[arg-type]
+            limit=8,
         )
 
-    # Default retry budget is three attempts for the failing endpoint alone.
     assert requested == [
         "income-statement",
         "balance-sheet-statement",
@@ -181,9 +145,6 @@ def test_an_exhausted_endpoint_fails_the_ticker_instead_of_caching_partials(
         "ratios",
         "ratios",
     ]
-
-
-# --- History: bare criteria fall back to their persisted alias -----------------
 
 
 @pytest.fixture
@@ -209,12 +170,6 @@ def _seed_run(market: str, criteria: str, tickers: list[str], run_date: date) ->
 
 
 def test_bare_criteria_find_the_default_universe_alias(history_db):
-    """``--from-run india:ema`` must reach the row the daily screen wrote.
-
-    Strategy-aliased criteria persist as ``ema@tv#<fingerprint>``, so an exact
-    lookup finds nothing and the replay reports the same "not old enough"
-    failure as a genuinely missing run.
-    """
     aliased = _seed_run("india", "ema@tv#deadbeef", ["AAA", "BBB"], date(2024, 3, 1))
 
     snap = history_mod.resolve_replay_run("india:ema")
@@ -225,13 +180,6 @@ def test_bare_criteria_find_the_default_universe_alias(history_db):
 
 
 def test_a_newer_alias_wins_over_an_older_pre_cutover_bare_run(history_db):
-    """An old bare ``ema`` row must not shadow every newer daily alias run.
-
-    A database upgraded from the pre-cutover schema holds bare rows; the daily
-    cron writes ``ema@tv#<hash>`` from then on. Ordering the two as one stream
-    is what lets ``--from-run india:ema --run-age-days 7`` replay last week's
-    run instead of replaying a months-old one forever.
-    """
     _seed_run("india", "ema", ["OLD"], date(2024, 2, 1))
     aliased = _seed_run("india", "ema@tv#deadbeef", ["NEW"], date(2024, 4, 1))
 
@@ -240,7 +188,6 @@ def test_a_newer_alias_wins_over_an_older_pre_cutover_bare_run(history_db):
 
 
 def test_a_newer_bare_run_wins_over_an_older_alias(history_db):
-    """The same newest-wins rule applies in the other direction."""
     _seed_run("india", "ema@tv#deadbeef", ["OLD"], date(2024, 2, 1))
     bare = _seed_run("india", "ema", ["NEW"], date(2024, 4, 1))
 
@@ -248,7 +195,6 @@ def test_a_newer_bare_run_wins_over_an_older_alias(history_db):
 
 
 def test_a_default_universe_run_beats_a_newer_custom_universe_one(history_db):
-    """``--universe`` aliases are the last resort, never preferred by recency."""
     _seed_run("india", "ema@universe:sp500#deadbeef", ["CUSTOM"], date(2024, 4, 1))
     default = _seed_run("india", "ema@tv#deadbeef", ["DEFAULT"], date(2024, 1, 1))
 
@@ -256,7 +202,6 @@ def test_a_default_universe_run_beats_a_newer_custom_universe_one(history_db):
 
 
 def test_a_newer_default_universe_alias_wins_over_older_ones(history_db):
-    """Among aliases, the newest eligible fingerprint is the one replayed."""
     _seed_run("india", "ema@tv#deadbeef", ["OLD"], date(2024, 1, 1))
     newest = _seed_run("india", "ema@tv#12345678", ["NEW"], date(2024, 2, 1))
 
@@ -264,7 +209,6 @@ def test_a_newer_default_universe_alias_wins_over_older_ones(history_db):
 
 
 def test_a_criterion_with_underscores_is_matched_literally(history_db):
-    """``momentum_12_1`` must not treat its ``_`` as a single-char wildcard."""
     aliased = _seed_run("us", "momentum_12_1@tv#deadbeef", ["AAA"], date(2024, 3, 1))
 
     assert history_mod.find_run("us", "momentum_12_1") == aliased
@@ -272,7 +216,6 @@ def test_a_criterion_with_underscores_is_matched_literally(history_db):
 
 
 def test_an_alias_spec_is_matched_strictly_and_never_widened(history_db):
-    """A spec that names a fingerprint must not fall back to another one."""
     _seed_run("india", "ema@tv#deadbeef", ["AAA"], date(2024, 3, 1))
 
     with pytest.raises(ValueError, match="no persisted india/ema@tv#12345678"):
@@ -282,7 +225,6 @@ def test_an_alias_spec_is_matched_strictly_and_never_widened(history_db):
 
 
 def test_replay_age_filters_the_alias_like_an_exact_match(history_db):
-    """``--run-age-days`` applies to alias candidates too, not just exact rows."""
     recent = _seed_run("india", "ema@tv#deadbeef", ["RECENT"], date(2099, 1, 1))
 
     with pytest.raises(ValueError, match="at least 7 days old"):
@@ -292,12 +234,6 @@ def test_replay_age_filters_the_alias_like_an_exact_match(history_db):
 
 
 def test_previous_run_never_crosses_fingerprints(history_db):
-    """Screen-to-screen diffing keeps its exact-label contract (D28).
-
-    ``previous_run`` is what the screen uses for added/removed; widening the
-    ``--from-run`` lookup must not widen it, or a run made with different
-    gates would be diffed against this one.
-    """
     older = _seed_run("india", "ema@tv#deadbeef", ["AAA"], date(2024, 2, 1))
     newer = _seed_run("india", "ema@tv#deadbeef", ["BBB"], date(2024, 3, 1))
     other = _seed_run("india", "ema@tv#12345678", ["CCC"], date(2024, 3, 2))

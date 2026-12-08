@@ -1,5 +1,3 @@
-"""GARP screen helpers for India and US markets."""
-
 from __future__ import annotations
 
 import itertools
@@ -30,8 +28,6 @@ INDIA_MIN_MARKET_CAP_INR = INDIA_MIN_CRORE * 1e7
 US_MIN_USD = 1_000_000_000.0
 logger = get_logger(__name__)
 
-# FMP US fundamentals: 24h cache, "fmp" circuit breaker. ``cache_ttl`` is
-# overridden per-call below to honour the screen's --cache-ttl flag.
 _FMP_US_PROVIDER = CachedProvider(
     ProviderSpec(provider="fmp", namespace="garp_fmp_us", ttl_seconds=86400)
 )
@@ -58,8 +54,6 @@ US_THRESHOLDS = GarpThresholds(market_cap_min=US_MIN_USD, sales_min=US_MIN_USD)
 
 
 class GarpFundamentals(BaseModel):
-    """Canonical provider-independent fundamentals used by GARP scoring."""
-
     name: str = ""
     description: str = ""
     market_cap: float | None = None
@@ -77,7 +71,6 @@ class GarpFundamentals(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     def __getitem__(self, key: str) -> object:
-        """Keep internal adapter consumers source-compatible with row indexing."""
         return getattr(self, key)
 
 
@@ -85,8 +78,6 @@ NormalizedGarpRow = GarpFundamentals
 
 
 class GarpFundamentalsAdapter(Protocol):
-    """Load one symbol and return the normalized row shape used by GARP."""
-
     @property
     def thresholds(self) -> GarpThresholds: ...
 
@@ -107,14 +98,6 @@ def _cagr(latest: float | None, oldest: float | None, years: float) -> float | N
 
 
 def _series_cagr(series: pd.Series, max_years: int = 4) -> float | None:
-    """CAGR across the span the newest-first series actually covers.
-
-    yfinance returns four annual columns (three intervals) and FMP returns
-    five (four intervals). A fixed fourth root silently understates a
-    three-interval ratio (a true 20% 3y CAGR reads as 14.65%), so the exponent
-    must match the data: ``len - 1`` periods, capped at ``max_years``. A
-    single period has no growth rate at all and yields ``None``.
-    """
     if len(series) < 2:
         return None
     span = min(len(series) - 1, max_years)
@@ -122,7 +105,6 @@ def _series_cagr(series: pd.Series, max_years: int = 4) -> float | None:
 
 
 def _series_yoy_growth(series: pd.Series) -> float | None:
-    """Newest period against the prior one, or ``None`` without a prior period."""
     if len(series) < 2:
         return None
     return pct_change(to_number(series.iloc[0]), to_number(series.iloc[1]))
@@ -174,32 +156,20 @@ def _coerce_garp_fundamentals(
 
 
 class MissingMetricPolicy(str, Enum):
-    """What an unknown (``None``) fundamental means to the GARP predicate.
-
-    The two consumers disagree on purpose, so the policy is an argument rather
-    than a hardcoded choice: the GARP *screen* is a gate and refuses to buy a
-    claim it cannot evidence, while the conviction card is a *score* over the
-    evidence that does exist and must not punish a missing provider field.
-    """
-
-    FAILS = "fails"  # unknown metric is a failed check (the GARP screen gate)
-    SKIPPED = "skipped"  # unknown metric leaves the denominator (conviction)
+    FAILS = "fails"
+    SKIPPED = "skipped"
 
 
-# One tri-state criterion: label, and pass/fail/unknown.
 GarpCheck = tuple[str, bool | None]
 
 
 @dataclass(frozen=True)
 class GarpEvaluation:
-    """The GARP criteria evaluated for one row under one missing-value policy."""
-
     checks: tuple[GarpCheck, ...]
     policy: MissingMetricPolicy
 
     @property
     def evaluated(self) -> tuple[tuple[str, bool], ...]:
-        """Checks that count, with the policy applied to the unknown ones."""
         if self.policy is MissingMetricPolicy.SKIPPED:
             return tuple(
                 (label, bool(passed))
@@ -218,7 +188,6 @@ class GarpEvaluation:
 
     @property
     def passed_fraction(self) -> float | None:
-        """Share of counted checks that passed, or ``None`` when none count."""
         evaluated = self.evaluated
         if not evaluated:
             return None
@@ -226,7 +195,6 @@ class GarpEvaluation:
 
     @property
     def passes(self) -> bool:
-        """All counted checks passed (and at least one check counted)."""
         return self.passed_fraction == 1.0
 
 
@@ -242,13 +210,6 @@ def evaluate_garp(
     policy: MissingMetricPolicy,
     include_size_floors: bool = True,
 ) -> GarpEvaluation:
-    """Evaluate the GARP criteria for ``row`` against ``thresholds``.
-
-    ``include_size_floors`` adds the absolute market-cap and sales minimums.
-    They gate the screen's investable universe but say nothing about a single
-    name's quality, so the conviction card leaves them out.
-    """
-
     def check(key: str, predicate: Callable[[float], bool]) -> bool | None:
         value = _metric(row, key)
         if value is None:
@@ -293,7 +254,6 @@ def evaluate_garp(
 def _passes_garp(
     row: GarpFundamentals | Mapping[str, object], thresholds: GarpThresholds
 ) -> bool:
-    """The screen's gate: every criterion must pass, and unknown is not a pass."""
     fundamentals = _coerce_garp_fundamentals(row)
     if fundamentals is None:
         return False
@@ -312,9 +272,6 @@ def add_garp_score(df: pd.DataFrame) -> pd.DataFrame:
         return pd.to_numeric(scored[col], errors="coerce").rank(pct=True).fillna(0)
 
     peg = pd.to_numeric(scored["peg"], errors="coerce")
-    # A negative (loss-making) or zero PEG is not a value signal: NaN it before
-    # ranking so it flows through as a missing factor (fillna(0)) instead of
-    # ranking lowest and earning a top inv_peg.
     peg = peg.where(peg > 0)
     inv_peg = (1 - peg.rank(pct=True)).fillna(0)
     scored["garp_score"] = (
@@ -361,8 +318,6 @@ def load_garp_universe(
     return df
 
 
-# Bump when the cached ``garp_india`` payload shape changes, so a stale entry
-# from the old shape is refetched instead of mapping to an all-``None`` row.
 _INDIA_PAYLOAD_VERSION = 2
 _INDIA_SECTIONS = (
     "summary",
@@ -382,8 +337,6 @@ def _fetch_india_sections(symbol: str) -> dict[str, Any]:
     # multiple GB of RSS. The section tables are server-rendered, so the
     # plain-HTTP scraper (shared with insiders/conviction) is sufficient.
     stock = Stock(symbol, scraper=_HttpScraper())
-    # One fetch: every section parses the same cached page HTML. The result is
-    # keyed by section name; tables are lists of per-period row dicts.
     return dict(stock.fetch(list(_INDIA_SECTIONS)))
 
 
@@ -406,7 +359,6 @@ def _india_avg(values: list[float | None]) -> float | None:
 def _india_row(
     symbol: str, description: str | None, payload: dict[str, Any]
 ) -> NormalizedGarpRow:
-    """Map openscreener section tables (crore, oldest period first) to GARP."""
     summary = payload.get("summary")
     top_ratios = summary.get("ratios") if isinstance(summary, dict) else None
     top: dict[str, Any] = top_ratios if isinstance(top_ratios, dict) else {}
@@ -422,17 +374,12 @@ def _india_row(
     eps = _india_column(annual, "eps")
     op_profit = _india_column(annual, "operating_profit", "financing_profit")
 
-    # Equity and capital employed are matched to the P&L year by its label and
-    # averaged with the prior year-end, as screener.in does for its own ROE and
-    # ROCE. The trailing half-year balance sheet column has no P&L partner.
     def equity(bs: dict[str, Any]) -> float:
         return (to_number(bs.get("equity_capital")) or 0.0) + (
             to_number(bs.get("reserves")) or 0.0
         )
 
     def employed(bs: dict[str, Any]) -> float:
-        # A lender's interest line is interest paid on deposits, so deposits
-        # belong in capital employed for the ratio to stay consistent.
         return (
             equity(bs)
             + (first_number(bs, "borrowings", "borrowing") or 0.0)
@@ -471,7 +418,6 @@ def _india_row(
         else None
     )
 
-    # Latest quarter against the same quarter a year earlier.
     quarterly_np = _india_column(
         _india_table(payload, "quarterly_results"), "net_profit"
     )
@@ -502,8 +448,6 @@ def _india_row(
 
 
 class OpenScreenerGarpAdapter:
-    """India fundamentals adapter backed by the OpenScreener section payloads."""
-
     @property
     def thresholds(self) -> GarpThresholds:
         return INDIA_THRESHOLDS
@@ -641,14 +585,6 @@ def _us_row(symbol: str, description: str | None) -> NormalizedGarpRow:
     )
 
 
-# ── FMP fundamentals (US) ───────────────────────────────────────────────────
-#
-# The yfinance path above costs ~4 HTTP round-trips per ticker. When an
-# FMP_API_KEY is configured we source the same inputs from FMP instead and
-# cache the per-symbol payload on disk; yfinance remains the fallback when no
-# key is set or FMP has no statement data for a symbol.
-
-
 def _fmp_get(path: str, params: dict[str, Any], api_key: str) -> Any:
     return fmp_get(path, params, api_key)
 
@@ -707,7 +643,6 @@ def _fmp_list(payload: dict[str, Any], key: str) -> list[dict[str, Any]]:
 
 
 def _fmp_series(statements: list[dict[str, Any]], field: str) -> pd.Series:
-    """Build a newest-first series keyed by statement date (FMP order)."""
     data: dict[str, float] = {}
     for entry in statements:
         date = entry.get("date")
@@ -720,12 +655,6 @@ def _fmp_series(statements: list[dict[str, Any]], field: str) -> pd.Series:
 def _fmp_quarterly_eps(
     estimates: list[dict[str, Any]], quarterly_income: list[dict[str, Any]]
 ) -> tuple[float | None, float | None]:
-    """Mirror yfinance's earnings_estimate ``0q`` row.
-
-    Expected EPS is the average analyst estimate for the first unreported
-    quarter; year-ago EPS is the actual EPS from the reported quarter ending
-    closest to one year before that estimate date.
-    """
     expected_eps: float | None = None
     expected_ts: pd.Timestamp | None = None
     latest_reported = (
@@ -743,8 +672,6 @@ def _fmp_quarterly_eps(
         if upcoming:
             expected_ts, expected_eps = min(upcoming)
 
-    # Pair by date (estimate date minus one year), not by list position:
-    # fiscal calendars shift and FMP statement lists can have gaps.
     year_ago_eps: float | None = None
     if expected_ts is not None:
         target = expected_ts - pd.Timedelta(days=365)
@@ -765,11 +692,6 @@ def _fmp_quarterly_eps(
 def _fmp_us_row(
     symbol: str, description: str | None, payload: dict[str, Any]
 ) -> NormalizedGarpRow | None:
-    """Map an FMP payload to the same row shape ``_us_row`` produces.
-
-    Returns ``None`` when FMP has no annual statements for the symbol so the
-    caller can fall back to yfinance.
-    """
     if not isinstance(payload, dict):
         return None
     income = _fmp_list(payload, "income_annual")
@@ -822,8 +744,6 @@ def _fmp_us_row(
 
 
 class YFinanceGarpAdapter:
-    """US fundamentals fallback adapter backed by yfinance."""
-
     @property
     def thresholds(self) -> GarpThresholds:
         return US_THRESHOLDS
@@ -847,8 +767,6 @@ class YFinanceGarpAdapter:
 
 @dataclass(frozen=True)
 class FmpGarpAdapter:
-    """US fundamentals adapter backed by cached FMP payloads."""
-
     api_key: str
 
     @property
@@ -874,8 +792,6 @@ class FmpGarpAdapter:
 
 @dataclass(frozen=True)
 class UsGarpFundamentalsAdapter:
-    """US source-selection adapter: FMP first, yfinance fallback."""
-
     fmp: FmpGarpAdapter | None = None
     yfinance: YFinanceGarpAdapter = field(default_factory=YFinanceGarpAdapter)
 
@@ -932,19 +848,6 @@ def load_garp_fundamentals(
     cache_ttl: float | None,
     refresh: bool,
 ) -> GarpFundamentals | None:
-    """Load validated per-symbol fundamentals through the canonical adapters.
-
-    Composes the same fetch + map path the market screens use, for one symbol:
-
-    * India — the cached openscreener sections (``garp_india`` namespace) mapped
-      through :func:`_india_row`.
-    * US — the cached FMP payload mapped through :func:`_fmp_us_row` when an
-      ``FMP_API_KEY`` is configured, falling back to the yfinance
-      :func:`_us_row` when no key is set or FMP has no statement data.
-
-    Returns ``None`` when no fundamentals are available. Cache namespaces,
-    keys, TTLs and network calls are identical to the screen path.
-    """
     if market == "india":
         sym = tv_to_nse(symbol, strip_suffix=True)
         return OpenScreenerGarpAdapter().load_row(
@@ -963,7 +866,6 @@ def load_garp_row(
     cache_ttl: float | None,
     refresh: bool,
 ) -> dict[str, Any] | None:
-    """Compatibility dict serialization of :func:`load_garp_fundamentals`."""
     fundamentals = load_garp_fundamentals(
         symbol,
         market,
@@ -983,15 +885,6 @@ def run_garp_screen(
     refresh: bool,
     on_universe: Callable[[pd.DataFrame], None] = lambda _df: None,
 ) -> pd.DataFrame | None:
-    """Run the full GARP pipeline and return the scored results.
-
-    Loads the liquid universe, enriches it with market-specific fundamentals
-    and applies the GARP filter + score. ``on_universe`` is called with the
-    loaded universe before enrichment so the command layer can emit its
-    progress line (and route it to stdout/stderr as needed). Returns ``None``
-    when the base universe scan yields nothing (distinct from an empty result
-    after filtering), leaving rendering to the caller.
-    """
     universe = load_garp_universe(
         market,
         int(universe_size),

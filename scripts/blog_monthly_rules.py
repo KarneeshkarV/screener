@@ -1,9 +1,3 @@
-"""Published monthly signals adapted to the existing capital-constrained engine.
-
-Calendar month ends use the observed benchmark session calendar.
-Portfolio execution and universe changes are declared research adaptations.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -24,7 +18,6 @@ MONTHLY_RULES = (
 
 
 def prepare_blog_monthly(ctx: PrepareCtx) -> dict[str, pd.DataFrame]:
-    """Prepare month-end selection with past-only monthly close and daily ranks."""
     calendar = pd.DatetimeIndex(
         sorted(set().union(*(set(b.index) for b in ctx.bars_by_tv.values())))
     )
@@ -56,8 +49,6 @@ def prepare_blog_monthly(ctx: PrepareCtx) -> dict[str, pd.DataFrame]:
                 .reindex(frame.index, fill_value=False)
                 .astype(float)
             )
-        # Exit before new entries are processed. The source rotates at one
-        # next-month open; this engine adaptation liquidates one session early.
         exit_dates = calendar[calendar.get_indexer(month_ends) - 1]
         frame["monthly_rotate_exit"] = frame.index.isin(exit_dates).astype(float)
         for length in (63, 126, 252):

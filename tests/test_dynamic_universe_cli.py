@@ -1,5 +1,3 @@
-"""Offline CLI regressions for dynamic-universe selection and rolling refill."""
-
 from __future__ import annotations
 
 import io
@@ -103,7 +101,6 @@ def test_screen_cli_matches_rolling_dynamic_membership_without_max_universe_cap(
     rebalance: str,
     target_date: str,
 ) -> None:
-    """The CLI paths must rank the full base before selecting dynamic members."""
     _forbid_network(monkeypatch)
     target = pd.Timestamp(target_date)
     next_bar = pd.bdate_range(target + pd.Timedelta(days=1), periods=1)[0]
@@ -115,14 +112,10 @@ def test_screen_cli_matches_rolling_dynamic_membership_without_max_universe_cap(
     aaa = _rising_bars(index, volume=1_000.0)
     bbb = _rising_bars(index, volume=100.0)
     if rebalance == "daily":
-        # Today's BBB spike must not enter the lagged ADV used for today's
-        # membership. AAA remains the daily member from the two prior bars.
         bbb.loc[target, "volume"] = 10_000.0
         expected_ticker = "AAA"
         universe_symbols = "[BBB, AAA]"
     else:
-        # BBB leads the completed bars used at the period anchor. AAA becomes
-        # the liquidity leader later, but membership stays held through target.
         bbb.iloc[
             anchor_position - 2 : anchor_position,
             bbb.columns.get_loc("volume"),
@@ -206,7 +199,6 @@ def test_screen_cli_matches_rolling_dynamic_membership_without_max_universe_cap(
 def test_rolling_cli_refill_crosses_batch_after_an_earlier_slot_opens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A later free slot must see rank 9 after rank 8 opens from batch one."""
     _forbid_network(monkeypatch)
     index = pd.bdate_range("2023-12-01", "2024-01-05")
     data: dict[str, pd.DataFrame] = {}

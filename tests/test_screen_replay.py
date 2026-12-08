@@ -1,5 +1,3 @@
-"""Screen → backtest replay bridge tests — offline, no network."""
-
 from __future__ import annotations
 
 import sqlite3
@@ -85,7 +83,7 @@ def test_list_runs_filters_and_counts_rows(history_db):
 
     all_runs = history_mod.list_runs()
     assert len(all_runs) == 2
-    assert all_runs.iloc[0]["criteria"] == "breakout"  # newest first
+    assert all_runs.iloc[0]["criteria"] == "breakout"
     assert all_runs.iloc[1]["saved_rows"] == 2
 
     us_only = history_mod.list_runs(market="us")

@@ -1,5 +1,3 @@
-"""Historical India option chains from NSE's immutable F&O UDiff bhavcopy."""
-
 from __future__ import annotations
 
 import os
@@ -40,9 +38,6 @@ REQUIRED_COLUMNS = frozenset(
 )
 BhavcopyFetcher = Callable[[date], pd.DataFrame]
 
-# Bhavcopy has no IV, so point-in-time IV/greeks are inverted from the daily
-# settle (or close) using a flat risk-free rate; India's ~91-day T-bill sits
-# near this level. Overridable per run via the environment variable.
 _RISK_FREE_RATE_ENV = "SCREENER_INDIA_RISK_FREE_RATE"
 _DEFAULT_RISK_FREE_RATE = 0.065
 
@@ -67,11 +62,6 @@ def _derive_iv_greeks(
     price: float | None,
     rate: float,
 ) -> tuple[float | None, dict[str, float] | None]:
-    """Invert IV (decimal) + greeks from a settle/close price; None on failure.
-
-    Guards invalid geometry (non-positive spot/strike/price, non-future expiry)
-    and lets the pricing library return None for prices it cannot identify.
-    """
     if spot is None or spot <= 0 or strike <= 0 or price is None or price <= 0:
         return None, None
     if expiry <= as_of:
@@ -120,21 +110,6 @@ def normalize_bhavcopy_options(
     spot_prices: Mapping[str, float] | None = None,
     derive_iv: bool = True,
 ) -> dict[str, OptionChain]:
-    """Normalize UDiff option rows into one multi-expiry chain per underlying.
-
-    ``spot_prices`` (SYMBOL -> price) is a spot fallback for legacy bhavcopies,
-    which carry no ``UndrlygPric``; it is used only when the per-contract
-    underlying price yields nothing for an underlying.
-
-    Open interest is kept exactly as reported (UDiff ``OpnIntrst`` and legacy
-    ``OPEN_INT`` are both underlying units, i.e. contracts * lot size) and
-    tagged ``oi_unit="units"``; ``TtlTradgVol``/legacy ``CONTRACTS`` is in
-    contracts. ``lot_size`` is still recorded for per-contract premium notionals.
-
-    Bhavcopy has no IV, so when ``derive_iv`` is set (default) a point-in-time
-    IV (decimal) and greeks are inverted from the settle/close price for live
-    contracts (positive OI or volume) once spot is known.
-    """
     rate = _india_risk_free_rate()
     missing = REQUIRED_COLUMNS - set(frame.columns)
     if missing:
@@ -246,11 +221,6 @@ def _read_raw(d: date) -> pd.DataFrame:
 
 
 def _read_cash_closes(d: date) -> Mapping[str, float]:
-    """Return {SYMBOL: equity close} for ``d`` (SERIES == 'EQ').
-
-    Degrades to an empty mapping when the cash bhavcopy is unavailable, so
-    legacy chains simply keep ``spot=None`` rather than failing.
-    """
     try:
         raw = read_cash_bhavcopy_raw(
             d,
@@ -280,16 +250,6 @@ def load_bhavcopy_chains(
     derive_iv: bool = True,
     lot_sizes: Mapping[str, float] | None = None,
 ) -> dict[str, OptionChain]:
-    """Load and normalize all NSE option chains stamped on ``d``.
-
-    Archive bytes are immutable and use the existing NSE cache. ``refresh``
-    removes only that date's decoded cache file before re-downloading. For
-    pre-UDiff dates (``d < FO_UDIFF_START``), which lack an underlying price,
-    equity closes from the cash bhavcopy fill spot; ``cash_fetcher`` is
-    injectable for offline tests. Legacy rows also lack an embedded lot size,
-    so for those dates a point-in-time ``lot_sizes`` fallback is loaded from the
-    user's lot-history file unless one is passed explicitly.
-    """
     loader = fetcher or _read_raw
     if refresh and fetcher is None:
         cache_path = fo_bhavcopy_cache_path(d, Path(CACHE_ROOT))

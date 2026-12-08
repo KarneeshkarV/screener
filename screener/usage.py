@@ -1,5 +1,3 @@
-"""Feature usage tracking backed by Turso/libSQL."""
-
 from __future__ import annotations
 
 import atexit
@@ -24,7 +22,6 @@ PROJECT_NAME = "screener"
 TABLE_NAME = "feature_usage"
 INVOCATIONS_TABLE = "feature_usage_invocations"
 
-# SCREENER_USAGE=0|off|false|no skips all usage I/O (local opt-out).
 _USAGE_OFF_VALUES = frozenset({"0", "off", "false", "no"})
 
 _FLATTENED_PARAM_KEYS = {
@@ -36,19 +33,13 @@ _FLATTENED_PARAM_KEYS = {
     "cache_ttl",
 }
 
-# Process-level Turso client reuse: one connect, tables ensured once.
 _client: UsageClient | None = None
 _client_lock = threading.Lock()
 _usage_table_ready = False
 _invocations_table_ready = False
 
-# Non-blocking write path: stage rows, flush on a daemon thread, best-effort join.
-# SCREENER_USAGE_FLUSH_MS overrides the join budget (default 50 ms).
 _DEFAULT_FLUSH_TIMEOUT_S = 0.05
-# Interpreter-exit grace period: covers a remote Turso round-trip so an
-# in-flight flush finishes instead of being killed with the process.
 _ATEXIT_FLUSH_TIMEOUT_S = 1.0
-# Bounded join for the test-reset helper: a wedged worker must not hang the suite.
 _RESET_JOIN_TIMEOUT_S = 2.0
 _pending_lock = threading.Lock()
 _pending_usage: deque[dict[str, Any]] = deque()
@@ -115,7 +106,6 @@ def _database_url() -> str | None:
 
 
 def _usage_disabled() -> bool:
-    """True when usage tracking should no-op (tests or SCREENER_USAGE opt-out)."""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return True
     raw = os.environ.get("SCREENER_USAGE", "").strip().lower()
@@ -123,14 +113,6 @@ def _usage_disabled() -> bool:
 
 
 def _connect() -> UsageClient | None:
-    """Return a cached Turso client, creating it on first success in this process.
-
-    Sequential ``record_feature_usage`` + ``record_feature_invocation`` share one
-    HTTPS client (no double connect). The client lives for the process: writers
-    and readers never close it under each other, and the atexit handler closes
-    it at exit so libsql does not keep the process alive. Failures return None
-    and do not poison later retries.
-    """
     global _client
     if _client is not None:
         return _client
@@ -152,7 +134,6 @@ def _connect() -> UsageClient | None:
 
 
 def _close_client() -> None:
-    """Close and drop the cached client (keeps DDL-ensured flags)."""
     global _client
     with _client_lock:
         client = _client
@@ -160,18 +141,11 @@ def _close_client() -> None:
     if client is not None:
         try:
             client.close()
-        except Exception:  # pragma: no cover - defensive
+        except Exception:  # pragma: no cover
             pass
 
 
 def _reset_client_state() -> None:
-    """Drop cached client, pending rows, and DDL flags (for tests).
-
-    Discards staged rows rather than flushing them: this runs from the autouse
-    fixture on teardown, after monkeypatch is undone, so a flush here would use
-    the real credentials and publish test rows to the real database. Every join
-    is bounded so a wedged worker cannot hang the suite.
-    """
     global _usage_table_ready, _invocations_table_ready, _flush_thread
     with _pending_lock:
         thread = _flush_thread
@@ -280,7 +254,6 @@ def _write_invocation_row(
 
 
 def _drain_pending() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Take every staged row. Caller owns the lists."""
     with _pending_lock:
         usage_rows = list(_pending_usage)
         inv_rows = list(_pending_invocation)
@@ -295,13 +268,6 @@ def _has_pending() -> bool:
 
 
 def _flush_pending_sync() -> None:
-    """Write staged rows on one connection; loop until the queues are empty.
-
-    The worker keeps draining until nothing is pending, so rows staged while a
-    flush is already in flight are written instead of stranded. Runs on the
-    daemon flush thread and inline from ``flush_usage``. The shared client is
-    left open for other callers; the atexit handler closes it.
-    """
     global _flush_thread
     try:
         while True:
@@ -315,18 +281,15 @@ def _flush_pending_sync() -> None:
                 _write_usage_row(client, **usage_row)
             for inv_row in inv_rows:
                 _write_invocation_row(client, **inv_row)
-    except Exception as exc:  # pragma: no cover - defensive telemetry path
+    except Exception as exc:  # pragma: no cover
         logger.debug("feature usage flush failed: %s", exc)
     finally:
-        # Release the slot on every exit path so a later staged row starts a
-        # fresh worker instead of joining this dead one.
         with _pending_lock:
             if _flush_thread is threading.current_thread():
                 _flush_thread = None
 
 
 def _start_flush_worker() -> threading.Thread:
-    """Start a daemon worker if none is alive. Returns the live thread."""
     global _flush_thread
     with _pending_lock:
         existing = _flush_thread
@@ -343,19 +306,12 @@ def _start_flush_worker() -> threading.Thread:
 
 
 def flush_usage(timeout_s: float | None = None) -> None:
-    """Best-effort wait for a background usage flush (or run one inline).
-
-    Returns once every staged row is written and no flush worker is still
-    running, or when the time budget expires. This is the explicit-flush API;
-    the interactive CLI path stays fast via the short ``_schedule_flush`` join.
-    """
     global _flush_thread
     budget = _flush_timeout_s() if timeout_s is None else max(0.0, timeout_s)
     deadline = time.monotonic() + budget
     while True:
         with _pending_lock:
             thread = _flush_thread
-        # _has_pending takes the same lock, so read it outside the block above.
         has_pending = _has_pending()
         if not has_pending and (thread is None or not thread.is_alive()):
             return
@@ -368,10 +324,9 @@ def flush_usage(timeout_s: float | None = None) -> None:
 
 
 def _flush_pending_on_exit() -> None:
-    """Best-effort flush of pending rows at interpreter exit, then release client."""
     try:
         flush_usage(timeout_s=_ATEXIT_FLUSH_TIMEOUT_S)
-    except Exception:  # pragma: no cover - defensive exit path
+    except Exception:  # pragma: no cover
         pass
     _close_client()
 
@@ -380,11 +335,8 @@ atexit.register(_flush_pending_on_exit)
 
 
 def _schedule_flush() -> None:
-    """Start a daemon flush thread and best-effort join for a short budget."""
     thread = _start_flush_worker()
     thread.join(timeout=_flush_timeout_s())
-    # Keep the caller budget at one join. If rows arrived after this worker
-    # exited, start another worker and do not wait again.
     if _has_pending():
         with _pending_lock:
             current = _flush_thread
@@ -487,16 +439,8 @@ def record_feature_invocation(
     status: str = "success",
     params: dict[str, Any] | None = None,
 ) -> None:
-    """Stage one CLI invocation row and flush pending usage on a daemon thread.
-
-    CLI always calls this last in ``finally``. Network I/O runs in the
-    background; the caller only waits up to ``SCREENER_USAGE_FLUSH_MS``
-    (default 50 ms) so Turso RTT does not dominate process wall time.
-    """
     if _usage_disabled():
         return
-    # Capture identity on the calling thread (getpass/platform can be slow-ish
-    # but stay off the Turso critical path relative to HTTPS).
     row = {
         "feature": feature,
         "duration_ms": int(duration_ms),
@@ -596,7 +540,7 @@ def invocation_rollup(limit: int = 30) -> list[InvocationRollup]:
                 )
             )
         return results
-    except Exception as exc:  # pragma: no cover - defensive read path
+    except Exception as exc:  # pragma: no cover
         logger.debug("invocation rollup failed: %s", exc)
         return []
 
@@ -608,11 +552,6 @@ def record_feature_usage(
     status: str = "success",
     duration_ms: int = 0,
 ) -> None:
-    """Stage one successful CLI feature usage row (flushed with invocation).
-
-    Does not block on Turso. A following ``record_feature_invocation`` (or an
-    explicit ``flush_usage``) ships staged rows on one shared connection.
-    """
     if _usage_disabled():
         return
     row = {
@@ -651,7 +590,7 @@ def feature_usage_counts() -> list[UsageCount]:
             )
             for row in rows
         ]
-    except Exception as exc:  # pragma: no cover - defensive read path
+    except Exception as exc:  # pragma: no cover
         logger.debug("feature usage counts failed: %s", exc)
         return []
 

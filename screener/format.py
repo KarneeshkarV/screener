@@ -1,11 +1,3 @@
-"""Shared leaf number formatters used across the display modules.
-
-These are the genuinely-duplicated formatting primitives (NaN/None guard,
-percent, market-cap, volume, fixed-decimal float). The per-module table
-*layouts* deliberately stay in their own modules — only these leaves are
-shared so number formats remain consistent and tested in one place.
-"""
-
 from __future__ import annotations
 
 import math
@@ -16,28 +8,24 @@ def is_missing(v) -> bool:
 
 
 def fmt_float(v, ndp: int = 2) -> str:
-    """Fixed-decimal float, ``-`` for missing values."""
     if is_missing(v):
         return "-"
     return f"{v:.{ndp}f}"
 
 
 def fmt_pct(v) -> str:
-    """Signed percent with two decimals (e.g. ``+1.23%``)."""
     if is_missing(v):
         return "-"
     return f"{v:+.2f}%"
 
 
 def fmt_money(v) -> str:
-    """Currency-like value with two decimals and thousands separators."""
     if is_missing(v):
         return "-"
     return f"{v:,.2f}"
 
 
 def fmt_volume(v) -> str:
-    """Compact volume: B / M / K tiers, ``-`` for missing values."""
     if is_missing(v):
         return "-"
     if v >= 1e9:
@@ -50,7 +38,6 @@ def fmt_volume(v) -> str:
 
 
 def fmt_mcap(v) -> str:
-    """US market cap in trillion / billion / million, ``-`` for missing values."""
     if is_missing(v):
         return "-"
     if v >= 1e12:
@@ -63,7 +50,6 @@ def fmt_mcap(v) -> str:
 
 
 def fmt_mcap_india(v) -> str:
-    """India market cap in lakh crore / crore / lakh, ``-`` for missing values."""
     if is_missing(v):
         return "-"
     if v >= 1e12:
@@ -76,7 +62,6 @@ def fmt_mcap_india(v) -> str:
 
 
 def fmt_mcap_for_market(v, market: str = "") -> str:
-    """Market cap in lakh/crore for India, million/billion for US."""
     if str(market).lower() == "india":
         return fmt_mcap_india(v)
     return fmt_mcap(v)

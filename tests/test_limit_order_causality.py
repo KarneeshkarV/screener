@@ -1,5 +1,3 @@
-"""Limit orders must wait for bars instead of peeking at future fills."""
-
 from datetime import date
 
 import pandas as pd

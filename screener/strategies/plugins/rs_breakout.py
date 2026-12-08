@@ -1,5 +1,3 @@
-"""RS breakout: Pine entry expression + custom bar prep + lookback requirement."""
-
 from __future__ import annotations
 
 import pandas as pd

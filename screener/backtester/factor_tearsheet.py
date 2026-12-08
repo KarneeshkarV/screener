@@ -1,19 +1,3 @@
-"""IC / quantile factor tearsheet: pure math + CLI.
-
-The pure metric routines are intentionally kept isolated at the top of this
-module so they can move to ``factor_metrics.py`` when the factor-reporting API
-next changes; splitting them now would add import churn without changing behavior.
-
-Score at day ``t`` predicts the forward return from ``t`` to ``t+h``
-(close[t+h] / close[t] - 1). The score itself is causal (no lookahead);
-only the *evaluation* labels use future closes.
-
-This tearsheet is exploratory factor diagnostics only. It uses a static
-universe list and close-to-close forward returns. It is not a rolling
-executable portfolio backtest and does not provide full point-in-time
-membership or fill modeling.
-"""
-
 from __future__ import annotations
 
 import json
@@ -34,7 +18,6 @@ from screener.backtester.data import build_price_fetcher, tv_to_yf
 from screener.markets import get_market, get_price_fetcher, market_option
 from screener.universes import available_universes, load_current_universe
 
-# ── pure computation ────────────────────────────────────────────────
 
 FACTOR_TEARSHEET_LIMITATIONS = (
     "Factor tearsheet limitations: static universe list (not dated membership "
@@ -46,10 +29,6 @@ FACTOR_TEARSHEET_LIMITATIONS = (
 
 
 def forward_returns(close_mat: pd.DataFrame, horizon: int) -> pd.DataFrame:
-    """Return dates × tickers matrix of h-bar forward returns.
-
-    ``fwd[t] = close[t+h] / close[t] - 1``. The last ``horizon`` rows are NaN.
-    """
     if horizon < 1:
         raise ValueError(f"horizon must be >= 1, got {horizon}")
     close = close_mat.astype(float)
@@ -57,7 +36,6 @@ def forward_returns(close_mat: pd.DataFrame, horizon: int) -> pd.DataFrame:
 
 
 def daily_spearman_ic(scores: pd.DataFrame, fwd_returns: pd.DataFrame) -> pd.Series:
-    """Cross-sectional Spearman rank IC per day (score vs forward return)."""
     aligned_scores, aligned_fwd = scores.align(fwd_returns, join="inner")
     if aligned_scores.empty:
         return pd.Series(dtype=float, name="ic")
@@ -65,8 +43,6 @@ def daily_spearman_ic(scores: pd.DataFrame, fwd_returns: pd.DataFrame) -> pd.Ser
     paired = aligned_scores.notna() & aligned_fwd.notna()
     score_ranks = aligned_scores.where(paired).rank(axis=1)
     return_ranks = aligned_fwd.where(paired).rank(axis=1)
-    # Rank only paired observations. Ranking each unmasked matrix first would
-    # let a missing forward return change the cross-sectional correlation.
     ic = score_ranks.corrwith(return_ranks, axis=1).where(paired.sum(axis=1) >= 3)
     ic.name = "ic"
     return ic
@@ -81,31 +57,17 @@ class ICSummary:
     t_stat: float
     pct_positive: float
     n_days: int
-    # Dependence-aware mean t-stat (Newey-West / HAC). Defaults keep older
-    # positional constructors working in tests.
     t_stat_hac: float = float("nan")
     hac_lag: int = 0
 
 
 def newey_west_hac_lag_for_horizon(horizon: int) -> int:
-    """Bartlett Newey-West lag for overlapping h-bar forward returns.
-
-    Forward returns of length ``horizon`` overlap for ``horizon - 1`` bars, so
-    the documented default lag is ``max(horizon - 1, 0)``.
-    """
     if horizon < 1:
         raise ValueError(f"horizon must be >= 1, got {horizon}")
     return max(int(horizon) - 1, 0)
 
 
 def newey_west_mean_t_stat(values: pd.Series | np.ndarray, *, lag: int) -> float:
-    """t-statistic of the sample mean with Newey-West HAC standard errors.
-
-    Uses Bartlett weights ``1 - k / (lag + 1)`` for lags ``1..lag``. When
-    ``lag == 0`` the variance uses the population divisor ``n`` (standard HAC
-    convention), so it is slightly larger than the classical iid t-stat, which
-    uses ``ddof=1``.
-    """
     if lag < 0:
         raise ValueError(f"lag must be >= 0, got {lag}")
     arr = np.asarray(values, dtype=float)
@@ -131,12 +93,6 @@ def newey_west_mean_t_stat(values: pd.Series | np.ndarray, *, lag: int) -> float
 
 
 def summarize_ic(ic: pd.Series, *, horizon: int) -> ICSummary:
-    """Summary stats over a daily IC series (NaNs dropped).
-
-    ``t_stat`` is the classical iid mean t-statistic. Overlapping multi-day
-    forward returns make that optimistic, so ``t_stat_hac`` reports a
-    Newey-West estimate with lag ``horizon - 1``.
-    """
     clean = ic.dropna().astype(float)
     n = len(clean)
     hac_lag = newey_west_hac_lag_for_horizon(horizon)
@@ -185,17 +141,10 @@ class QuantileResult:
 
 
 def _quantile_labels(row: pd.Series, n_quantiles: int) -> pd.Series:
-    """Assign 1..N quantile labels by score (1 = lowest, N = highest).
-
-    Uses rank-based binning so equal-score ties don't blow up ``qcut`` on
-    small cross-sections. Names with NaN scores stay NaN.
-    """
     valid = row.dropna()
     if len(valid) < n_quantiles:
         return pd.Series(np.nan, index=row.index, dtype=float)
-    # Rank then map into n equal-count bins.
     ranks = valid.rank(method="first")
-    # pd.qcut on ranks is stable when values are unique after rank(method=first).
     try:
         bins = pd.qcut(ranks, n_quantiles, labels=False, duplicates="drop")
     except ValueError:
@@ -203,12 +152,11 @@ def _quantile_labels(row: pd.Series, n_quantiles: int) -> pd.Series:
     if bins.nunique(dropna=True) < n_quantiles:
         return pd.Series(np.nan, index=row.index, dtype=float)
     out = pd.Series(np.nan, index=row.index, dtype=float)
-    out.loc[bins.index] = bins.astype(float) + 1.0  # 1..N
+    out.loc[bins.index] = bins.astype(float) + 1.0
     return out
 
 
 def _quantile_label_matrix(scores: pd.DataFrame, n_quantiles: int) -> pd.DataFrame:
-    """Batch qcut-equivalent score bins, with column-order tie breaking."""
     ranks = scores.rank(axis=1, method="first").to_numpy(dtype=float)
     counts = scores.notna().sum(axis=1).to_numpy()
     quantiles = np.linspace(0.0, 1.0, n_quantiles + 1)
@@ -232,12 +180,10 @@ def quantile_mean_returns(
     *,
     n_quantiles: int,
 ) -> tuple[dict[int, float], float]:
-    """Mean forward return per daily score quantile + top-minus-bottom spread."""
     if n_quantiles < 2:
         raise ValueError(f"n_quantiles must be >= 2, got {n_quantiles}")
     aligned_scores, aligned_fwd = scores.align(fwd_returns, join="inner")
     labels = _quantile_label_matrix(aligned_scores, n_quantiles)
-    # Per-quantile pooled mean of all (day, name) cells.
     means: dict[int, float] = {}
     for q in range(1, n_quantiles + 1):
         mask = labels == q
@@ -253,15 +199,8 @@ def quantile_mean_returns(
 
 
 def top_quantile_turnover(scores: pd.DataFrame, *, n_quantiles: int) -> float:
-    """Mean one-day membership turnover of the top score quantile.
-
-    Turnover on day t is ``1 - |Q_t ∩ Q_{t-1}| / |Q_t|`` when both sets are
-    non-empty; days that cannot form full quantiles are skipped.
-    """
     if n_quantiles < 2:
         raise ValueError(f"n_quantiles must be >= 2, got {n_quantiles}")
-    # The old set-based calculation identifies members by string label.
-    # Preserve that behavior for unusual duplicate or colliding labels.
     names = scores.columns.astype(str)
     if not names.is_unique:
         labels = _quantile_label_matrix(scores, n_quantiles)
@@ -289,7 +228,6 @@ def analyze_horizon(
     horizon: int,
     n_quantiles: int,
 ) -> tuple[ICSummary, QuantileResult, pd.Series]:
-    """IC summary + quantile stats + raw IC series for one horizon."""
     fwd = forward_returns(close_mat, horizon)
     ic = daily_spearman_ic(scores, fwd)
     summary = summarize_ic(ic, horizon=horizon)
@@ -308,7 +246,6 @@ def analyze_horizon(
 def build_score_and_close_matrices(
     bars_by_tv: dict[str, pd.DataFrame],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Stack prepared bars into dates × tickers score and close matrices."""
     score_cols: dict[str, pd.Series] = {}
     close_cols: dict[str, pd.Series] = {}
     for tv, bars in bars_by_tv.items():
@@ -328,9 +265,6 @@ def build_score_and_close_matrices(
         else pd.DataFrame(index=close_mat.index)
     )
     return score_mat, close_mat
-
-
-# ── data loading (CLI path) ──────────────────────────────────────────
 
 
 def _parse_int_list(raw: str, *, name: str) -> list[int]:
@@ -399,7 +333,6 @@ def load_factor_panels(
     fetcher: Any,
     warnings: list[str],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Fetch prices, run strategy ``prepare_bars``, return score + close matrices."""
     from screener.backtester.core import prepare_strategy_bars
     from screener.strategies.spec import discover_plugins, resolve_strategy_spec
 
@@ -407,7 +340,6 @@ def load_factor_panels(
     spec = resolve_strategy_spec(strategy_name)
     if spec is None or getattr(spec, "entry", None) is None:
         raise ValueError(f"unknown factor strategy {strategy_name!r}")
-    # Warmup: use the strategy lookback when available, else a conservative floor.
     lookback_fn = getattr(spec, "required_lookback", None)
     lookback = lookback_fn() if lookback_fn else 252
     warmup_days = max(lookback * 3 + 30, 365)
@@ -416,7 +348,6 @@ def load_factor_panels(
     yf_by_tv = {tv: tv_to_yf(tv, market) for tv in tickers}
     yf_symbols = list(dict.fromkeys(yf_by_tv.values()))
     price_panel = fetcher.fetch(yf_symbols, fetch_start, end)
-    # See rolling_simulation: dict.get's default is eager.
     bars_by_tv = {}
     for tv in tickers:
         panel_bars = price_panel.get(yf_by_tv[tv])
@@ -435,8 +366,6 @@ def load_factor_panels(
         benchmark=benchmark,
     )
     scores, closes = build_score_and_close_matrices(bars_by_tv)
-    # Restrict analysis window to the requested [start, end] (warmup kept only
-    # for causal factor construction).
     start_ts = pd.Timestamp(start)
     end_ts = pd.Timestamp(end)
     if not scores.empty:
@@ -444,9 +373,6 @@ def load_factor_panels(
     if not closes.empty:
         closes = closes.loc[(closes.index >= start_ts) & (closes.index <= end_ts)]
     return scores, closes
-
-
-# ── output ───────────────────────────────────────────────────────────
 
 
 def _finite_or_none(value: float) -> float | None:
@@ -679,9 +605,6 @@ def write_tearsheet_csv(
             }
         )
     pd.DataFrame(rows).to_csv(path, index=False)
-
-
-# ── CLI ──────────────────────────────────────────────────────────────
 
 
 @click.command(name="factor-tearsheet")

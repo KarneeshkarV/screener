@@ -1,5 +1,3 @@
-"""Vivek Equity Tool: Pine entry/exit + frame prep with derived signal columns."""
-
 from __future__ import annotations
 
 import pandas as pd

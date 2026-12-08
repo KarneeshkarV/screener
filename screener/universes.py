@@ -1,5 +1,3 @@
-"""Current index constituent loaders used by rolling backtests."""
-
 from __future__ import annotations
 
 import hashlib
@@ -26,22 +24,6 @@ LOG = logging.getLogger(__name__)
 
 CACHE_DIR = Path.home() / ".screener" / "universes"
 
-# Constituent and membership caches are keyed by ``as_of``, so freshness
-# depends on which day the entry describes rather than on one flat TTL:
-#
-# * A past ``as_of`` describes a day that is over. Nothing upstream can make
-#   that entry more correct -- for the non-reconstructable indices a refetch
-#   would just return *today's* list, which is exactly the survivorship bias
-#   the loader already warns about. Such entries are pinned. (S&P 500
-#   point-in-time entries have a second, sharper check on the revision they
-#   were reconstructed from, in ``_sp500_pit_cache_is_reusable``.)
-# * A today-dated entry is a live snapshot, so it expires and is refetched -
-#   an index add/remove takes effect intraday, and a long-running process must
-#   not serve this morning's list all day.
-#
-# ``is_fresh`` reads a negative TTL as "always fresh, if the file exists", which
-# is what pins the past-dated entries. This replaces a bare ``path.exists()``:
-# the policy is now stated once, in the cache layer's own vocabulary.
 _UNIVERSE_CACHE_TTL_SECONDS = 12 * 60 * 60
 _UNIVERSE_CACHE_PINNED_TTL_SECONDS = -1.0
 
@@ -49,7 +31,6 @@ UniverseName = str
 
 
 def _universe_cache_ttl(as_of: date) -> float:
-    """TTL for a universe cache entry describing ``as_of``."""
     if as_of < date.today():
         return _UNIVERSE_CACHE_PINNED_TTL_SECONDS
     return _UNIVERSE_CACHE_TTL_SECONDS
@@ -57,26 +38,17 @@ def _universe_cache_ttl(as_of: date) -> float:
 
 @dataclass(frozen=True)
 class UniverseDefinition:
-    """Metadata and loader for a named current-constituent universe."""
-
     name: str
     market: str
     benchmark: str
     loader: Callable[[], tuple[list[str], str]]
 
 
-# Calendar days between consecutive snapshot observation dates above which
-# callers and reports are warned. Archive crawl cadence for Nifty 500 in this
-# repo is often two to six months; gaps at or above this threshold (including
-# the known 309-day and 495-day stretches) mean incomplete observation coverage.
-# A long unchanged membership list is not proof the index was wrong or static.
 SNAPSHOT_OBSERVATION_GAP_WARN_DAYS = 180
 
 
 @dataclass(frozen=True)
 class SnapshotCoverageGap:
-    """One interval between consecutive archive observation dates."""
-
     prior_observation: date
     next_observation: date
     gap_days: int
@@ -84,13 +56,6 @@ class SnapshotCoverageGap:
 
 @dataclass(frozen=True)
 class SnapshotCoverageReport:
-    """Coverage diagnostics for dated snapshot membership history.
-
-    ``observation_dates`` are archive capture / CSV row dates. They are not
-    guaranteed index reconstitution effective dates. Membership changes are
-    dated when first observed, which can lag the true index change.
-    """
-
     observation_dates: tuple[date, ...]
     date_role: str
     gaps: tuple[SnapshotCoverageGap, ...]
@@ -103,17 +68,6 @@ class SnapshotCoverageReport:
 
 @dataclass(frozen=True)
 class UniverseSelection:
-    """Resolved universe plus optional point-in-time selection policy.
-
-    ``membership_windows`` contains half-open ``[start, end)`` eligibility
-    intervals. ``dynamic_*`` fields request a lagged ADV-ranked universe that
-    is recomputed by the rolling engine on each configured rebalance date.
-
-    ``warnings`` carries bounded data-evidence notes (for example snapshot
-    observation gaps). ``source`` may also carry a short coverage summary so
-    existing universe-note paths surface the issue without a separate channel.
-    """
-
     name: str
     market: str
     benchmark: str | None
@@ -130,7 +84,6 @@ _UNIVERSE_REGISTRY: dict[str, UniverseDefinition] = {}
 
 
 def register_universe(definition: UniverseDefinition) -> None:
-    """Register a named universe, rejecting accidental duplicate providers."""
     key = definition.name.strip().lower()
     if not key:
         raise ValueError("universe name must not be empty")
@@ -140,7 +93,6 @@ def register_universe(definition: UniverseDefinition) -> None:
 
 
 def available_universes() -> tuple[str, ...]:
-    """Return built-in universe names in deterministic order."""
     return tuple(sorted(_UNIVERSE_REGISTRY))
 
 
@@ -153,33 +105,14 @@ def get_universe_definition(name: str) -> UniverseDefinition:
 
 
 class UniverseSource(str, Enum):
-    """Where a universe's symbols come from.
-
-    These are deliberately NOT interchangeable — current TradingView liquidity,
-    current index membership, and point-in-time index membership carry different
-    survivorship characteristics, and user-supplied tickers/files bypass all of
-    them. Each call site names its source explicitly so the choice is auditable.
-    """
-
-    TICKERS = "tickers"  # explicit user-supplied symbols
-    FILE = "file"  # user newline-delimited file
-    TV_LIQUIDITY = "tv_liquidity"  # current TradingView volume/price scan
-    INDEX_CURRENT = "index_current"  # today's index membership
-    INDEX_PIT = "index_pit"  # point-in-time index membership as of a date
+    TICKERS = "tickers"
+    FILE = "file"
+    TV_LIQUIDITY = "tv_liquidity"
+    INDEX_CURRENT = "index_current"
+    INDEX_PIT = "index_pit"
 
 
 class UniverseRequest(BaseModel):
-    """A single, explicit request for a backtest/scan universe.
-
-    ``tickers`` and ``file`` are honoured first (in that order) when present,
-    regardless of ``source``; ``source`` selects the fetch used when neither is
-    supplied. ``comment_prefixes`` controls which file lines are dropped as
-    comments, ``limit`` caps a fetched list, and ``as_of``/``index_name`` drive
-    the index sources. Symbol normalization is intentionally left to each fetch
-    (TradingView names, ``.NS`` suffixes, etc.) so no source is silently coerced
-    into another's convention.
-    """
-
     model_config = ConfigDict(frozen=True)
 
     source: UniverseSource
@@ -193,7 +126,6 @@ class UniverseRequest(BaseModel):
 
 
 def parse_ticker_csv(raw: str | None) -> list[str]:
-    """Split a comma-separated ticker string, trimming blanks."""
     if not raw:
         return []
     return [token.strip() for token in raw.split(",") if token.strip()]
@@ -202,13 +134,6 @@ def parse_ticker_csv(raw: str | None) -> list[str]:
 def read_universe_file(
     path: str | Path, *, comment_prefixes: tuple[str, ...] = ()
 ) -> list[str]:
-    """Read newline-separated symbols from ``path``.
-
-    Blank lines are dropped; a line whose stripped form starts with any of
-    ``comment_prefixes`` is treated as a comment and skipped. Raises the usual
-    ``FileNotFoundError`` when ``path`` does not exist so callers can map it to
-    their own error surface (e.g. a Click usage error).
-    """
     lines = Path(path).read_text().splitlines()
     out: list[str] = []
     for line in lines:
@@ -226,14 +151,6 @@ def resolve_universe(
     *,
     tv_loader: Callable[[], list[str]] | None = None,
 ) -> list[str]:
-    """Resolve ``request`` to a concrete symbol list.
-
-    Explicit ``tickers`` then ``file`` win over ``source``. TradingView liquidity
-    is delegated to ``tv_loader`` (which stays in the owning module so its scan
-    remains individually testable/patchable); index membership is served by
-    :func:`load_current_universe`, keeping the current-vs-point-in-time
-    distinction explicit.
-    """
     if request.tickers is not None:
         return list(request.tickers)
     if request.file is not None:
@@ -265,18 +182,6 @@ def load_tv_liquidity_universe(
     cache_ttl: float | None = 900,
     refresh: bool = False,
 ) -> list[str]:
-    """Fetch the most liquid tradable names for ``market`` from TradingView.
-
-    This is the fetch behind :attr:`UniverseSource.TV_LIQUIDITY`: common stocks
-    above the market's minimum close, ordered by volume. ``universe_limit`` of
-    ``0`` means "broad market" and fetches the scanner's 5000-row ceiling.
-
-    Lives here rather than in a screen's Click adapter so that domain modules
-    can ask for a universe without importing a command module.
-    """
-    # Lazy: TradingView and the scanner's provider seam are only needed on the
-    # fetch path, and importing them at module scope would pull the scan stack
-    # into every consumer of this registry.
     from tradingview_screener import col
 
     from screener.markets import get_market
@@ -322,10 +227,6 @@ class Universe(BaseModel):
 
 
 def _cache_path(name: UniverseName, as_of: date) -> Path:
-    # ``.v2`` namespaces the cache format: it carries a ``point_in_time`` flag
-    # and (for sp500) reflects the PIT reconstruction. Pre-fix ``.txt`` caches
-    # held survivorship-biased "today's membership" under a past date and must
-    # NOT be trusted by the PIT-aware loader, so they live at a different path.
     return CACHE_DIR / f"{name}_{as_of.isoformat()}.v2.txt"
 
 
@@ -353,23 +254,12 @@ def _write_cache(
 
 
 def _universe_cache_is_fresh(name: UniverseName, as_of: date) -> bool:
-    """True when the constituent cache for ``as_of`` is still within policy."""
     return is_fresh(_cache_path(name, as_of), _universe_cache_ttl(as_of))
 
 
 def _read_cache(
     name: UniverseName, as_of: date
 ) -> tuple[Universe, bool, dict[str, str]] | None:
-    """Return ``(universe, point_in_time, metadata)``, or ``None`` when absent.
-
-    Freshness is *not* checked here: ``_universe_cache_is_fresh`` decides
-    whether the entry may be served directly, while this reader also backs the
-    stale-serve path taken when the upstream fetch fails.
-
-    A cache file missing the ``point_in_time`` header was not written by the
-    PIT-aware writer (or is corrupt) and is treated as a miss so we never serve
-    a stale survivorship-biased list as if it were point-in-time.
-    """
     path = _cache_path(name, as_of)
     if not path.exists():
         return None
@@ -407,26 +297,9 @@ def load_current_universe(
     as_of: date | None = None,
     use_cache: bool = True,
 ) -> Universe:
-    """Return index membership as it stood on ``as_of``.
-
-    Contract:
-
-    * For indices whose constituent list can be read as it stood on a past date
-      (currently only ``sp500``, via the revision history of its Wikipedia
-      article), the returned ``symbols`` are *point-in-time*: the constituents
-      that were actually in the index on ``as_of``, including names removed or
-      delisted since, and excluding names added after ``as_of``.
-    * For indices without reconstruction data (e.g. ``nifty50``), a past
-      ``as_of`` cannot be honoured: the loader returns *today's* membership and
-      emits a loud warning that the result is survivorship-biased and NOT
-      point-in-time, so callers are not silently misled.
-    """
     name = name.strip().lower()
     as_of = as_of or date.today()
     is_past = as_of < date.today()
-    # Read the entry even when ``use_cache`` is off: a forced refresh still
-    # prefers a stale list over no list at all if the provider is down, which
-    # is how ``CachedProvider`` treats ``refresh=True``.
     cached = _read_cache(name, as_of)
     if use_cache and cached is not None and _universe_cache_is_fresh(name, as_of):
         universe, point_in_time, metadata = cached
@@ -437,9 +310,6 @@ def load_current_universe(
                 as_of.isoformat(),
             )
         else:
-            # Warn on cache hits too - otherwise a second load of a past-date
-            # universe written earlier this run (or a prior run) would silently
-            # return the survivorship-biased set with no warning.
             if is_past and not point_in_time:
                 _warn_not_point_in_time(name, as_of)
             return universe
@@ -506,8 +376,6 @@ _WIKIPEDIA_HEADERS = {
         "KHTML, like Gecko) Chrome/122.0 Safari/537.36"
     )
 }
-# A revision's constituent table is identified by having roughly index-many
-# rows; navboxes and the odd summary table in the same revision are far smaller.
 _SP500_MIN_CONSTITUENT_ROWS = 400
 
 
@@ -550,17 +418,6 @@ def _sp500_live_cache_path(as_of: date) -> Path:
 
 
 def _fetch_sp500(*, use_cache: bool = True) -> tuple[list[str], str]:
-    """Today's constituent table, cached for the day it was read.
-
-    The list only moves on an index announcement, so re-scraping it inside one
-    day is pure latency - and this was the only reason a fully cached
-    ``backtest-rolling --universe sp500`` still touched the network.
-    ``load_sp500_membership_windows`` reaches here for its final, present-dated
-    sample on every single run, where it measured 0.43-0.47s.
-
-    Keyed by day and kept apart from the ``.v2.txt`` universe cache, which
-    carries point-in-time semantics this list does not have.
-    """
     path = _sp500_live_cache_path(date.today())
     if use_cache and path.exists():
         try:
@@ -581,13 +438,6 @@ def _fetch_sp500(*, use_cache: bool = True) -> tuple[list[str], str]:
 
 
 def _checked_get(url: str, **kwargs: Any) -> Any:
-    """``requests.get`` that raises on an HTTP error status.
-
-    Raising inside the callable handed to ``call_with_resilience`` is what lets
-    a 429 be retried with its ``Retry-After``. Checking the status after the
-    wrapper returned let one rate-limited response escape on the first attempt,
-    which silently dropped that revision from a point-in-time reconstruction.
-    """
     resp = requests.get(url, **kwargs)
     resp.raise_for_status()
     return resp
@@ -602,14 +452,6 @@ def _sp500_revision_source(revid: int) -> str:
 
 
 def _sp500_pit_cache_is_reusable(metadata: dict[str, str]) -> bool:
-    """True when a past-date sp500 cache entry can never go out of date.
-
-    An entry reconstructed from a page revision records which revision it came
-    from. The last revision on or before a past date never changes, so such an
-    entry stays correct forever. An entry without a revision id came from the
-    survivorship-biased fallback, so it is always recomputed to give the
-    revision lookup another chance.
-    """
     return bool(metadata.get("sp500_pit_revid"))
 
 
@@ -618,13 +460,6 @@ def _sp500_revision_id_cache_path(as_of: date) -> Path:
 
 
 def _sp500_revision_id_at(as_of: date, *, use_cache: bool = True) -> int | None:
-    """Id of the last article revision saved on or before ``as_of``.
-
-    Cached on disk for a past date, for the same reason a parsed revision is:
-    the last revision on or before a day that has ended never changes. Without
-    it a rolling backtest asks the API once per quarterly sample on every
-    invocation, and point-in-time is now on by default.
-    """
     cacheable = use_cache and as_of < date.today()
     path = _sp500_revision_id_cache_path(as_of)
     if cacheable and path.exists():
@@ -667,12 +502,6 @@ def _sp500_revision_id_at(as_of: date, *, use_cache: bool = True) -> int | None:
 
 
 def _sp500_symbols_from_revision_html(html: str) -> list[str] | None:
-    """Constituent symbols in one rendered revision, or None if it has none.
-
-    The table is found by shape rather than by position: a revision also
-    renders navboxes, and revisions before 2022 head the column "Ticker
-    symbol" instead of "Symbol".
-    """
     from io import StringIO
 
     for table in pd.read_html(StringIO(html)):
@@ -686,7 +515,6 @@ def _sp500_symbols_from_revision_html(html: str) -> list[str] | None:
 
 
 def _sp500_revision_members(revid: int, *, use_cache: bool = True) -> list[str] | None:
-    """Members listed by revision ``revid``, cached because it never changes."""
     path = _sp500_revision_cache_path(revid)
     if use_cache and path.exists():
         try:
@@ -723,18 +551,12 @@ def _sp500_revision_members(revid: int, *, use_cache: bool = True) -> list[str] 
 def _fetch_sp500_revision_snapshot(
     as_of: date, *, use_cache: bool = True
 ) -> tuple[int, list[str]] | None:
-    """``(revid, members)`` as the article stood on ``as_of``, or None.
-
-    Every upstream failure mode collapses to None so the caller can fall back
-    to today's members and warn, rather than aborting a backtest on a
-    Wikipedia hiccup or an unannounced page-shape change.
-    """
     try:
         revid = _sp500_revision_id_at(as_of, use_cache=use_cache)
         if revid is None:
             return None
         members = _sp500_revision_members(revid, use_cache=use_cache)
-    except Exception as exc:  # noqa: BLE001 - degrade to the warned fallback
+    except Exception as exc:
         LOG.warning(
             "S&P 500 revision snapshot for %s unavailable: %r", as_of.isoformat(), exc
         )
@@ -752,20 +574,6 @@ class _Sp500Pit(NamedTuple):
 
 
 def _fetch_sp500_pit(as_of: date, *, use_cache: bool = True) -> _Sp500Pit:
-    """Reconstruct point-in-time S&P 500 membership as of ``as_of``.
-
-    Read from the article's own revision history: the revision current on
-    ``as_of`` carries the *whole* constituent table as it stood that day, so
-    names removed or delisted since come back without having to be inferred.
-
-    This replaced a backwards walk over Wikipedia's "Selected changes" table.
-    That table was deleted from the article, so the walk silently reconstructed
-    nothing and returned today's members for every past date. Reading whole
-    snapshots also needs no change log to be complete, which the delta walk did.
-
-    ``point_in_time`` is False only when the revision lookup fails and the
-    result falls back to today's members; the caller warns in that case.
-    """
     if as_of >= date.today():
         symbols, source = _fetch_sp500(use_cache=use_cache)
         return _Sp500Pit(symbols, source, True, None)
@@ -780,18 +588,6 @@ def _fetch_sp500_pit(as_of: date, *, use_cache: bool = True) -> _Sp500Pit:
 def load_sp500_membership_windows(
     *, start: date, end: date, use_cache: bool = True
 ) -> tuple[tuple[str, date, date | None], ...]:
-    """Point-in-time S&P 500 eligibility windows covering ``start``..``end``.
-
-    Samples the revision history quarterly and turns consecutive snapshots into
-    the same ``(symbol, from, until)`` shape a custom ``snapshots`` universe
-    produces, so the engine gates on one mechanism either way. Quarterly is the
-    index's own scheduled rebalance cadence; an off-cycle change lands at the
-    next sample rather than on its announcement date.
-
-    Returns ``()`` when any past sample's revision could not be read, which the
-    caller must treat as "no point-in-time history available" rather than
-    "nobody was a member".
-    """
     if end < start:
         raise ValueError("membership window end precedes start")
     sample_dates = [
@@ -805,11 +601,6 @@ def load_sp500_membership_windows(
     snapshots: list[tuple[date, tuple[str, ...]]] = []
     missing: list[date] = []
     for sample in sample_dates:
-        # Deliberately not _fetch_sp500_pit: for a past date its fallback to
-        # today's members is discarded here anyway, and that fallback is an
-        # uncached full-table scrape that would otherwise run once per sample
-        # on every invocation. A sample that is not past has no revision
-        # history to prefer, so it keeps the live table.
         if sample >= date.today():
             members = tuple(_fetch_sp500(use_cache=use_cache)[0])
         else:
@@ -822,10 +613,6 @@ def load_sp500_membership_windows(
             continue
         snapshots.append((sample, members))
     if missing and snapshots:
-        # Skipping a sample would stretch the previous snapshot's windows over
-        # it, admitting names removed in the gap and missing names added in it,
-        # while the run still claimed revision-snapshot membership. A partial
-        # history is not point-in-time, so report it as unavailable.
         LOG.warning(
             "S&P 500 revision history unreadable for %d of %d sample(s) (%s); "
             "treating point-in-time membership as unavailable",
@@ -851,18 +638,6 @@ _NSE_PLACEHOLDER_PREFIX = "DUMMY"
 
 
 def parse_nse_index_csv(text: str, *, label: str, suffix: str = "") -> list[str]:
-    """Return deduped symbols from an NSE index constituent CSV.
-
-    Shared by the live constituent fetchers and by the Wayback backfill in
-    :mod:`screener.universe_backfill`, so an archived snapshot is normalized
-    into exactly the vocabulary the live loader would produce. Letting the two
-    drift would make a point-in-time membership window name a symbol that never
-    matches a price column, silently dropping the name from the backtest.
-
-    ``DUMMY*`` rows are dropped. NSE parks a placeholder in the index while a
-    demerged entity awaits listing (``DUMMYVEDL1``, ``DUMMYHDLVR``); it is not a
-    tradable security and has no price history.
-    """
     from io import StringIO
 
     df = pd.read_csv(StringIO(text))
@@ -895,7 +670,6 @@ def _fetch_nifty50() -> tuple[list[str], str]:
 _NIFTY500_SOURCE = "https://archives.nseindia.com/content/indices/ind_nifty500list.csv"
 
 
-# The earnings backtest consumes NSE tickers in yfinance form (``.NS``).
 NSE_SYMBOL_SUFFIX = ".NS"
 
 
@@ -920,13 +694,6 @@ _SENSEX_SOURCE = "https://en.wikipedia.org/wiki/List_of_BSE_SENSEX_companies"
 
 
 def _fetch_sensex() -> tuple[list[str], str]:
-    """Load current Sensex constituents in yfinance's ``.BO`` vocabulary.
-
-    BSE's public constituent page is bot-protected and does not expose a stable
-    documented API. This free adapter therefore uses the auditable Wikipedia
-    table and records that source explicitly; custom/provider snapshots can be
-    used when licensed BSE data is available.
-    """
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -948,9 +715,6 @@ def _fetch_sensex() -> tuple[list[str], str]:
     if table is None:
         raise RuntimeError("Sensex constituents table missing Symbol column")
     if "Entry date" in table.columns:
-        # The public table may stage an announced replacement before its
-        # effective date, temporarily showing both the incoming and outgoing
-        # name. Do not admit the future constituent early.
         entry_dates = pd.to_datetime(
             table["Entry date"].astype(str).str.replace(r"\[.*", "", regex=True),
             errors="coerce",
@@ -979,7 +743,6 @@ def _membership_cache_path(name: UniverseName, as_of: date) -> Path:
 
 
 def _read_membership_cache(path: Path) -> dict[str, date | None] | None:
-    """Read a membership cache entry ignoring freshness, or ``None``."""
     if not path.exists():
         return None
     try:
@@ -998,19 +761,8 @@ def load_sp500_membership(
     as_of: date | None = None,
     use_cache: bool = True,
 ) -> dict[str, date | None]:
-    """Return symbol → index "Date added" for current S&P 500 members.
-
-    A ``None`` value means the source table has no parseable date for that
-    symbol; callers should treat such symbols as always eligible. Only
-    current members are covered — companies removed from the index are not
-    reconstructed (their delisted price history is unavailable upstream), so
-    this reduces survivorship bias rather than eliminating it.
-    """
     as_of = as_of or date.today()
     path = _membership_cache_path("sp500", as_of)
-    # Same policy as the constituent cache: a past-date entry is pinned, a
-    # today-dated one expires, and a stale entry still beats no data when the
-    # upstream table is unreachable.
     cached = _read_membership_cache(path)
     if use_cache and cached is not None and is_fresh(path, _universe_cache_ttl(as_of)):
         return cached
@@ -1089,7 +841,6 @@ def _config_entry(name: str, config_path: Path) -> tuple[Mapping[str, Any], str]
 
 
 def configured_universe_names(config_path: str | Path) -> tuple[str, ...]:
-    """Return custom universe names declared by a config file."""
     payload, _ = _load_definition_file(Path(config_path))
     entries = payload.get("universes", payload)
     if not isinstance(entries, Mapping):
@@ -1104,11 +855,6 @@ def sync_universe_snapshot(
     as_of: date | None = None,
     use_cache: bool = False,
 ) -> tuple[Path, bool, int]:
-    """Append a complete dated snapshot when named membership has changed.
-
-    Returns ``(path, changed, symbol_count)``. Repeated runs with unchanged
-    membership are idempotent, making the function suitable for cron or CI.
-    """
     effective = as_of or date.today()
     loaded = load_current_universe(name, as_of=effective, use_cache=use_cache)
     path = Path(output).expanduser()
@@ -1179,14 +925,6 @@ def _read_snapshot_source(source: str, *, base_dir: Path) -> pd.DataFrame:
 
 
 def _snapshot_date_column(frame: pd.DataFrame) -> str:
-    """Pick the membership date column.
-
-    ``effective_date`` wins when present: a file carrying both it and an
-    observation column may have captured a snapshot before the index
-    reconstitution, and starting the window at the earlier observation would
-    make a name eligible early. ``observation_date`` / ``snapshot_date`` state
-    the role of the date when no effective column exists.
-    """
     for column in ("effective_date", "observation_date", "snapshot_date", "date"):
         if column in frame.columns:
             return column
@@ -1199,8 +937,6 @@ def _snapshot_date_column(frame: pd.DataFrame) -> str:
 def _snapshot_date_role(column: str) -> str:
     if column in {"observation_date", "snapshot_date"}:
         return "archive_observation_date"
-    # A column name cannot establish whether the source uses official index
-    # effective dates or archive capture dates. Keep that uncertainty explicit.
     return "declared_date_role_unverified"
 
 
@@ -1211,13 +947,6 @@ def report_snapshot_observation_coverage(
     date_role: str = "archive_observation_date",
     gap_warn_days: int = SNAPSHOT_OBSERVATION_GAP_WARN_DAYS,
 ) -> SnapshotCoverageReport:
-    """Build gap and stale-final warnings for snapshot observation dates.
-
-    A gap at or above ``gap_warn_days`` is incomplete observation coverage.
-    It is not a claim that the index membership was wrong or frozen for that
-    whole stretch. ``stale_final_days`` is how long the last observation has
-    been reused through ``as_of``.
-    """
     dates = tuple(sorted({day for day in observation_dates if day <= as_of}))
     gaps: list[SnapshotCoverageGap] = []
     for prior, nxt in zip(dates, dates[1:]):
@@ -1268,7 +997,6 @@ def report_snapshot_observation_coverage(
 def _snapshot_rows(
     entry: Mapping[str, Any], *, base_dir: Path, as_of: date
 ) -> tuple[list[tuple[date, tuple[str, ...]]], str]:
-    """Return ``(snapshots, date_role)`` for membership windows and coverage."""
     raw_snapshots = entry.get("snapshots")
     rows: list[tuple[date, tuple[str, ...]]] = []
     date_role = "archive_observation_date"
@@ -1315,7 +1043,6 @@ def _windows_from_snapshots(
 
 
 def _coverage_source_note(report: SnapshotCoverageReport) -> str:
-    """Short note for ``UniverseSelection.source`` / universe-note paths."""
     parts: list[str] = []
     if report.warned_gaps:
         largest = max(gap.gap_days for gap in report.warned_gaps)
@@ -1351,13 +1078,6 @@ def load_universe_selection(
     point_in_time: bool = False,
     start: date | None = None,
 ) -> UniverseSelection:
-    """Resolve a built-in, custom, or lagged rule-based universe.
-
-    ``point_in_time`` asks a built-in index to carry membership windows rather
-    than one flat list. Only ``sp500`` can honour it, and only when ``start`` is
-    given; every other built-in returns its current list unchanged, leaving the
-    caller to reject the combination.
-    """
     key = name.strip().lower()
     if key == "dynamic":
         base = dynamic_base or ("nifty500" if market == "india" else "sp500")

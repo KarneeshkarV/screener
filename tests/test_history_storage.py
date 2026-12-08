@@ -1,5 +1,3 @@
-"""Tests for local history hardening and the Turso backup/restore path."""
-
 from __future__ import annotations
 
 import importlib
@@ -39,9 +37,6 @@ def _screen_df(tickers):
             for i, t in enumerate(tickers)
         ]
     )
-
-
-# --- A. Local SQLite hardening -------------------------------------------------
 
 
 def test_save_run_skips_missing_symbols_without_changing_ranks(history_db):
@@ -116,12 +111,7 @@ def test_db_path_honors_env_override(tmp_path, monkeypatch):
         importlib.reload(history_mod)
 
 
-# --- B. Turso backup / restore -------------------------------------------------
-
-
 class StubTursoClient:
-    """In-memory SQLite standing in for the libsql sync client."""
-
     def __init__(self) -> None:
         self.conn = sqlite3.connect(":memory:")
         self.closed = False
@@ -177,7 +167,6 @@ def test_restore_pulls_missing_runs(history_db, tmp_path, monkeypatch):
     assert snap is not None
     assert snap.tickers == ["AAA", "BBB"]
 
-    # Restoring again is a no-op now that the key exists locally.
     second = history_sync.restore_history(client)
     assert second.runs_restored == 0
 
@@ -191,7 +180,6 @@ def test_backup_repairs_a_run_whose_rows_failed_to_push(history_db):
         def batch(self, stmts):
             if self.fail and any("screen_run_rows" in sql for sql, _ in stmts):
                 self.fail = False
-                # Header lands, the row batch is lost (e.g. connection reset).
                 self.execute(*stmts[0])
                 raise ConnectionError("turso: connection reset")
             return super().batch(stmts)
@@ -226,7 +214,6 @@ def test_backup_replaces_a_run_resaved_after_it_was_pushed(
     client = StubTursoClient()
     history_sync.backup_history(client)
 
-    # A second screen in the same second replaces the run's rows locally.
     history_mod.save_run("us", "ema", second_total, _screen_df(second_tickers))
     summary = history_sync.backup_history(client)
 
@@ -275,7 +262,7 @@ def test_restored_older_run_does_not_shadow_newer_local_run(history_db):
     conn.close()
     new_id = save("2026-10-20T14:00:00+00:00", ["NEW"])
 
-    history_sync.restore_history(client)  # old run comes back with a higher id
+    history_sync.restore_history(client)
 
     assert history_mod.find_run("us", "ema") == new_id
     assert history_mod.list_runs().iloc[0]["id"] == new_id
@@ -286,12 +273,10 @@ def test_restored_older_run_does_not_shadow_newer_local_run(history_db):
 
 
 def test_run_date_is_the_exchange_local_date():
-    # 20:30 EDT on 2026-10-27 is already 2026-10-28 in UTC.
     us = history_mod.RunSnapshot(
         1, "2026-10-28T00:30:00+00:00", "us", "ema", 0, pd.DataFrame()
     )
     assert us.run_date == datetime(2026, 10, 27).date()
-    # 03:00 IST on 2026-10-28 is still 2026-10-27 in UTC.
     india = history_mod.RunSnapshot(
         1, "2026-10-27T21:30:00+00:00", "india", "ema", 0, pd.DataFrame()
     )

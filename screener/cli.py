@@ -1,5 +1,3 @@
-"""Package-owned Click entrypoint for the screener CLI."""
-
 from __future__ import annotations
 
 import functools
@@ -14,20 +12,10 @@ from rich.table import Table
 from screener.config import load_config
 from screener.logging_config import configure_logging
 
-# ``screener.usage`` is imported where it is used, not here. It pulls in
-# pydantic, and nothing needs it until a command has already finished running -
-# so at module load it is 0.15s spent before Click has even read argv, on every
-# invocation including a bare ``--help``.
 
-# Keep in sync with screener.agentio.DETAIL_LEVELS (avoid importing agentio /
-# pandas at CLI module load for --help).
 _AGENT_DETAIL_LEVELS = ("summary", "head", "full")
 _AGENT_DEFAULT_DETAIL = "head"
 
-# Lazy subcommand table: CLI name -> (module path, attribute, short help).
-# Import happens on first resolve (invoke or subcommand --help), not at
-# `import screener.cli` / top-level `--help`. Short help is stored here so
-# Click's group help formatter does not force-load every module.
 _LAZY_COMMANDS: dict[str, tuple[str, str, str]] = {
     "screen": (
         "screener.commands.screen",
@@ -170,12 +158,6 @@ _LAZY_COMMANDS: dict[str, tuple[str, str, str]] = {
 def _instrument_usage_tracking(
     command: click.Command, feature_path: tuple[str, ...]
 ) -> None:
-    """Wrap ``command``'s leaf callbacks with usage tracking.
-
-    Groups recurse (their own callback is left untouched); each leaf records a
-    successful feature usage plus an invocation row under its space-joined
-    feature path. The ``_usage_tracked`` marker keeps re-wrapping idempotent.
-    """
     if isinstance(command, click.Group):
         for name, child in command.commands.items():
             _instrument_usage_tracking(child, (*feature_path, name))
@@ -213,34 +195,18 @@ def _instrument_usage_tracking(
                 params=kwargs,
             )
 
-    # Marker attribute so re-wrapping is idempotent (read via getattr above);
-    # mypy can't model dynamic attributes on a function object.
     tracked_callback._usage_tracked = True  # type: ignore[attr-defined]
     command.callback = tracked_callback
 
 
 class UsageTrackedGroup(click.Group):
-    """Click group that instruments each command it gains with usage tracking.
-
-    Commands are wrapped as they are added (subgroups recurse), so every leaf
-    records its own feature usage and invocation rows under the full
-    space-joined command path. Mark a command's callback with
-    ``_usage_tracked = True`` to opt it out (used for ``usage-report``, which
-    reads the usage tables and should not record itself).
-
-    Heavy subcommands may be registered via :meth:`register_lazy` so
-    ``import screener.cli`` / ``screener --help`` do not pay their import tax.
-    """
-
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        # name -> (module, attr, short_help)
         self._lazy_commands: dict[str, tuple[str, str, str]] = {}
 
     def register_lazy(
         self, name: str, module: str, attr: str, short_help: str = ""
     ) -> None:
-        """Register a subcommand loaded from ``module.attr`` on first use."""
         self._lazy_commands[name] = (module, attr, short_help)
 
     def add_command(self, cmd: click.Command, name: str | None = None) -> None:
@@ -270,14 +236,12 @@ class UsageTrackedGroup(click.Group):
                 f"lazy command {cmd_name!r} resolved to {type(loaded).__name__}, "
                 "expected click.Command"
             )
-        # add_command instruments usage and removes the lazy entry.
         self.add_command(loaded, cmd_name)
         return loaded
 
     def format_commands(
         self, ctx: click.Context, formatter: click.HelpFormatter
     ) -> None:
-        """List subcommands without importing lazy modules for short help."""
         commands: list[tuple[str, str]] = []
         for name in self.list_commands(ctx):
             if name in self._lazy_commands:
@@ -419,8 +383,6 @@ def usage_report() -> None:
     console.print(inv_table)
 
 
-# usage-report reads the usage tables; exempt it from tracking itself by
-# pre-marking its callback so UsageTrackedGroup.add_command skips it.
 if usage_report.callback is not None:
     usage_report.callback._usage_tracked = True  # type: ignore[attr-defined]
 cli.add_command(usage_report)

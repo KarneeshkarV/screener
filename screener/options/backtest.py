@@ -1,5 +1,3 @@
-"""Point-in-time options-panel joins for Pine-like backtest expressions."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -68,13 +66,6 @@ def merge_options_into_bars(
     fields: set[str],
     panel: pd.DataFrame | None = None,
 ) -> OptionsJoinResult:
-    """Forward-fill only panel rows whose ``as_of`` is <= each price bar.
-
-    Requested fields are added as NaN for symbols/dates with no coverage, so a
-    comparison evaluates false rather than aborting the entire backtest with an
-    unknown-name error. Existing injected bar columns are retained where the
-    canonical panel has no value.
-    """
     requested = tuple(sorted(fields & OPTION_EXPRESSION_FIELDS))
     if not requested:
         return OptionsJoinResult(dict(bars_by_tv), (), (), 0)
@@ -148,7 +139,6 @@ def merge_referenced_options(
     exit_ast: Node | None,
     warnings: list[str],
 ) -> dict[str, pd.DataFrame]:
-    """Join only identifiers actually referenced by the strategy ASTs."""
     fields = referenced_options_fields(entry_ast, exit_ast)
     if not fields:
         return bars_by_tv

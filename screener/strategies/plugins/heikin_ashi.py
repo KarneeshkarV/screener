@@ -1,5 +1,3 @@
-"""Heikin-Ashi momentum strategy based on HA candlestick patterns."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -27,7 +25,6 @@ def strat_heikin_ashi(df: pd.DataFrame) -> list[ResearchTrade]:
     cumsum = 0
 
     for i in range(1, n_len):
-        # Entry
         if (
             ha_open[i] > ha_close[i]
             and ha_open[i] == ha_high[i]
@@ -41,7 +38,6 @@ def strat_heikin_ashi(df: pd.DataFrame) -> list[ResearchTrade]:
             else:
                 entries[i] = True
 
-        # Exit
         elif (
             ha_open[i] < ha_close[i]
             and ha_open[i] == ha_low[i]

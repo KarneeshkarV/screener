@@ -1,5 +1,3 @@
-"""CBOE delayed US option-chain provider (free, roughly 15-minute delayed)."""
-
 from __future__ import annotations
 
 import re
@@ -63,7 +61,6 @@ def parse_cboe_chain(
     expiry: date | None = None,
     now: datetime | None = None,
 ) -> OptionChain | None:
-    """Normalize one delayed-quotes JSON payload."""
     payload = raw.get("data")
     if not isinstance(payload, dict):
         return None
@@ -136,8 +133,6 @@ def cboe_symbol(symbol: str) -> str:
 
 
 class CboeOptionsProvider:
-    """Fetch normalized CBOE delayed chains through cache + resilience."""
-
     def __init__(
         self,
         *,

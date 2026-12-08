@@ -1,19 +1,3 @@
-"""One-command research report: grid → walk-forward → Monte Carlo.
-
-Orchestration only - all signal/math work is delegated to
-:func:`grid_search`, :func:`walk_forward_optimize`, and
-:func:`simulate_equity_monte_carlo`. Callers inject a :class:`PriceFetcher` so the
-same price cache is reused across stages.
-
-The full-period grid stage is descriptive only (parameter stability). Walk-forward
-selects parameters inside each training fold from the original complete grid.
-Monte Carlo resamples the combined walk-forward OOS equity curve with the equity
-block bootstrap; full-period ledgers are never substituted for absent OOS.
-
-Daily interval only. Explicit evidence thresholds are minimum data-integrity
-checks, not statistical proof of alpha or live-trading approval.
-"""
-
 from __future__ import annotations
 
 import math
@@ -61,8 +45,6 @@ from screener.backtester.optimization.walk_forward import (
     walk_forward_optimize,
 )
 
-# Relative score range below which a parameter optimum is treated as a plateau
-# rather than a narrow spike (range / max(|best|, eps)).
 _PLATEAU_RANGE_FRACTION = 0.15
 
 FULL_PERIOD_GRID_NOTE = (
@@ -92,18 +74,6 @@ def compute_parameter_stability(
     *,
     metric: str = "sharpe",
 ) -> list[dict[str, Any]]:
-    """Per-parameter metric spread across grid values.
-
-    For each parameter in ``parameter_grid``, group completed (error-free)
-    results by that parameter's value and take the best objective score among
-    combos sharing that value. Report min/max/mean/std/range of those
-    best-per-value scores plus a coarse ``shape`` label:
-
-    * ``plateau`` - range of best-per-value scores is small relative to |best|
-    * ``spike`` - one value stands out (wide range)
-    * ``flat`` - fewer than two evaluated values
-    * ``empty`` - no usable results for this parameter
-    """
     usable: list[GridSearchResult] = []
     for result in results:
         if result.error is not None:
@@ -150,7 +120,7 @@ def compute_parameter_stability(
         score_mean = float(statistics.fmean(scores))
         score_std = float(statistics.pstdev(scores)) if len(scores) > 1 else 0.0
         score_range = score_max - score_min
-        best_value_key = max(best_by_value, key=best_by_value.get)  # type: ignore[arg-type]
+        best_value_key = max(best_by_value, key=best_by_value.__getitem__)
         best_score = best_by_value[best_value_key]
         if len(scores) < 2:
             shape = "flat"
@@ -224,11 +194,6 @@ def _stage_done(console: Console, started: float) -> float:
 
 
 def _degradation_ratio(is_metric: float, oos_metric: float) -> float:
-    """OOS-vs-IS degradation: 0 means no loss, 1 means OOS fully wiped IS gain.
-
-    Defined as ``1 - oos/is`` when ``is > 0``; when IS is non-positive the ratio
-    is 0 if OOS >= IS else 1 (cannot interpret relative degradation).
-    """
     if not math.isfinite(is_metric) or not math.isfinite(oos_metric):
         return 1.0
     if is_metric > 0:
@@ -253,9 +218,6 @@ def _verdict(
     if overfit_flag or degradation >= 0.75:
         return "FAIL: severe IS→OOS degradation / overfit risk"
     if oos_metric <= 0:
-        # A non-positive OOS metric is never a pass, even when a positive raw
-        # return keeps the MC 5th percentile above zero (e.g. the return clears
-        # the risk-free hurdle in levels but not after it).
         if mc_return_p05 < 0:
             return "FAIL: weak OOS and left-tail MC returns negative"
         return "FAIL: non-positive OOS performance"
@@ -269,7 +231,6 @@ def _descriptive_grid_best(
     *,
     min_trades: int = 1,
 ) -> GridSearchResult | None:
-    """Best finite eligible full-period result for descriptive display only."""
     for result in results:
         if train_result_eligible(result, min_trades=min_trades):
             return result
@@ -314,25 +275,6 @@ def run_research_report(
     fundamental_fetcher: FundamentalFetcher | None = None,
     universe_warnings: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Run grid → walk-forward → Monte Carlo and write JSON/HTML reports.
-
-    Prices are read only through ``fetcher`` (caller should reuse one instance).
-    Returns the JSON payload written to ``<out>.json``.
-
-    Evidence gate (see :data:`OOS_EVIDENCE_CRITERIA`): inadequate OOS yields
-    ``INSUFFICIENT DATA`` rather than PASS/FAIL/CAUTION. Daily interval only;
-    train/test/step lengths are calendar days with forced-flat fold boundaries.
-
-    Trial register / DSR: the descriptive full-period grid may record trials
-    under a descriptive child of ``experiment_id``. Walk-forward records each
-    training period in a separate child scope.
-    Test-fold scores are never written into the trial register. Pass the same
-    explicit ``experiment_id`` and ``trial_db_path`` to retain repeated searches
-    within the same training period without using later-period statistics.
-    ``n_trials_effective`` applies to the descriptive grid stage; walk-forward
-    folds use their own nominal count. A full-study effective count is not an
-    estimate for each isolated training period.
-    """
     console = console or Console()
     out = Path(out_path)
     timings: dict[str, float] = {}
@@ -343,7 +285,6 @@ def run_research_report(
     )
     for warning in universe_warnings:
         console.print(f"[yellow]warning:[/yellow] {warning}")
-    # Validate MC flags before any expensive stage, including empty-evidence paths.
     validate_equity_monte_carlo_flags(
         iterations=int(mc_iterations),
         block=int(mc_block),
@@ -357,7 +298,6 @@ def run_research_report(
     for warning in hold_fit_warnings:
         console.print(f"[yellow]warning:[/yellow] {warning}")
 
-    # ── Stage 1: descriptive full-period grid / parameter stability ──────
     started = _banner(
         console, "Stage 1/3 — Full-period grid (descriptive) & parameter stability"
     )
@@ -401,7 +341,6 @@ def run_research_report(
         )
     timings["grid_seconds"] = _stage_done(console, started)
 
-    # ── Stage 2: walk-forward on the original complete grid ──────────────
     started = _banner(
         console, "Stage 2/3 — Walk-forward (per-fold grid on original parameters)"
     )
@@ -426,13 +365,10 @@ def run_research_report(
         cache_path=wf_cache,
         experiment_id=experiment_id,
         trial_db_path=trial_db_path,
-        # The full-study estimate does not describe each isolated train period.
         n_trials_effective=None,
         **fundamental_execution_kwargs(fundamental_fetcher),
     )
     oos_metric = _finite_or_none(walk_forward.aggregate_metrics.get(metric))
-    # IS metric is the mean of eligible per-fold train scores only.
-    # Full-period grid scores are never used as IS or OOS substitutes.
     if walk_forward.windows:
         is_from_wf = float(
             sum(w.best_train.score for w in walk_forward.windows)
@@ -457,7 +393,6 @@ def run_research_report(
     )
     timings["walk_forward_seconds"] = _stage_done(console, started)
 
-    # ── Stage 3: equity block bootstrap on combined OOS equity only ──────
     started = _banner(console, "Stage 3/3 — Monte Carlo (OOS equity block bootstrap)")
     if progress:
         progress("monte_carlo")
@@ -485,7 +420,7 @@ def run_research_report(
         )
 
     if can_run_mc:
-        assert oos_equity is not None  # narrowed for type checkers
+        assert oos_equity is not None
         mc_source = "walk_forward_oos_equity"
         monte_carlo: EquityMonteCarloResult = simulate_equity_monte_carlo(
             oos_equity,
@@ -495,7 +430,6 @@ def run_research_report(
             ruin_threshold=float(ruin_threshold),
         )
     else:
-        # Do not bootstrap idle-cash or missing OOS paths; report an explicit empty source.
         mc_source = "none"
         if not mc_reasons:
             if walk_forward.insufficient_data:
@@ -528,7 +462,6 @@ def run_research_report(
         oos_metric=oos_metric,
     )
 
-    # Prefer fold-selected params when available; else descriptive full-period.
     summary_best_params = (
         dict(walk_forward.windows[-1].best_train.params)
         if walk_forward.windows
@@ -536,7 +469,6 @@ def run_research_report(
     )
 
     wf_payload = walk_forward.model_dump(mode="json")
-    # oos_equity / oos_trades are excluded; expose a compact equity fingerprint.
     if walk_forward.oos_equity is not None and not walk_forward.oos_equity.empty:
         eq = walk_forward.oos_equity
         wf_payload["oos_equity_meta"] = {
@@ -550,8 +482,6 @@ def run_research_report(
             "start_equity": _finite_or_none(eq.iloc[0]),
             "end_equity": _finite_or_none(eq.iloc[-1]),
         }
-    # Non-finite aggregate metrics become null in JSON via write_json_report;
-    # keep selected-objective evidence explicit when missing.
     if oos_metric is None:
         wf_payload.setdefault("evidence", {})
         if isinstance(wf_payload["evidence"], dict):
@@ -621,7 +551,6 @@ def run_research_report(
             "trade_count": position_count(walk_forward.oos_trades),
             "requested_block": int(mc_block),
             "reason": "; ".join(mc_reasons) if mc_reasons else None,
-            # Compatibility alias: previous payloads used trade_source.
             "trade_source": mc_source,
         },
         "summary": {
@@ -651,7 +580,6 @@ def run_research_report(
         "engine_same_bar_dependency": "PR156",
     }
 
-    # --out reports/foo → reports/foo.json + reports/foo.html
     stem_path = out.with_suffix("") if out.suffix in {".json", ".html"} else out
     json_path = Path(str(stem_path) + ".json")
     html_path = Path(str(stem_path) + ".html")

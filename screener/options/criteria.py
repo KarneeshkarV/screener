@@ -1,5 +1,3 @@
-"""Panel-backed options screening criteria and their shared pipeline runner."""
-
 from __future__ import annotations
 
 import logging
@@ -31,7 +29,6 @@ class OptionsCriterionResult:
 def latest_panel_rows(
     panel: pd.DataFrame, *, as_of: date | None = None
 ) -> pd.DataFrame:
-    """Return the last point-in-time row per symbol on or before ``as_of``."""
     if panel.empty:
         return panel.copy()
     required = {"as_of", "SYMBOL"}
@@ -150,7 +147,6 @@ def realized_earnings_moves(
     earnings_fetcher: Callable[..., pd.DataFrame] | None = None,
     price_fetcher: Callable[..., Mapping[str, pd.DataFrame]] | None = None,
 ) -> dict[str, tuple[float, int]]:
-    """Median absolute close-to-next-close move around past earnings events."""
     if not symbols:
         return {}
     if earnings_fetcher is None:
@@ -216,7 +212,6 @@ def _upcoming_earnings_dates(
     as_of: date,
     fetcher: Callable[..., Mapping[str, date | None]] | None,
 ) -> dict[str, date | None]:
-    """Next known earnings date per symbol on/after ``as_of`` (best effort)."""
     if fetcher is None:
         from screener.earnings_backtest.earnings_dates import fetch_next_earnings_dates
 
@@ -241,9 +236,6 @@ def _cheap_earnings_vol(
             "No front-expiry ATM straddle quotes are available for cheap_earnings_vol.",
         )
 
-    # A cheap straddle is only an earnings trade if an earnings event lands
-    # inside the front expiry. Without this gate any quiet short-dated weekly
-    # looks cheap against historical earnings moves.
     as_of_ts = pd.Timestamp(as_of).normalize()
     if "front_expiry" in candidates.columns:
         front_expiry = pd.to_datetime(candidates["front_expiry"], errors="coerce")
@@ -271,7 +263,7 @@ def _cheap_earnings_vol(
             as_of=as_of,
             fetcher=next_earnings_fetcher,
         )
-    except Exception as exc:  # noqa: BLE001 - optional overlay degrades cleanly
+    except Exception as exc:
         LOG.warning("upcoming earnings dates unavailable: %s", exc)
         return OptionsCriterionResult(
             candidates.iloc[0:0].copy(),
@@ -311,7 +303,7 @@ def _cheap_earnings_vol(
             earnings_fetcher=earnings_fetcher,
             price_fetcher=price_fetcher,
         )
-    except Exception as exc:  # noqa: BLE001 - optional overlay degrades cleanly
+    except Exception as exc:
         LOG.warning("realized earnings moves unavailable: %s", exc)
         return OptionsCriterionResult(
             candidates.iloc[0:0].copy(),
@@ -375,7 +367,6 @@ def screen_options_criterion(
     price_fetcher: Callable[..., Mapping[str, pd.DataFrame]] | None = None,
     next_earnings_fetcher: Callable[..., Mapping[str, date | None]] | None = None,
 ) -> OptionsCriterionResult:
-    """Evaluate one registered options criterion without Click/provider coupling."""
     effective_date = as_of or date.today()
     source = read_options_panel(market) if panel is None else panel
     latest = latest_panel_rows(source, as_of=effective_date)
@@ -409,7 +400,6 @@ def run_options_criterion(
     limit: int,
     output_csv: bool,
 ) -> None:
-    """Render the panel criterion through the generic ``screen`` pipeline."""
     result = screen_options_criterion(name, market=market, limit=limit)
     if result.frame.empty:
         click.echo(result.message, err=output_csv)

@@ -1,11 +1,3 @@
-"""Composable TradingView filter criteria.
-
-Every registered criterion has one shape: a zero-argument callable returning
-TradingView filter expressions. Full command workflows are their own top-level
-commands (e.g. ``garp``, ``mark-minervini``, ``options signals``) instead of
-sharing this registry.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
@@ -35,7 +27,6 @@ registry: Registry[FilterCriterionFn] = Registry("criterion")
 def criterion(
     name: str,
 ) -> Callable[[_RegisteredCriterion], _RegisteredCriterion]:
-    """Register a composable TradingView filter criterion."""
 
     def _wrap(fn: _RegisteredCriterion) -> _RegisteredCriterion:
         registry.add(name, fn)
@@ -45,7 +36,6 @@ def criterion(
 
 
 def combine(*filter_fns: FilterCriterionFn) -> FilterCriterionFn:
-    """Return a function that merges filters from all supplied criteria."""
 
     def combined() -> list[Any]:
         filters: list[Any] = []
@@ -57,7 +47,6 @@ def combine(*filter_fns: FilterCriterionFn) -> FilterCriterionFn:
 
 
 def resolve_criteria(names: Sequence[str]) -> FilterCriteriaSelection:
-    """Resolve criterion names into one composable filter selection."""
     selected = tuple(names)
     filter_fns = [registry.get(name) for name in selected]
     return FilterCriteriaSelection(
@@ -68,7 +57,6 @@ def resolve_criteria(names: Sequence[str]) -> FilterCriteriaSelection:
 
 
 def _register_plugins() -> None:
-    """Import plugin modules so their ``@criterion`` decorators fire."""
     from screener.criteria.plugins import fundamental, technical  # noqa: F401
 
 

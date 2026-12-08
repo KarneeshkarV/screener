@@ -1,12 +1,3 @@
-"""Sector + market-cap enrichment for events.
-
-Bulk-fetches sector and market-cap from TradingView in one screener call.
-This is much cheaper than scraping per-ticker; the live screener already
-exposes these columns. India events get an optional `--deep-india` path that
-runs openscreener (Playwright-backed) only on the small set of surviving
-events.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -21,8 +12,6 @@ from screener.providers import CachedProvider, ProviderSpec
 
 from .detector import Event
 
-# TradingView sector/market-cap enrichment: 24h parquet cache, "tradingview"
-# circuit breaker.
 _TV_SECTOR_PROVIDER = CachedProvider(
     ProviderSpec(
         provider="tradingview",
@@ -40,8 +29,6 @@ def fetch_sector_map(
     cache_ttl: float | None = 86400,
     refresh: bool = False,
 ) -> dict[str, dict]:
-    """Return ``{symbol: {"sector": str, "market_cap": float}}`` for every
-    symbol the TradingView screener can resolve."""
     syms = sorted({s.upper() for s in symbols if s})
     if not syms or market not in TV_MARKETS:
         return {}
@@ -88,12 +75,6 @@ def attach_sector(events: list[Event], sector_map: dict[str, dict]) -> None:
 
 
 def deep_enrich_india(events: list[Event]) -> None:
-    """Optional openscreener-based enrichment for India events.
-
-    Pulls promoter-holding from the latest shareholding pattern and appends
-    a note if it's notably high (>50%). Fails silently per ticker — the
-    screener.in scrape can be flaky.
-    """
     try:
         Stock = _optional.load("openscreener").Stock
     except ImportError:
@@ -119,7 +100,6 @@ def deep_enrich_india(events: list[Event]) -> None:
 
 
 def _fetch_shareholding_quarterly(stock: Any) -> Any:
-    """Return quarterly shareholding data across openscreener API versions."""
     fetch = getattr(stock, "fetch", None)
     if callable(fetch):
         try:
@@ -136,8 +116,6 @@ def _fetch_shareholding_quarterly(stock: Any) -> Any:
 
 
 def _extract_promoter_pct(df: Any) -> float | None:
-    """Best-effort: pull the most recent 'Promoters' row from a shareholding
-    DataFrame and return their percent holding."""
     if df is None:
         return None
     try:
@@ -152,8 +130,6 @@ def _extract_promoter_pct(df: Any) -> float | None:
                 return None
             return float(str(promoter).rstrip("%"))
 
-        # screener.in shareholding tables typically have 'Promoters' as a row
-        # label and quarterly columns.
         if hasattr(df, "index"):
             for label in df.index:
                 if "promot" in str(label).lower():

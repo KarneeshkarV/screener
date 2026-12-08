@@ -1,5 +1,3 @@
-"""Trade model and long-only walker for research strategies."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -9,8 +7,6 @@ from screener.ledger import Trade
 
 
 class ResearchTrade(Trade):
-    """Index-based research extension of the neutral trade lifecycle."""
-
     entry_idx: int
     exit_idx: int
     entry_px: float
@@ -19,14 +15,12 @@ class ResearchTrade(Trade):
 
     @property
     def ret(self) -> float:
-        """Fractional research return kept for strategy-runner compatibility."""
         return self.return_pct
 
 
 def _walk(
     entries: np.ndarray, exits: np.ndarray, close: np.ndarray, dates
 ) -> list[ResearchTrade]:
-    """Long-only round-trip walker with close-based entries and exits."""
     trades: list[ResearchTrade] = []
     in_pos = False
     entry_i = -1

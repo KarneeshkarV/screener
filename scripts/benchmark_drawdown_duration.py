@@ -1,9 +1,3 @@
-"""Offline benchmark of drawdown duration against the original scalar algorithm.
-
-Run with ``uv run python scripts/benchmark_drawdown_duration.py``.
-Timing measures this metric only, not the complete backtest.
-"""
-
 from __future__ import annotations
 
 import statistics
@@ -16,7 +10,6 @@ from screener.backtester.metrics import _max_drawdown_duration_days
 
 
 def scalar_drawdown_duration(equity: pd.Series) -> float:
-    """Reference peak-to-recovery duration in calendar days for finite equity."""
     peak = float(equity.iloc[0])
     peak_time = equity.index[0]
     longest = 0.0
@@ -43,7 +36,6 @@ def scalar_drawdown_duration(equity: pd.Series) -> float:
 
 
 def main() -> None:
-    """Compare identical results and median timings on a fixed 100,000-bar curve."""
     equity = pd.Series(
         100 + np.random.default_rng(42).normal(size=100_000).cumsum(),
         index=pd.date_range("2020-01-01", periods=100_000, freq="15min"),

@@ -1,30 +1,4 @@
 #!/usr/bin/env python
-"""Deterministic offline backtest delta harness.
-
-Captures a pinned matrix of backtest engine x cost model x sizing rule x
-interval cells as sorted JSON. Later stages that deliberately move numbers
-can re-run the matrix with ``--compare`` and see exactly which cells changed
-and by how much.
-
-Fully offline: synthetic bars only, no network. Same inputs must produce
-byte-identical JSON on repeated runs.
-
-    uv run python scripts/backtest_delta.py --out /tmp/baseline.json
-    uv run python scripts/backtest_delta.py --compare /tmp/baseline.json
-
-A ``.gz`` suffix on either path gzips or gunzips transparently. The pinned
-baseline for this repo lives at ``scripts/backtest_delta_baseline.json.gz``
-and was cut after the screen/backtest unification flip:
-
-    uv run python scripts/backtest_delta.py \
-        --compare scripts/backtest_delta_baseline.json.gz
-
-Bar factories and the price-fetcher stub are defined here on purpose. The
-harness is the instrument that measures whether later stages moved the
-numbers; importing fixtures from ``tests/`` would let a test refactor silently
-move the baseline.
-"""
-
 from __future__ import annotations
 
 import gzip
@@ -45,10 +19,6 @@ from screener.backtester import run_backtest, run_rolling_backtest
 from screener.backtester.models import BacktestConfig, BacktestResult, Trade
 from screener.backtester.slippage import FixedBpsSlippage, VolumeImpactSlippage
 
-# --------------------------------------------------------------------------- #
-# Pinned inputs - every free variable is fixed so the baseline is stable for
-# the right reasons.
-# --------------------------------------------------------------------------- #
 
 SEED = 42
 MARKET = "us"
@@ -61,29 +31,20 @@ INITIAL_CAPITAL = 100_000.0
 SLIPPAGE_BPS = 5.0
 COMMISSION_BPS = 1.0
 SIZING_ATR_WINDOW = 14
-# atr_risk budget = equity * risk_pct / (atr_multiple * ATR / close), then
-# clamped to the equal-slot ceiling. Intraday ATR/close is tiny, so the daily
-# default risk_pct (0.01) blows past the slot and the rule becomes a no-op.
-# Pin both knobs, and use a much smaller risk_pct on 15m so the rule binds.
 SIZING_ATR_MULTIPLE = 2.0
 SIZING_RISK_PCT_1D = 0.01
 SIZING_RISK_PCT_15M = 0.0001
 
-# Daily synthetic panel: a few hundred business days so atr_risk clears warmup.
 DAILY_START = "2023-01-02"
 DAILY_N_BARS = 400
-# Historical signal day sits well inside the panel with room for hold exits.
-DAILY_AS_OF = date(2024, 6, 3)  # ~ bar 350 of the 2023-01-02 bdate panel
+DAILY_AS_OF = date(2024, 6, 3)
 DAILY_ROLL_START = date(2023, 6, 1)
 DAILY_ROLL_END = date(2024, 7, 15)
 
-# Intraday: naive-UTC 15m stamps built from 09:30 America/New_York opens so
-# DST is handled per session (US 14:30 UTC pre-DST, 13:30 UTC after).
 INTRADAY_SESSIONS = 60
-INTRADAY_BARS_PER_SESSION = 26  # 09:30..15:45 ET at 15m
+INTRADAY_BARS_PER_SESSION = 26
 INTRADAY_TZ = "America/New_York"
-INTRADAY_SESSION0_DATE = date(2024, 3, 4)  # Monday
-# Historical as_of is a real bar timestamp near the end of the panel.
+INTRADAY_SESSION0_DATE = date(2024, 3, 4)
 INTRADAY_AS_OF_SESSION = 50
 INTRADAY_AS_OF_BAR = 10
 INTRADAY_ROLL_START = date(2024, 3, 18)
@@ -92,19 +53,11 @@ INTRADAY_ROLL_END = date(2024, 5, 17)
 ENGINES: tuple[str, ...] = ("rolling", "historical")
 COST_MODELS: tuple[str, ...] = ("flat", "india", "us_vested")
 SIZING_RULES: tuple[str, ...] = ("equal_slot", "atr_risk")
-# fixed_bps ignores order size; volume_impact does not. Only the latter lets the
-# entry budget and the configured cost model influence the fill price, so it is
-# the only cell that can detect a regression in the shared cost authority.
 SLIPPAGE_MODELS: tuple[str, ...] = ("fixed_bps", "volume_impact")
 IMPACT_K = 0.3
 INTERVALS: tuple[str, ...] = ("1d", "15m")
 
 FLOAT_DECIMALS = 9
-
-
-# --------------------------------------------------------------------------- #
-# Bar factories (self-contained; patterns copied from tests, not imported)
-# --------------------------------------------------------------------------- #
 
 
 def make_daily_bars(
@@ -115,7 +68,6 @@ def make_daily_bars(
     drift: float = 0.02,
     seed: int = 0,
 ) -> pd.DataFrame:
-    """Deterministic synthetic daily OHLCV frame (``np.random.default_rng``)."""
     rng = np.random.default_rng(seed)
     close = open_base + np.cumsum(rng.normal(drift, 0.5, n))
     openp = np.concatenate(([open_base], close[:-1]))
@@ -136,12 +88,6 @@ def make_daily_bars(
 
 
 def _us_15m_index(*, sessions: int) -> pd.DatetimeIndex:
-    """Naive-UTC 15m stamps for US regular sessions (09:30 ET open).
-
-    Each session open is constructed in ``America/New_York`` and converted to
-    naive UTC, so the spring-forward DST boundary keeps opens at 09:30 ET
-    (14:30 UTC before 2024-03-10, 13:30 UTC after).
-    """
     stamps: list[pd.Timestamp] = []
     day = INTRADAY_SESSION0_DATE
     made = 0
@@ -170,7 +116,6 @@ def make_intraday_bars(
     drift: float = 0.01,
     seed: int = 0,
 ) -> pd.DataFrame:
-    """Deterministic synthetic 15m OHLCV on a session-aware US index."""
     idx = _us_15m_index(sessions=sessions)
     n = len(idx)
     rng = np.random.default_rng(seed)
@@ -192,26 +137,13 @@ def make_intraday_bars(
 
 
 def _intraday_as_of() -> datetime:
-    """Pinned historical as_of that lands on a real 15m bar."""
     idx = _us_15m_index(sessions=INTRADAY_SESSIONS)
     pos = INTRADAY_AS_OF_SESSION * INTRADAY_BARS_PER_SESSION + INTRADAY_AS_OF_BAR
     ts = idx[pos]
     return datetime(ts.year, ts.month, ts.day, ts.hour, ts.minute, ts.second)
 
 
-# --------------------------------------------------------------------------- #
-# Price fetcher stub (structural PriceFetcher)
-# --------------------------------------------------------------------------- #
-
-
 class StubPriceFetcher:
-    """In-memory price fetcher for offline runs.
-
-    Same shape as the test stub: ``fetch(tickers, start, end) -> dict``.
-    End-of-day bounds are made inclusive for date-only ends so intraday bars
-    on the final session are not clipped at midnight.
-    """
-
     def __init__(self, data: dict[str, pd.DataFrame]) -> None:
         self._data = {k: v.copy() for k, v in data.items()}
 
@@ -232,11 +164,6 @@ class StubPriceFetcher:
         return out
 
 
-# --------------------------------------------------------------------------- #
-# Matrix construction
-# --------------------------------------------------------------------------- #
-
-
 EngineName = Literal["rolling", "historical"]
 
 
@@ -251,10 +178,8 @@ def _cell_key(
 
 
 def _build_panels() -> dict[str, dict[str, pd.DataFrame]]:
-    """Build the two interval panels once; shared across cost/sizing cells."""
     daily: dict[str, pd.DataFrame] = {}
     intraday: dict[str, pd.DataFrame] = {}
-    # Distinct seeds per symbol so dollar-volume ranking is stable but not tied.
     bases = {"AAA": 100.0, "BBB": 80.0, "CCC": 120.0, BENCHMARK: 400.0}
     for i, (sym, base) in enumerate(bases.items()):
         daily[sym] = make_daily_bars(open_base=base, seed=SEED + i, drift=0.03)
@@ -290,16 +215,13 @@ def _make_config(
         take_profit=None,
         trailing_stop=None,
         slippage_bps=SLIPPAGE_BPS,
-        # Size-dependent impact is the ONLY path where the entry budget and the
-        # configured cost model reach the fill price. Without a volume_impact
-        # cell the harness cannot see a cost-model regression at all.
         slippage_model=(
             VolumeImpactSlippage(k=IMPACT_K)
             if slippage_model == "volume_impact"
             else FixedBpsSlippage(bps=SLIPPAGE_BPS)
         ),
         commission_bps=COMMISSION_BPS,
-        cost_model=cost_model,  # type: ignore[arg-type]
+        cost_model=cost_model,
         top=TOP,
         initial_capital=INITIAL_CAPITAL,
         sizing_rule=sizing_rule,
@@ -322,7 +244,6 @@ def _run_cell(
     panels: dict[str, dict[str, pd.DataFrame]],
     slippage_model: str = "fixed_bps",
 ) -> tuple[BacktestResult | None, str | None]:
-    """Run one matrix cell. Returns (result, skip_reason)."""
     try:
         cfg = _make_config(
             engine=engine,
@@ -352,13 +273,7 @@ def _run_cell(
     return result, None
 
 
-# --------------------------------------------------------------------------- #
-# Serialization
-# --------------------------------------------------------------------------- #
-
-
 def _round_number(value: float) -> float | str:
-    """Round finites; keep NaN/±Inf as distinct canonical strings."""
     if math.isnan(value):
         return "NaN"
     if math.isinf(value):
@@ -367,7 +282,6 @@ def _round_number(value: float) -> float | str:
 
 
 def _jsonable(value: Any) -> Any:
-    """Recursively convert a value into sorted-JSON-friendly form."""
     if isinstance(value, float):
         return _round_number(value)
     if isinstance(value, (np.floating,)):
@@ -375,7 +289,6 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, (np.integer,)):
         return int(value)
     if isinstance(value, (datetime, date, pd.Timestamp)):
-        # Timestamps normalize to ISO; plain dates stay YYYY-MM-DD.
         if isinstance(value, datetime) and not isinstance(value, pd.Timestamp):
             return value.isoformat()
         if isinstance(value, pd.Timestamp):
@@ -439,7 +352,6 @@ def _meta_block() -> dict[str, Any]:
 
 
 def run_matrix() -> dict[str, Any]:
-    """Execute every valid matrix cell and return the baseline document."""
     panels = _build_panels()
     cells: dict[str, Any] = {}
     skipped: list[dict[str, str]] = []
@@ -503,11 +415,6 @@ def run_matrix() -> dict[str, Any]:
 def _assert_atr_risk_binds(
     cells: dict[str, Any],
 ) -> dict[tuple[str, str], int]:
-    """Fail if atr_risk is a silent no-op vs equal_slot for any engine/interval.
-
-    Compares the ``flat`` cost-model pair (cost model must not mask sizing).
-    Returns the per-(engine, interval) count of trades whose ``shares`` differ.
-    """
     counts: dict[tuple[str, str], int] = {}
     for engine in ENGINES:
         for interval in INTERVALS:
@@ -525,7 +432,6 @@ def _assert_atr_risk_binds(
             for i in range(n):
                 if eq_trades[i].get("shares") != atr_trades[i].get("shares"):
                     differ += 1
-            # Also count length mismatch as evidence the paths diverged.
             differ += abs(len(eq_trades) - len(atr_trades))
             counts[(engine, interval)] = differ
             if differ == 0:
@@ -539,17 +445,10 @@ def _assert_atr_risk_binds(
 
 
 def dumps_baseline(doc: dict[str, Any]) -> str:
-    """Canonical JSON: sorted keys, stable separators, trailing newline."""
     return json.dumps(doc, sort_keys=True, indent=2, allow_nan=False) + "\n"
 
 
-# --------------------------------------------------------------------------- #
-# Compare
-# --------------------------------------------------------------------------- #
-
-
 def _walk_diff(left: Any, right: Any, path: str = "") -> Iterator[tuple[str, Any, Any]]:
-    """Yield (path, left_value, right_value) for every leaf mismatch."""
     if type(left) is not type(right) and not (
         isinstance(left, (int, float)) and isinstance(right, (int, float))
     ):
@@ -593,7 +492,6 @@ def _format_delta(old: Any, new: Any) -> str:
 
 
 def compare_baselines(baseline: dict[str, Any], current: dict[str, Any]) -> int:
-    """Print a readable per-cell diff. Return process exit code (0 = identical)."""
     base_cells = baseline.get("cells", {})
     cur_cells = current.get("cells", {})
     base_skipped = {
@@ -650,7 +548,6 @@ def compare_baselines(baseline: dict[str, Any], current: dict[str, Any]) -> int:
             continue
         n_diff_cells += 1
         click.echo(f"cell {key}:")
-        # Prefer a short metrics/trade summary before the full leaf dump.
         b_tc = base_cells[key].get("trade_count")
         c_tc = cur_cells[key].get("trade_count")
         if b_tc != c_tc:
@@ -675,18 +572,7 @@ def compare_baselines(baseline: dict[str, Any], current: dict[str, Any]) -> int:
     return 1
 
 
-# --------------------------------------------------------------------------- #
-# CLI
-# --------------------------------------------------------------------------- #
-
-
 def _write_baseline(path: Path, payload: str) -> None:
-    """Write the baseline, gzipping when the path says so.
-
-    The full matrix is ~3 MB of JSON, which is too much to keep in git as
-    text. ``mtime=0`` keeps the container byte-identical for identical
-    content, so a pinned baseline only churns when the numbers move.
-    """
     if path.suffix == ".gz":
         with gzip.GzipFile(path, "wb", compresslevel=9, mtime=0) as handle:
             handle.write(payload.encode("utf-8"))

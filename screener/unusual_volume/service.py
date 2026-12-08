@@ -1,5 +1,3 @@
-"""Reusable unusual-volume scan workflow."""
-
 from __future__ import annotations
 
 from datetime import date, timedelta
@@ -46,7 +44,6 @@ DEFAULT_MIN_AVG_VOLUME = 100_000.0
 
 
 def _live_nse_snapshot_date() -> date:
-    """Return the trading date represented by live NSE-only endpoints."""
     today = date.today()
     try:
         from screener.operator.fetch import latest_trading_day
@@ -139,7 +136,6 @@ def fetch_bars(
 
 
 def india_symbol(tv_sym: str) -> str:
-    """Return the NSE bhavcopy symbol for a TradingView-style symbol."""
     return tv_to_nse(tv_sym)
 
 
@@ -334,7 +330,6 @@ def _overlay_india_microstructure(
     events: list[Event],
     console: Console,
 ) -> list[EnrichmentDiagnostic]:
-    """Run selected India overlay stages and render their diagnostics."""
     selected = frozenset(request.enrichments & MICROSTRUCTURE_ENRICHMENTS)
     if not events or not selected:
         return []

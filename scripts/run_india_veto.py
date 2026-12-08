@@ -1,13 +1,4 @@
 #!/usr/bin/env python
-"""Veto tests for India: lag, costs, and both sizing books.
-
-    uv run python scripts/run_india_veto.py
-
-Writes JSON under reports/all_strategies_mc/veto/.
-Each job prepares once, then runs equal_slot (fixed) and
-reinvested_equal_slot (compounding). Research, not advice.
-"""
-
 from __future__ import annotations
 
 import gc
@@ -142,7 +133,6 @@ def job_complete(strategy: str, years: int, variant: str) -> bool:
 
 
 def archive_stale_veto() -> int:
-    """Move pre-fix JSON out of the live veto folder."""
     if not OUT.exists():
         return 0
     ARCHIVE.mkdir(parents=True, exist_ok=True)
@@ -257,10 +247,10 @@ def run_one(
                         ruin_threshold=0.5,
                     )
                     metrics.update(equity_monte_carlo_metrics(mc))
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     mc_error = f"{type(exc).__name__}: {exc}"
                 compact = compact_metrics(metrics)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 book_error = f"{type(exc).__name__}: {exc}"
                 error = error or book_error
             record = _book_record(
@@ -284,7 +274,7 @@ def run_one(
             gc.collect()
         del prepared
         gc.collect()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
         for sizing, sizing_label in SIZING:
             record = _book_record(
@@ -399,7 +389,7 @@ def main() -> int:
             for future in as_completed(futures):
                 try:
                     result = future.result()
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     job = futures[future]
                     result = {
                         "run_id": (

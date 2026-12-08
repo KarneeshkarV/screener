@@ -1,5 +1,3 @@
-"""Fetching must cover causal gate history even when the entry rule is short."""
-
 from __future__ import annotations
 
 import numpy as np

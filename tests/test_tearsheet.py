@@ -1,5 +1,3 @@
-"""HTML tear-sheet rendering tests."""
-
 from __future__ import annotations
 
 from datetime import date

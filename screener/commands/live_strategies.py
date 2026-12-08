@@ -1,20 +1,3 @@
-"""Live screens for the winning sweep strategies.
-
-These commands evaluate the parameter-sweep winners on the latest available
-trading day and list the tickers that are signaling entries (or currently
-holding open positions):
-
-  - ``vol-breakout-live``: Donchian N-day breakout with volume confirmation.
-    Sweep winner on US SP500 was window=100, hold=15.
-  - ``obv-trend-live``: OBV crosses its own EMA. Sweep winner on India
-    Nifty50 was ema_window=20, hold=0 (exit on cross-down).
-
-The signal logic exactly matches the vectorized panel logic in vbt_sweep
-(Donchian uses the rolling max shifted by one; OBV uses cumulative signed
-volume), so a "fresh entry today" here corresponds to the same bar that the
-backtester would have entered on.
-"""
-
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
@@ -54,7 +37,6 @@ def _build_column_panel(
     start: pd.Timestamp,
     end: pd.Timestamp,
 ) -> pd.DataFrame:
-    """Build a wide OHLCV panel (dates x symbols) for one column."""
     series: dict[str, pd.Series] = {}
     for sym in yf_symbols:
         frame = price_panel.get(sym)
@@ -103,11 +85,6 @@ def _market_to_universe(market: str) -> UniverseName:
 
 
 def _crossed_above_np(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """NaN-aware element-wise ``a`` crosses above ``b``.
-
-    Mirrors ``vectorbt.generic.nb.crossed_above_nb`` so live signals agree with
-    the sweep bit-for-bit.
-    """
     prev_a = np.empty_like(a)
     prev_b = np.empty_like(b)
     prev_a[0] = np.nan
@@ -265,7 +242,6 @@ def run_vol_breakout_live(
     limit: int = 30,
     fetcher: PriceFetcher | None = None,
 ) -> None:
-    """Run the vol-breakout live screen (no Click context required)."""
     console = Console()
     lookback = max(window, vol_ma) * 3 + 30
     fetcher = get_price_fetcher(fetcher, builder=build_price_fetcher)
@@ -303,7 +279,7 @@ def run_vol_breakout_live(
         entry_px = float(close.iloc[entry_row][c])
         last_px = float(close.iloc[today_idx][c])
         if not (np.isfinite(entry_px) and entry_px > 0 and np.isfinite(last_px)):
-            continue  # pragma: no cover - panel ffill+dropna guarantees finite >0 prices
+            continue
         pnl = (last_px / entry_px - 1.0) * 100.0
         days_held = (n_rows - 1) - entry_row
         active.append((yf_to_tv.get(c, c), entry_dt, entry_px, last_px, pnl, days_held))
@@ -375,7 +351,6 @@ def run_obv_trend_live(
     limit: int = 30,
     fetcher: PriceFetcher | None = None,
 ) -> None:
-    """Run the obv-trend live screen (no Click context required)."""
     console = Console()
     lookback = ema_window * 5 + 30
     fetcher = get_price_fetcher(fetcher, builder=build_price_fetcher)
@@ -418,7 +393,7 @@ def run_obv_trend_live(
         entry_px = float(close.iloc[last_e][c])
         last_px = float(close.iloc[today_idx][c])
         if not (np.isfinite(entry_px) and entry_px > 0 and np.isfinite(last_px)):
-            continue  # pragma: no cover - panel ffill+dropna guarantees finite >0 prices
+            continue
         pnl = (last_px / entry_px - 1.0) * 100.0
         days_held = (n_rows - 1) - last_e
         long_rows.append(

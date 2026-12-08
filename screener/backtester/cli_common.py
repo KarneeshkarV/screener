@@ -1,5 +1,3 @@
-"""Shared CLI helpers for backtest commands."""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
@@ -22,18 +20,10 @@ DEFAULT_MIN_ADV = {name: market.min_adv for name, market in MARKETS.items()}
 
 RANK_EXIT_PRESETS = {"weekly": 5, "monthly": 21}
 
-#: Re-exported from :mod:`screener.gate_options`, which owns the gate flags
-#: the screen and the rolling backtest share. Kept importable from here so the
-#: backtester's existing callers do not have to learn a second module name.
 __all__ = ["ADV_WINDOW_DEFAULT"]
 
 
 def parse_rank_exit(value: Any) -> tuple[int, bool] | None:
-    """Parse ``--rank-exit`` into ``(period_in_bars, used_named_preset)``.
-
-    ``None`` means the feature is off. Named presets count trading DAYS and
-    are therefore only valid for daily bars; callers enforce that.
-    """
     if value is None:
         return None
     text = str(value).strip().lower()
@@ -73,12 +63,6 @@ def resolve_strategy_exprs(
 def referenced_fundamental_fields(
     entry_expr: str | None, exit_expr: str | None
 ) -> set[str]:
-    """Return the known fundamental fields referenced by the entry/exit exprs.
-
-    Fundamental identifiers (e.g. ``revenue_up_3q``) only resolve once a
-    fundamentals provider has merged those dated columns into the bars, so
-    callers use this to decide whether a strategy needs fundamentals enabled.
-    """
     from screener.backtester.fundamentals import DEFAULT_FUNDAMENTAL_FIELDS
     from screener.backtester.pine import collect_names, parse
 
@@ -140,15 +124,7 @@ def parse_partial_exits(partial_exit_args) -> tuple[tuple[float, float], ...]:
     return tuple(parsed)
 
 
-def sizing_options(command):
-    """Attach the shared per-entry position-sizing options to a backtest command.
-
-    The ``equal_slot`` default spends one slot of current slot capital.
-    Compounding (on by default) grows that slot, and the equity the risk rules
-    size against, with realized equity. ``reinvested_equal_slot`` grows or
-    shrinks slots with marked equity and ignores ``--compounding``. Risk rules
-    size down from the current equal-slot ceiling.
-    """
+def sizing_options(command: Any) -> Any:
     from screener.backtester.sizing import available_sizing_rules
 
     options = [
@@ -225,8 +201,7 @@ def sizing_options(command):
     return command
 
 
-def intraday_options(command):
-    """Attach the shared intraday session-exit option to a backtest command."""
+def intraday_options(command: Any) -> Any:
     options = [
         click.option(
             "--intraday-only",
@@ -268,24 +243,11 @@ def resolve_min_filters(
     return resolved_min_price, resolved_min_adv
 
 
-# ---------------------------------------------------------------------------
-# Shared backtest command options
-#
-# ``backtest-historical`` and ``backtest-rolling`` share 31 long-form options.
-# Each option is defined exactly once here as a ``mode``-aware builder so both
-# commands keep byte-identical ``--help`` output (help text and defaults differ
-# for a handful of options between the two modes). A command composes its own
-# option order by calling ``backtest_options(mode, *names)`` around the
-# mode-specific options it declares inline, so help ordering is preserved.
-# ---------------------------------------------------------------------------
-
 OptionDecorator = Callable[[Any], Any]
 OptionBuilder = Callable[[str], OptionDecorator]
 
 
 def _opt_hold(mode: str) -> OptionDecorator:
-    # Time exits use ``entry_idx + cfg.hold``; protective exits can occur on
-    # entry day. There is no "no time exit" sentinel, so 0 is not special.
     return click.option(
         "--hold",
         type=click.IntRange(min=1),
@@ -432,11 +394,6 @@ def _opt_max_universe(mode: str) -> OptionDecorator:
     )
 
 
-# The three liquidity gates below are the screen's gates too, so in rolling
-# mode they are taken from :mod:`screener.gate_options` rather than restated:
-# a flag that gates candidates must not be able to mean two things. Historical
-# mode keeps its own wording - it does not share a candidate layer with the
-# screen (a deliberate gap, see docs/plans/unify-screen-backtest.md).
 def _opt_min_price(mode: str) -> OptionDecorator:
     if mode != "historical":
         return gate_options("min-price")
@@ -691,13 +648,6 @@ _OPTION_BUILDERS: dict[str, OptionBuilder] = {
 
 
 def backtest_options(mode: str, *names: str) -> OptionDecorator:
-    """Return a decorator stacking the named shared backtest options in order.
-
-    ``mode`` is ``"historical"`` or ``"rolling"``; a handful of options carry
-    mode-specific help text/defaults so each command reproduces its exact
-    ``--help`` output. Options render in the given ``names`` order (which the
-    caller interleaves with its mode-specific ``click.option`` decorators).
-    """
 
     def decorator(command: Any) -> Any:
         for name in reversed(names):
@@ -708,7 +658,6 @@ def backtest_options(mode: str, *names: str) -> OptionDecorator:
 
 
 def parse_ticker_list(tickers: str | None) -> tuple[str, ...] | None:
-    """Split a comma-separated ``--tickers`` value into a tuple (or ``None``)."""
     if not tickers:
         return None
     return tuple(t.strip() for t in tickers.split(",") if t.strip())
@@ -717,7 +666,6 @@ def parse_ticker_list(tickers: str | None) -> tuple[str, ...] | None:
 def build_backtest_fetcher(
     ctx_obj: Any, *, price_adjustment: str, interval: str, refresh: bool = False
 ):
-    """Resolve the shared price fetcher exactly as both commands do."""
     from screener.backtester.data import build_price_fetcher
     from screener.markets import get_price_fetcher
 
@@ -737,13 +685,6 @@ def resolve_report_path(
     *,
     open_report: bool = False,
 ) -> Path | None:
-    """Return the tear-sheet path (a temp path unless CSV output is requested).
-
-    In agent mode an unrequested temp HTML file is dead weight: it costs a
-    render and a file in a temp directory nobody reads, and the digest already
-    carries the numbers. Explicit ``--report`` and ``--open-report`` requests
-    are always honored.
-    """
     if report_path is not None:
         return report_path
     if output_csv:
@@ -766,7 +707,6 @@ def write_tearsheet(
     sizing_comparison: tuple[Any, Any] | None = None,
     monte_carlo: tuple[Any, Any] | None = None,
 ) -> None:
-    """Render the static HTML tear-sheet (thin wrapper for lazy import)."""
     from screener.backtester.tearsheet import render_tearsheet
 
     render_tearsheet(

@@ -1,10 +1,3 @@
-"""Unit tests for the combined momentum + low-volatility strategy.
-
-The dataset is engineered so the blended winner (``BEST``) is NEITHER the pure
-momentum winner (``HIMOM``) NOR the pure low-vol winner (``LOVOL``), proving the
-cross-sectional blend genuinely combines both factors.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -38,9 +31,6 @@ def _series(growth: float, noise: float, volume: float) -> pd.DataFrame:
     )
 
 
-# momentum order (growth): HIMOM > BEST > MEH > LOVOL
-# low-vol  order (noise) : LOVOL < BEST < MEH < HIMOM  (less noise = lower vol)
-# => BEST has the highest 0.5*mom_pct + 0.5*invvol_pct blend.
 _DATA = {
     "HIMOM": _series(growth=0.0020, noise=0.030, volume=900_000.0),
     "BEST": _series(growth=0.0015, noise=0.006, volume=900_000.0),

@@ -1,5 +1,3 @@
-"""Tests for the filtered Mark Minervini entry-quality variants."""
-
 from __future__ import annotations
 
 from datetime import date
@@ -36,7 +34,6 @@ def test_variant_entry_and_exit_expressions_parse():
     discover_plugins()
     for name in MQ_STRATEGIES:
         spec = resolve_strategy_spec(name)
-        # Both expressions must be valid Pine so the backtester can evaluate them.
         parse(spec.entry)
         parse(spec.exit)
 
@@ -89,7 +86,6 @@ def test_add_quality_features_matches_definitions():
 def test_add_quality_features_leading_window_is_nan():
     frame = make_bars(n=320, seed=7)
     out = mf._add_quality_features(frame.copy())
-    # 200-day SMA is undefined before 200 bars; 63-day momentum before 63 bars.
     assert np.isnan(out["sma150_200_spread"].iloc[100])
     assert np.isnan(out["mom_63d"].iloc[10])
     assert not np.isnan(out["ext_above_sma50"].iloc[-1])
@@ -110,9 +106,7 @@ def test_prep_attaches_rs_rank_and_quality_features():
     )
     out = mf._prep(ctx)
     frame = out["AAA"]
-    # rs_rank / sma200_up_1m come from the shared Minervini prep hook ...
     assert "rs_rank" in frame.columns
     assert "sma200_up_1m" in frame.columns
-    # ... and the entry-quality features are layered on top.
     assert "ext_above_sma50" in frame.columns
     assert "vol_20d_ann" in frame.columns

@@ -1,5 +1,3 @@
-"""Regressions for walk-forward aggregate metrics and PIT universe capping."""
-
 from __future__ import annotations
 
 import math
@@ -103,13 +101,6 @@ def _install_fake_search(monkeypatch, *, metrics: dict[str, float], score: float
 
 
 def test_walk_forward_dsr_metric_uses_real_trial_count(monkeypatch, tmp_path):
-    """``metric="dsr"`` must not lose its aggregate objective to n_trials=1.
-
-    Fold selection records ``dsr_trials=4``; the combined OOS Deflated Sharpe
-    has to reuse that count. With the old single-trial default the aggregate
-    dict had no ``"dsr"`` key at all, so the OOS objective was None and the
-    run was marked insufficient even with a full OOS path.
-    """
     wf_mod = _install_fake_search(
         monkeypatch,
         metrics={"dsr": 1.4, "dsr_trials": 4.0},
@@ -147,13 +138,6 @@ def test_walk_forward_dsr_metric_uses_real_trial_count(monkeypatch, tmp_path):
 
 
 def test_walk_forward_aggregate_passes_raw_benchmark_marks(monkeypatch):
-    """A benchmark gap must not become a fake 0% bar in the OOS alpha/beta.
-
-    The benchmark drives the session calendar, so the gap survives only because
-    the fold equity (the book's own panel) still has that bar. Forward-filling
-    it would pair a 0% benchmark return with a real book return, changing the
-    regression slope; the raw marks drop that incomplete pair instead.
-    """
     wf_mod = _install_fake_search(monkeypatch, metrics={"sharpe": 1.0}, score=1.0)
     start, end = date(2024, 1, 1), date(2024, 4, 15)
     gap_day = pd.Timestamp("2024-02-14")
@@ -212,12 +196,10 @@ def test_walk_forward_aggregate_passes_raw_benchmark_marks(monkeypatch):
     assert summary.aggregate_metrics["alpha_annual"] == pytest.approx(
         with_marks["alpha_annual"]
     )
-    # The regression really did see the gap: the filled convention differs.
     assert with_marks["beta"] != pytest.approx(without_marks["beta"])
 
 
 def test_walk_forward_aggregate_benchmark_applies_splits_only_adjustment(monkeypatch):
-    """Under price_adjustment='splits_only', the aggregate benchmark is split-adjusted."""
     wf_mod = _install_fake_search(monkeypatch, metrics={"sharpe": 1.0}, score=1.0)
     start, end = date(2024, 1, 1), date(2024, 4, 15)
     full_index = pd.bdate_range(start, end)
@@ -260,7 +242,6 @@ def test_walk_forward_aggregate_benchmark_applies_splits_only_adjustment(monkeyp
         trial_db_path=None,
     )
 
-    # After 2:1 split adjustment, SPY is flat at 100.0 (0% return, not -50%).
     assert summary.aggregate_metrics["benchmark_return"] == pytest.approx(0.0)
     assert len(calls) == 1
     marks = calls[0]["kwargs"]["benchmark_marks"]
@@ -287,12 +268,9 @@ def test_pit_helper_keeps_window_overlap_before_max_universe_slots():
         end_date=date(2024, 12, 31),
     )
 
-    # The three dead listings precede every live one in selection order; they
-    # must not be the names a --max-universe slice keeps.
     assert active == ("NEW1", "NEW2")
     assert {symbol for symbol, _from, _until in active_windows} == {"NEW1", "NEW2"}
 
-    # Half-open windows: ending exactly at the start date is not eligible.
     half_open = (
         ("END_AT_START", date(2000, 1, 1), date(2024, 1, 1)),
         ("STILL_OPEN", date(2000, 1, 1), date(2024, 1, 2)),
@@ -307,7 +285,6 @@ def test_pit_helper_keeps_window_overlap_before_max_universe_slots():
 
 
 def test_research_report_pit_cap_keeps_late_additions(tmp_path, monkeypatch):
-    """``--max-universe`` must not spend its slots on exited-before-start names."""
     import screener.backtester.optimization.research_report as report_module
     import screener.universes as universes
 

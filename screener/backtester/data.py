@@ -1,13 +1,3 @@
-"""Historical OHLCV fetching adapter.
-
-Defines the ``PriceFetcher`` protocol used by the engine, a default
-``YFinancePriceFetcher`` with an on-disk parquet cache, and a small symbol
-mapper that translates TradingView-style tickers to yfinance tickers.
-
-Tests inject a ``StubPriceFetcher`` that returns pre-built synthetic frames;
-the engine never depends directly on yfinance.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -123,19 +113,12 @@ from screener.backtester.price_frames import (
     warn_unadjustable_fmp_frames as warn_unadjustable_fmp_frames,
 )
 
-# Re-exported for backward compatibility: ``backtester.fundamentals`` and the
-# docs import ``load_env_file`` from here. The definition now lives in the
-# neutral ``screener.config`` so the FMP transport need not import the
-# backtester to resolve a credential.
 from screener.config import load_env_file as load_env_file
 from screener.fmp import FMP_V3_BASE_URL, FmpClient, resolve_api_key
 from screener.logging_config import suppressed_yfinance_errors
 from screener.providers import StaleDataError
 from screener.resilience import call_with_resilience
 
-# Re-exported for backward compatibility: several modules and the docs import
-# ``tv_to_yf`` from ``screener.backtester.data``. The definition now lives in
-# ``screener.symbols``.
 from screener.symbols import tv_to_yf as tv_to_yf
 
 _naive_normalized_index = naive_normalized_index
@@ -143,14 +126,10 @@ _normalize_frame = normalize_price_frame
 _YFINANCE_CONFIGURED = False
 T = TypeVar("T")
 
-# Passed directly to ``yf.download`` and enforced around Ticker-based fetch
-# closures with ``call_yfinance_with_timeout``. The daemon worker deliberately
-# is not joined after expiry, so a stuck provider cannot hold up the caller.
 YFINANCE_TIMEOUT_SECONDS = 5
 
 
 def call_yfinance_with_timeout(func: Callable[[], T]) -> T:
-    """Run a Ticker-based yfinance fetch with the same five-second deadline."""
     results: queue.Queue[tuple[bool, object]] = queue.Queue(maxsize=1)
 
     def run() -> None:
@@ -172,7 +151,6 @@ def call_yfinance_with_timeout(func: Callable[[], T]) -> T:
 
 
 def _configure_yfinance() -> None:
-    """Configure yfinance through its supported timezone-cache API."""
     global _YFINANCE_CONFIGURED
     if _YFINANCE_CONFIGURED:
         return
@@ -181,7 +159,7 @@ def _configure_yfinance() -> None:
 
         if os.path.isdir("/dev/shm"):
             yf.set_tz_cache_location("/dev/shm/screener-yftz")
-    except Exception as exc:  # noqa: BLE001 - degrade gracefully on any swap failure
+    except Exception as exc:
         from screener.logging_config import get_logger
 
         get_logger(__name__).warning(
@@ -214,15 +192,6 @@ def _strict_refresh_stale_data_error(
     rate_limited: Iterable[str] = (),
     unserved: Iterable[str] = (),
 ) -> StaleDataError:
-    """StaleDataError for a strict refresh that would have scored leftover cache.
-
-    The message starts with ``strict refresh could not refresh bars for`` so a
-    log line greps back to this constructor. Each ticker is named with the
-    date of its newest cached bar and the calendar-day gap to ``as_of``, and
-    with the cause when the vendor throttled or served nothing on every
-    attempt at it: such a name is not stale at the vendor, only unreachable
-    this run.
-    """
     causes = dict.fromkeys(unserved, "; yfinance served no bars on every attempt")
     causes.update(dict.fromkeys(rate_limited, "; yfinance rate limited every attempt"))
     as_of_ts = pd.Timestamp(as_of)
@@ -249,18 +218,6 @@ def _covered_window(
     end: pd.Timestamp,
     coverage: tuple[pd.Timestamp | None, pd.Timestamp | None],
 ) -> tuple[pd.Timestamp, pd.Timestamp]:
-    """``[start, end]`` clipped to the bars the vendor is known to have.
-
-    A cache entry is complete when it holds every bar that exists for the
-    window, which is not the same as holding a bar at each end of it. Clipping
-    the window to the vendor's own limits before the completeness test is what
-    separates the two. An unknown bound clips nothing, so a ticker with no
-    marker is judged exactly as before.
-
-    The clip never widens the window: a bound is only evidence about where the
-    vendor stops, so a first bar earlier than ``start``, or a last bar later
-    than ``end``, says nothing about the range asked for here.
-    """
     first, last = coverage
     if first is not None and first > start:
         start = first
@@ -270,35 +227,16 @@ def _covered_window(
 
 
 def _last_complete_session(ticker: str) -> pd.Timestamp:
-    """Midnight of the newest session ``ticker``'s venue has finished."""
     return pd.Timestamp(session_for(ticker).last_complete_date())
 
 
 def _vendor_requested_last(ticker: str, requested_last: pd.Timestamp) -> pd.Timestamp:
-    """The last bar a request could have been answered with.
-
-    A window that ends after the venue's last finished session always comes
-    back short, and recording that as where the vendor's history stops hid
-    every newer bar until the coverage TTL lapsed. Only the sessions that
-    exist can be evidence of a short answer.
-    """
     return min(requested_last, _last_complete_session(ticker))
 
 
 def _missing_final_sessions(
     ticker: str, cached: pd.DataFrame, end: pd.Timestamp, path: Path
 ) -> bool:
-    """Whether a daily entry was written before a session it lacks had closed.
-
-    The completeness test lets the newest bar sit three days short of the
-    window's end, for weekends and holidays. That also accepted an entry
-    written before the window's last sessions existed, and away from today no
-    tail refresh fills them. An entry is only suspect when the last weekday
-    the window could hold is newer than its newest bar and the file predates
-    that day's close, so a weekend never triggers it and a holiday at most
-    once. Checking the first weekday after the newest bar instead missed a
-    holiday followed by a session (July 4, then July 5).
-    """
     session = session_for(ticker)
     newest = pd.offsets.BDay().rollback(
         min(end.normalize(), _last_complete_session(ticker))
@@ -319,18 +257,12 @@ def _missing_final_sessions(
 #: place, so this text is the only trace a throttled request leaves.
 _YFINANCE_RATE_LIMIT_MARKERS = ("Too Many Requests", "Rate limited", "YFRateLimitError")
 
-#: Pauses before each re-download of the symbols Yahoo throttled or served
-#: empty. Yahoo's 429 is a short burst limit, not a quota, and the empties it
-#: serves under load are as short-lived, so a few seconds of quiet clear both.
 YFINANCE_RETRY_DELAYS = (2.0, 4.0, 8.0)
 
-#: Batch size of a re-download. Smaller than a first pass, so the few names
-#: left spread over the workers instead of queueing behind one of them.
 YFINANCE_RETRY_BATCH = 10
 
 
 def _retry_sleep(seconds: float) -> None:
-    """``time.sleep``, named so tests can skip the rate-limit backoff."""
     time.sleep(seconds)
 
 
@@ -357,7 +289,7 @@ class _YfinanceRateLimitLog(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             message = record.getMessage()
-        except Exception:  # noqa: BLE001 - a bad record must not break the download
+        except Exception:
             return True
         if not message.startswith("[") or not any(
             marker in message for marker in _YFINANCE_RATE_LIMIT_MARKERS
@@ -376,7 +308,6 @@ class _YfinanceRateLimitLog(logging.Filter):
         return True
 
     def take(self) -> set[str]:
-        """The symbols this thread logged since its last call, upper-cased."""
         with self._lock:
             return self._symbols.pop(threading.get_ident(), set())
 
@@ -391,7 +322,6 @@ def _yfinance_rate_limit_log() -> Iterator[_YfinanceRateLimitLog]:
     level = logger.level
     if logger.getEffectiveLevel() > logging.ERROR:
         logger.setLevel(logging.ERROR)
-    # Ahead of every filter already attached, the suppressor included.
     logger.filters.insert(0, capture)
     try:
         yield capture
@@ -401,31 +331,6 @@ def _yfinance_rate_limit_log() -> Iterator[_YfinanceRateLimitLog]:
 
 
 class YFinancePriceFetcher:
-    """Fetches daily OHLCV from yfinance with a parquet on-disk cache.
-
-    Two regimes are supported:
-
-      * ``auto_adjust=True`` (default) — download raw OHLC and adjusted close,
-        then adjust OHLC while keeping raw close times volume as
-        ``dollar_volume``. Signals retain the historical adjusted-price scale;
-        liquidity gates and candidate ranking use actual turnover.
-      * ``auto_adjust=False`` - Yahoo's split-adjusted OHLC, volume, and
-        dividends are preserved. Stock split events are retained, but the
-        pending ``split_factor`` is 1.0. No further split adjustment is needed.
-
-    Cache version 3 records this contract and rejects older entries, which may
-    contain non-overlapping price scales or ambiguous split factors.
-
-    ``refresh=True`` forces a download of the requested window even when a
-    covering parquet already exists. A failed download is an empty frame,
-    and that empty frame is merged with leftover cache so the caller still
-    has data. ``strict=True`` changes only that failure path, and only
-    together with ``refresh``: leftover cache is refused with
-    :class:`~screener.providers.StaleDataError` instead of being returned
-    to rank on. ``strict`` without ``refresh`` is a no-op here; that flag
-    governs the TradingView snapshot, not these bars.
-    """
-
     def __init__(
         self,
         cache_dir: Path | None = None,
@@ -445,8 +350,6 @@ class YFinancePriceFetcher:
         self.strict = bool(strict)
 
     def _cache_key(self, ticker: str) -> str:
-        # Intraday intervals get their own cache namespace so the existing daily
-        # parquet files stay valid and are never polluted with 15m/1h bars.
         base = ticker if self.interval == "1d" else f"{ticker}__{self.interval}"
         return (
             f"{base}__full_turnover_v3"
@@ -454,7 +357,6 @@ class YFinancePriceFetcher:
             else f"{base}__raw_split_contract_v3"
         )
 
-    # Approximate yfinance intraday history caps, in calendar days.
     _INTRADAY_CAP_DAYS = {
         "1m": 30,
         "5m": 60,
@@ -474,7 +376,6 @@ class YFinancePriceFetcher:
     def _intraday_chunks(
         self, fetch_start: pd.Timestamp, fetch_end: pd.Timestamp
     ) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
-        """Clamp an intraday window to availability and split request spans."""
         cap = self._INTRADAY_CAP_DAYS.get(self.interval)
         span_days = self._INTRADAY_REQUEST_SPAN_DAYS.get(self.interval)
         if cap is None or span_days is None:
@@ -512,12 +413,6 @@ class YFinancePriceFetcher:
     def _load_cache_entries(
         self, cache_keys: dict[str, str]
     ) -> dict[str, pd.DataFrame | None]:
-        """Every ticker's cached frame, read concurrently.
-
-        Only the parquet reads run on the pool. They release the GIL; the
-        pandas conversion after them does not, and on eight threads it took
-        longer than on one, so it runs here, one entry at a time.
-        """
         if len(cache_keys) < 2:
             return {
                 ticker: _load_cached(key, self.cache_dir, self.interval)
@@ -538,30 +433,11 @@ class YFinancePriceFetcher:
         }
 
     def _complete(self, ticker: str, frame: pd.DataFrame | None) -> pd.DataFrame | None:
-        """``frame`` without the bar of a session that is still trading.
-
-        A daily bar the vendor serves for the open session is a snapshot of the
-        tape, not a summary of the day: it changes on every request, and
-        storing it puts a value in the cache that tomorrow contradicts. It is
-        dropped both on the way in and on the way out, so a run also stops
-        serving one an earlier build already wrote. ``None`` (no cache entry)
-        passes through.
-        """
         return drop_incomplete_sessions(frame, ticker, interval=self.interval)
 
     def fetch(
         self, tickers: Iterable[str], start: date, end: date
     ) -> dict[str, pd.DataFrame]:
-        """Bars for ``tickers``, re-downloading any whose cache was re-based.
-
-        The pass below discards a cache entry the vendor has re-scaled under it
-        (a split; see :func:`~screener.backtester.price_frames.overlap_rescaled`)
-        but can only keep the bars of the window it happened to download, which
-        on a tail refresh is a week. The second pass re-downloads those tickers
-        whole so the caller still gets its full window, now entirely on the
-        vendor's current scale. It is bounded at one retry: the names it asks
-        for have no cache left to disagree with.
-        """
         tickers = [t for t in tickers if t]
         results, rescaled = self._fetch_pass(tickers, start, end, frozenset())
         if not rescaled:
@@ -577,36 +453,11 @@ class YFinancePriceFetcher:
         end: date,
         force_full: frozenset[str],
     ) -> tuple[dict[str, pd.DataFrame], frozenset[str]]:
-        """One fetch pass; also reports tickers whose cache proved re-scaled.
-
-        ``force_full`` names tickers whose cache must not be trusted for the
-        download decision: they download their whole window regardless of what
-        is stored, which is how the retry pass rebuilds an entry the first pass
-        had to throw away.
-        """
         results: dict[str, pd.DataFrame] = {}
         start_ts, end_ts = _inclusive_fetch_bounds(start, end, self.interval)
         cached_by_ticker: dict[str, pd.DataFrame] = {}
-        # Download windows grouped by *why* the ticker needs one. Each branch
-        # below pins one bound and derives the other from that ticker's own
-        # cache, so keying the group on the exact window put nearly every
-        # ticker in a group of its own: an India screen wanted 409 names in 171
-        # separate downloads. yfinance charges per request, not per bar, so
-        # that dominated the run. Grouping by cause and downloading the union
-        # of each group's windows keeps every ticker's bars a superset of what
-        # it asked for -- the save-time merge keeps bars outside the window and
-        # the result is sliced back to the caller's range -- while collapsing
-        # the request count to one batch chain per cause. Causes stay separate
-        # so a name that needs the whole history never widens the cheap
-        # seven-day tail refresh of a name that is already current.
         missing: dict[str, list[str]] = {}
         window_by_cause: dict[str, tuple[pd.Timestamp, pd.Timestamp]] = {}
-        # The window each ticker actually asked for, kept alongside the union
-        # window its cause group downloads. The download uses the union; the
-        # empty-history marker uses this, because the marker is a claim about
-        # one ticker and the union is a claim about the group. Recording the
-        # union would let a name missing only today's bar inherit a six-month
-        # emptiness claim from a group peer.
         window_by_ticker: dict[str, tuple[pd.Timestamp, pd.Timestamp]] = {}
         tail_refresh_tickers: set[str] = set()
 
@@ -622,16 +473,6 @@ class YFinancePriceFetcher:
                 else (min(known[0], first), max(known[1], last))
             )
 
-        # Load the stored frames even on a refresh. The save-time merge keeps
-        # bars outside the re-downloaded window. ``cached`` stays None while
-        # refreshing, so every download decision below stays unchanged. The
-        # merge keeps the LAST duplicate, so the fresh download still wins on
-        # the dates it covers.
-        #
-        # Reading them up front, in parallel, rather than one at a time inside
-        # the decision loop: parquet reads release the GIL, and a warm India
-        # field is ~1900 of them. Once the download count came down they cost
-        # more than the network did.
         cache_keys = {ticker: self._cache_key(ticker) for ticker in tickers}
         stored_by_ticker = {
             ticker: self._complete(ticker, frame)
@@ -643,18 +484,7 @@ class YFinancePriceFetcher:
             stored = stored_by_ticker[ticker]
             if stored is not None and not stored.empty:
                 cached_by_ticker[ticker] = stored
-            # ``distrust_cache`` is the refresh contract widened by one case:
-            # a ticker whose stored bars an earlier pass proved to be on a
-            # superseded price scale. Both mean the same thing to every
-            # decision below - do not let the cache shorten this download.
             distrust_cache = self.refresh or ticker in force_full
-            # Entries written before split detection existed can already hold
-            # a stitched seam, and no tail refresh reveals it: the fresh week
-            # and the cached week are both on the post-split scale, so they
-            # agree. Only the bars before the seam are on the abandoned one.
-            # Such an entry is re-downloaded whole, once, and the marker keeps
-            # it to once - a microcap whose jump was real must not re-download
-            # forever.
             if (
                 not distrust_cache
                 and stored is not None
@@ -679,11 +509,6 @@ class YFinancePriceFetcher:
                 else:
                     _record_scale_verified(cache_key, self.cache_dir)
             cached = None if distrust_cache else stored
-            # The completeness test runs against what the vendor has, not
-            # against what the caller asked for. A name that listed inside the
-            # window has no bar at the window's start and never will, so
-            # measuring it against ``start_ts`` re-downloaded a complete,
-            # current cache entry on every single run.
             coverage = (
                 (None, None)
                 if distrust_cache
@@ -696,9 +521,6 @@ class YFinancePriceFetcher:
                 and _has_range(cached, covered_start, covered_end, self.interval)
             ):
                 cache_file = _cache_path(cache_key, self.cache_dir)
-                # A name the vendor stopped serving long ago has nothing new
-                # to fetch, and its old newest bar would widen every other
-                # tail-refreshed name's download back to it.
                 vendor_last = coverage[1]
                 if _needs_tail_refresh(cache_file, end_ts) and not (
                     vendor_last is not None
@@ -725,7 +547,6 @@ class YFinancePriceFetcher:
                 if min_cached <= start_ts + pd.Timedelta(
                     days=3
                 ) and max_cached < end_ts - pd.Timedelta(days=3):
-                    # Include stored bars so a provider rebase is observable.
                     fetch_start = cached.index[max(0, len(cached) - 5)]
                     cause = "extend"
                 elif max_cached >= end_ts - pd.Timedelta(
@@ -736,9 +557,6 @@ class YFinancePriceFetcher:
             if not distrust_cache and _has_empty_history(
                 cache_key, fetch_start, fetch_end, self.cache_dir
             ):
-                # A recent request for a superset of this window served no
-                # bars. Asking again cannot change that, and it is what makes a
-                # warm screen spend most of its time on the network.
                 results[ticker] = (
                     _range_slice(cached, start_ts, end_ts)
                     if cached is not None and not cached.empty
@@ -767,9 +585,6 @@ class YFinancePriceFetcher:
 
         Job = tuple[pd.Timestamp, pd.Timestamp, list[str]]
 
-        # Each response is split into per-ticker frames in the worker that
-        # downloaded it, so the split overlaps the other workers' requests
-        # instead of running after all of them.
         def download_job(
             job: Job,
         ) -> tuple[Job, dict[str, pd.DataFrame], bool, set[str]]:
@@ -795,10 +610,6 @@ class YFinancePriceFetcher:
             )
             download_kwargs["actions"] = True
             target = " ".join(batch) if len(batch) > 1 else batch[0]
-            # The fallback is indistinguishable from a successful empty
-            # download, so the success flag rides along with it: an outage,
-            # a 429 or an open circuit must never be recorded as "the vendor
-            # has no history for these names".
             ok, raw = call_with_resilience(
                 "yfinance",
                 f"download {len(batch)} ticker(s)",
@@ -808,31 +619,6 @@ class YFinancePriceFetcher:
             throttled = throttle_log.take()
             return job, _split_download(raw, batch, self.interval), ok, throttled
 
-        # yfinance reports expected "possibly delisted" messages for empty
-        # pre-listing ranges. The empty frame is enough for
-        # FallbackPriceFetcher to call FMP, so keep the lab/CLI output focused
-        # on actionable diagnostics. Those messages go through the ``yfinance``
-        # logger, which only ``suppressed_yfinance_errors`` can reach; it
-        # reports a count on the way out so a real outage still surfaces. The
-        # stderr redirect stays for anything the library prints directly.
-        # Both are process-wide, covering the worker threads: per-batch scoping
-        # would race when batches download concurrently.
-        #
-        # ``yf.download`` also catches a 429 per symbol and serves an empty
-        # frame in its place, so a throttled name looked exactly like a name
-        # with no bars, and the resilience wrapper, which retries exceptions,
-        # never saw a failure. On a full India field Yahoo throttled most of
-        # the burst, and a strict refresh then refused large caps it serves
-        # without trouble one at a time. The error log is the only trace of a
-        # throttled symbol, so it is read here, and those symbols downloaded
-        # again in smaller batches after a pause.
-        #
-        # Under load Yahoo also serves some names an empty answer with no 429,
-        # as "possibly delisted; no price data found", and serves them in full
-        # a moment later. A strict refresh refuses such a name, so there an
-        # empty answer is asked again too, when the name's own cache holds
-        # bars inside the window: the vendor served those bars before, so the
-        # empty answer is the request failing, not the history ending.
         def run_jobs(
             round_jobs: list[Job],
         ) -> list[tuple[Job, dict[str, pd.DataFrame], bool, set[str]]]:
@@ -919,8 +705,6 @@ class YFinancePriceFetcher:
             )
 
         downloaded_by_ticker: dict[str, pd.DataFrame] = {}
-        # A ticker's history is only known-empty when every request covering it
-        # came back from the vendor. One failed chunk leaves it unknown.
         download_ok: dict[str, bool] = {}
         served_by_chunk: dict[str, dict[pd.Timestamp, bool]] = {}
         for batch, downloaded, ok, window_start in downloads:
@@ -936,15 +720,8 @@ class YFinancePriceFetcher:
                     downloaded_by_ticker.get(ticker), norm, self.interval
                 )
                 download_ok[ticker] = download_ok.get(ticker, True) and ok
-        # A name throttled on every attempt came back as an empty frame from a
-        # call that raised nothing. It is unknown, not empty.
-        # So is a name served empty on every attempt although it has bars.
         for ticker in rate_limited | unserved:
             download_ok[ticker] = False
-        # yfinance also swallows a failed symbol in one chunk of a split window
-        # and returns it empty. A chunk with no bars between chunks that have
-        # them is that failure, not a week the venue was shut; stored, it is a
-        # hole the endpoint-only completeness test never sees again.
         for ticker, served in served_by_chunk.items():
             flags = [served[key] for key in sorted(served)]
             if any(
@@ -952,15 +729,6 @@ class YFinancePriceFetcher:
                 for i, flag in enumerate(flags)
             ):
                 download_ok[ticker] = False
-        # An empty answer to a whole-window request, for a name whose own cache
-        # holds bars inside that window, is contradicted by the cache: the
-        # vendor served those bars before. Yahoo does this now and then with no
-        # error, and recorded as "no history" it hid a real name from every run
-        # for a day. It is a failed request, as ``unserved`` is under a strict
-        # refresh, so it records no marker or bound and stores nothing; the
-        # cache serves, and the next run asks again. The "backfill" and
-        # "extend" probes stay out: they ask past the cache's edge, and an
-        # empty answer there is what bounds the vendor (see below).
         for ticker in missing.get("full", ()):
             stored_frame = cached_by_ticker.get(ticker)
             answer = downloaded_by_ticker.get(ticker)
@@ -975,16 +743,10 @@ class YFinancePriceFetcher:
         for ticker in dict.fromkeys(t for group in missing.values() for t in group):
             cache_key = self._cache_key(ticker)
             norm = downloaded_by_ticker.get(ticker, _empty_ohlcv_frame())
-            # Tail refreshes are excluded: an empty tail is the ordinary
-            # weekend answer, not a statement about the ticker's history.
             if ticker not in tail_refresh_tickers:
                 if not norm.empty:
                     _clear_empty_history(cache_key, self.cache_dir)
                     if download_ok.get(ticker, False):
-                        # Same reasoning as the empty marker, and the same
-                        # window: a batch downloads the union of its group's
-                        # windows, but what this ticker asked for is all this
-                        # ticker's bounds may be inferred from.
                         requested_first, requested_last = window_by_ticker[ticker]
                         _record_coverage(
                             cache_key,
@@ -998,12 +760,6 @@ class YFinancePriceFetcher:
                     _record_empty_history(
                         cache_key, *window_by_ticker[ticker], self.cache_dir
                     )
-                    # An empty answer either side of a cache entry bounds the
-                    # vendor just as a short answer does, and this is the case
-                    # that matters: a name cached by an earlier run is never
-                    # downloaded whole again, so its bounds can only ever be
-                    # learned from the "backfill" and "extend" requests that
-                    # probe past its edges and come back with nothing.
                     stored_frame = cached_by_ticker.get(ticker)
                     if stored_frame is not None and not stored_frame.empty:
                         requested_first, requested_last = window_by_ticker[ticker]
@@ -1016,29 +772,12 @@ class YFinancePriceFetcher:
                             self.cache_dir,
                         )
             stored = cached_by_ticker.get(ticker)
-            # After the bookkeeping above, which is a claim about what the
-            # vendor served and must see the response as it came. From here on
-            # the open session's snapshot is not a bar.
             norm = drop_incomplete_sessions(norm, ticker, interval=self.interval)
-            # A split re-bases the vendor's whole history, so bars cached
-            # before it price the same sessions differently from the ones just
-            # downloaded. Merging the two stitches a fake jump into the series
-            # at the seam, and every return, momentum and volatility figure
-            # computed across that seam is wrong. The stale side loses: the
-            # cache entry is dropped and the ticker re-downloaded whole below.
-            # A dividend re-bases the history too, by too little for the split
-            # tolerance, so settled bars are also held to an exact match.
             if ticker not in force_full and (
                 _overlap_rescaled(stored, norm, self.interval)
                 or _overlap_rebased(stored, norm, self.interval)
                 or cache_merge_needs_full_download(stored, norm)
             ):
-                # A refresh already asked for the whole window, so only the
-                # stale entry has to go; a retry would repeat that request for
-                # nothing. When the cache *did* shorten the download, the
-                # retry is the point: the fresh bars cover a tail, and the
-                # history they have to be merged with has just been thrown
-                # away.
                 retry = not self.refresh
                 from screener.logging_config import get_logger
 
@@ -1056,15 +795,9 @@ class YFinancePriceFetcher:
                     rescaled.add(ticker)
                 stored = None
                 _clear_coverage(cache_key, self.cache_dir)
-            # A forced retry must not merge an unverified partial first pass.
             if ticker in force_full and not norm.empty:
                 stored = None
             merged = _merge_cached(stored, norm, self.interval)
-            # A failed download is an empty frame, and the merge then returns
-            # leftover cache. That is the availability-first default. ``strict``
-            # plus ``refresh`` is the live engine's fresh-or-error contract:
-            # refuse to rank on those leftover bars. ``strict`` without
-            # ``refresh`` does not belong here; it governs the scan snapshot.
             if (
                 self.strict
                 and self.refresh
@@ -1073,17 +806,12 @@ class YFinancePriceFetcher:
                 and not stored.empty
             ):
                 leftover.append((ticker, stored))
-            # A failed request, even one chunk of an intraday window, leaves a
-            # gap the endpoint-only completeness test would never see again,
-            # so only a download that fully came back is stored.
             if (
                 not merged.empty
                 and download_ok.get(ticker, False)
                 and (not norm.empty or ticker not in tail_refresh_tickers)
             ):
                 _save_cache(cache_key, merged, self.cache_dir)
-                # Whatever is stored now came from this download, not from a
-                # pre-detection entry, so its scale is the vendor's own.
                 if not norm.empty:
                     _record_scale_verified(cache_key, self.cache_dir)
             results[ticker] = _range_slice(merged, start_ts, end_ts)
@@ -1097,8 +825,6 @@ class YFinancePriceFetcher:
         return results, frozenset(rescaled)
 
 
-# FMP spells intraday intervals differently from yfinance; the daily endpoint
-# is a separate URL entirely (``historical-price-full`` vs ``historical-chart``).
 _FMP_INTRADAY_INTERVALS = {
     "1m": "1min",
     "5m": "5min",
@@ -1109,7 +835,6 @@ _FMP_INTRADAY_INTERVALS = {
 
 
 def _fmp_cache_key(ticker: str, auto_adjust: bool, interval: str = "1d") -> str:
-    # Version 3 excludes old provisional bars and unverified scale merges.
     base = ticker if interval == "1d" else f"{ticker}__{interval}"
     return f"fmp_{base}__full_turnover_v3" if auto_adjust else f"fmp_{base}__raw_v3"
 
@@ -1178,33 +903,6 @@ def _normalize_fmp_historical(
 
 
 class FMPPriceFetcher:
-    """Fetch OHLCV from Financial Modeling Prep.
-
-    Daily bars come from ``historical-price-full`` (dividend/split adjusted via
-    ``adjClose`` when ``auto_adjust`` is set). Without that adjustment, split
-    status is unknown: no pending split factor is invented and the engine warns
-    when asked for splits-only adjustment. Intraday bars come from
-    ``historical-chart/{interval}`` and are always raw — FMP publishes no
-    adjusted intraday prices, which is acceptable inside the short history
-    windows intraday backtests use.
-
-    HTTP goes through the shared :class:`screener.fmp.FmpClient` transport, so
-    base URL, header policy, API-key resolution, query shape (``apikey`` last)
-    and JSON decoding are the same ones every other FMP call site uses. The
-    connection-pooling ``requests`` session is handed to the client rather than
-    driven directly, which is why the request timeout is declared here as
-    :data:`PRICE_TIMEOUT_SECONDS` instead of inline.
-
-    The API key is resolved by :func:`screener.fmp.resolve_api_key` (env, then
-    the project ``.env``) unless passed explicitly.
-
-    ``strict`` plus ``refresh`` refuses leftover cache after a failed
-    download, matching :class:`YFinancePriceFetcher`. ``strict`` without
-    ``refresh`` is a no-op here.
-    """
-
-    # FMP price history responses are much larger than the metric endpoints, so
-    # this path keeps its own longer deadline instead of ``fmp.DEFAULT_TIMEOUT``.
     PRICE_TIMEOUT_SECONDS = 30.0
 
     daily_path = "historical-price-full"
@@ -1261,20 +959,13 @@ class FMPPriceFetcher:
             ticker: str, force_full: bool = False
         ) -> tuple[str, pd.DataFrame, pd.DataFrame | None, bool]:
             cache_key = _fmp_cache_key(ticker, self.auto_adjust, self.interval)
-            # Same contract as YFinancePriceFetcher.fetch. The stored frame
-            # loads even on a refresh and goes into the save-time merge, so a
-            # forced re-download never discards bars outside its window.
             stored = drop_incomplete_sessions(
                 _load_cached(cache_key, self.cache_dir, self.interval),
                 ticker,
                 interval=self.interval,
             )
-            # Same widening as the yfinance leg: a re-scaled cache entry is
-            # distrusted exactly as a forced refresh distrusts every entry.
             distrust_cache = self.refresh or force_full
             cached = None if distrust_cache else stored
-            # Same contract as the yfinance leg: measure completeness against
-            # the vendor's known limits, not against the caller's window.
             covered_start, covered_end = _covered_window(
                 start_ts,
                 end_ts,
@@ -1288,9 +979,6 @@ class FMPPriceFetcher:
                 and _has_range(cached, covered_start, covered_end, self.interval)
             ):
                 cache_file = _cache_path(cache_key, self.cache_dir)
-                # Same rule as the yfinance leg: an entry written before the
-                # window's final sessions closed downloads them, and keeps the
-                # bookkeeping of an ordinary request.
                 missing_final = self.interval == "1d" and _missing_final_sessions(
                     ticker, cached, covered_end, cache_file
                 )
@@ -1306,10 +994,6 @@ class FMPPriceFetcher:
                 if not distrust_cache and _has_empty_history(
                     cache_key, start_ts, end_ts, self.cache_dir
                 ):
-                    # Same contract as the yfinance fetcher: a recent request
-                    # for this window served no bars, so skip the round trip.
-                    # This leg runs one request per ticker, so the names FMP
-                    # does not carry cost the most.
                     in_range = (
                         _range_slice(cached, start_ts, end_ts)
                         if cached is not None and not cached.empty
@@ -1333,9 +1017,6 @@ class FMPPriceFetcher:
                 )
 
             empty_payload: tuple[bool, object] = (False, {})
-            # Same contract as the yfinance leg: the resilience fallback is an
-            # empty payload, so the success flag rides with it and a failed
-            # request is never recorded as "the vendor has no history".
             ok, payload = call_with_resilience(
                 "fmp",
                 f"historical prices {ticker}",
@@ -1343,10 +1024,6 @@ class FMPPriceFetcher:
                 fallback=empty_payload,
             )
             norm = _normalize_fmp_historical(payload, self.auto_adjust, self.interval)
-            # Same rule as the yfinance leg: an empty answer to a whole-window
-            # request is contradicted by cached bars inside that window, so it
-            # is a failed request - no marker, no bound, nothing stored. The
-            # edge request past the newest bar keeps its bookkeeping.
             if (
                 ok
                 and whole_window
@@ -1380,9 +1057,6 @@ class FMPPriceFetcher:
                             stored.index.max(),
                             self.cache_dir,
                         )
-            # Same rule as the yfinance leg, and for the same reason: after
-            # the empty-history bookkeeping, which reads the response, and
-            # before anything stores or serves it.
             norm = drop_incomplete_sessions(norm, ticker, interval=self.interval)
             leftover_cache = (
                 stored
@@ -1395,22 +1069,11 @@ class FMPPriceFetcher:
                 )
                 else None
             )
-            # Same split-detection rule as the yfinance leg, for the same
-            # reason: FMP's adjusted daily endpoint also re-bases its whole
-            # history on a split, so a cache entry written before one prices
-            # shared sessions on a scale the vendor has abandoned.
-            # The exact dividend check applies too. Measured on 722 tickers
-            # cached twice 7 to 42 days apart: 97.6% of tickers had
-            # bit-identical settled bars and no change was under 1.2e-5, so the yfinance
-            # tolerance does not fire on noise. Every fire was a re-base or a
-            # vendor revision of settled bars, about 1.4% of tail refreshes.
             rescaled_here = not force_full and (
                 _overlap_rescaled(stored, norm, self.interval)
                 or _overlap_rebased(stored, norm, self.interval)
                 or cache_merge_needs_full_download(stored, norm)
             )
-            # Same reasoning as the yfinance leg: a refresh already requested
-            # the whole window, so it needs the discard but not the retry.
             was_rescaled = rescaled_here and not self.refresh
             if rescaled_here:
                 from screener.logging_config import get_logger
@@ -1431,8 +1094,6 @@ class FMPPriceFetcher:
                 stored = None
             merged = _merge_cached(stored, norm, self.interval)
             if not merged.empty:
-                # A failed request stores nothing: rewriting the old entry
-                # would date it after sessions it still lacks.
                 if not norm.empty or (ok and not is_tail_refresh):
                     _save_cache(cache_key, merged, self.cache_dir)
                 return (
@@ -1461,10 +1122,6 @@ class FMPPriceFetcher:
                 )
 
         fetched = run(ticker_list, False)
-        # A ticker whose cache proved re-scaled kept only the bars of the
-        # window it happened to download, so it is fetched again, whole, with
-        # nothing stale left to merge against. One retry: see
-        # ``YFinancePriceFetcher.fetch``.
         rescaled = [
             ticker for ticker, _frame, _cache, was_rescaled in fetched if was_rescaled
         ]
@@ -1484,24 +1141,6 @@ class FMPPriceFetcher:
 
 
 class ExchangeFallbackPriceFetcher:
-    """Retry Indian symbols on BSE when NSE returns nothing.
-
-    Some Indian tickers are not listed on NSE at all -- BSE B-group names in
-    particular -- so the ``.NS`` request comes back empty even though the
-    company trades. Retry just those on ``.BO``.
-
-    Results are keyed back to the requested ``.NS`` symbol so callers keep the
-    symbol identity they asked for; only the wire request changes exchange.
-    Symbols the caller already pinned to ``.BO`` are left alone, and the
-    ``.NS`` test makes this a no-op for US universes.
-
-    A strict refresh (``strict=True, refresh=True``) makes the inner fetcher
-    raise ``StaleDataError`` for the whole batch instead of returning leftover
-    cache. That refusal must not bypass the exchange retry: a name whose NSE
-    history is stale may still trade freshly on BSE, so the ``.NS`` symbols
-    are retried there before the error is considered final.
-    """
-
     def __init__(self, inner: PriceFetcher) -> None:
         self.inner = inner
 
@@ -1513,8 +1152,6 @@ class ExchangeFallbackPriceFetcher:
         try:
             results = self.inner.fetch(ticker_list, start, end)
         except StaleDataError as exc:
-            # No partial panel survives this exception, so the retry below
-            # covers every ``.NS`` symbol in the batch.
             stale_error = exc
             results = {}
 
@@ -1543,10 +1180,6 @@ class ExchangeFallbackPriceFetcher:
                 merged[ns_symbol] = frame
                 swapped.append(ns_symbol)
         if swapped:
-            # BSE prints its own prices and far less volume than NSE, so a
-            # liquidity filter or an ADV rank reads a different number. The
-            # swap was silent; an empty ``.NS`` answer can also be a transient
-            # vendor failure, so the run must say which names it applies to.
             from screener.logging_config import get_logger
 
             get_logger(__name__).warning(
@@ -1555,9 +1188,6 @@ class ExchangeFallbackPriceFetcher:
                 tickers=sorted(swapped)[:20],
             )
         if stale_error is not None:
-            # Only the stale refusal is final when a requested name still has
-            # no fresh frame after the exchange retry. A symbol that came back
-            # from BSE is fresh data and clears it.
             still_stale = [
                 ticker
                 for ticker in dict.fromkeys(ticker_list)
@@ -1571,15 +1201,6 @@ class ExchangeFallbackPriceFetcher:
 
 
 class FallbackPriceFetcher:
-    """Use a primary fetcher first and fill missing ticker frames from fallback.
-
-    Under ``strict=True, refresh=True`` the primary refuses to serve leftover
-    cache and raises ``StaleDataError``. That is the case where a fallback
-    provider is most valuable, so the refusal is caught and the fallback is
-    tried for the tickers the primary could not serve fresh. The stale error is
-    re-raised only when the fallback cannot supply fresh data either.
-    """
-
     def __init__(self, primary: PriceFetcher, fallback: PriceFetcher) -> None:
         self.primary = primary
         self.fallback = fallback
@@ -1592,8 +1213,6 @@ class FallbackPriceFetcher:
         try:
             primary_results = self.primary.fetch(ticker_list, start, end)
         except StaleDataError as exc:
-            # The primary returns no partial panel with this exception, so the
-            # fallback is asked for the whole batch rather than a subset.
             stale_error = exc
             primary_results = {}
         missing = [
@@ -1640,12 +1259,6 @@ def build_price_fetcher(
 ) -> PriceFetcher:
     load_env_file()
     resolved = (provider or os.environ.get("SCREENER_PRICE_PROVIDER") or "auto").lower()
-    # The BSE retry wraps the outermost fetcher so a symbol is only re-requested
-    # on ``.BO`` once every configured provider has come back empty for ``.NS``.
-    # ``strict`` is the screen's fresh-or-error flag. It is a no-op unless
-    # ``refresh`` is also True: a failed download then raises StaleDataError
-    # instead of merging leftover parquet cache into the ranking. Default
-    # False keeps every backtest and CLI caller on the availability-first path.
     if resolved in {"auto", "default"}:
         primary = YFinancePriceFetcher(
             auto_adjust=auto_adjust,
@@ -1686,16 +1299,10 @@ def build_price_fetcher(
 def fetch_benchmark(
     symbol: str, start: date, end: date, fetcher: PriceFetcher
 ) -> pd.Series:
-    """Return a benchmark close-price Series indexed by date.
-
-    Uses the same ``PriceFetcher`` as the portfolio so tests can inject a stub.
-    Returns an empty Series if the symbol has no data.
-    """
     return close_series_from_panel(fetcher.fetch([symbol], start, end), symbol)
 
 
 def close_series_from_panel(panel: dict[str, pd.DataFrame], symbol: str) -> pd.Series:
-    """``symbol``'s close prices from a fetched panel; empty when it has none."""
     frame = panel.get(symbol)
     if frame is None or frame.empty:
         return pd.Series(
@@ -1709,7 +1316,7 @@ def ensure_date(value) -> date:
         return value
     if isinstance(value, datetime):
         return value.date()
-    if isinstance(value, pd.Timestamp):  # pragma: no cover - Timestamp is a datetime
+    if isinstance(value, pd.Timestamp):
         return value.to_pydatetime().date()
     if isinstance(value, str):
         return datetime.fromisoformat(value).date()

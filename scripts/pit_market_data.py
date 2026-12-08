@@ -1,9 +1,3 @@
-"""Validate timestamped market input bundles without certifying vendor evidence.
-
-All security keys are permanent IDs, never inferred ticker aliases.
-The daily universe and calendar must be supplied independently of price coverage.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -17,8 +11,6 @@ import pandas as pd
 
 @dataclass
 class PitMarketData:
-    """Daily nominal prices and evidence on an explicit session calendar."""
-
     market: str
     calendar: pd.DatetimeIndex
     symbols: list[str]
@@ -38,7 +30,6 @@ class PitMarketData:
 
 
 def read_pit_evidence(root: Path, name: str, required: set[str]) -> pd.DataFrame:
-    """Read one evidence table and fail on missing columns or empty identities."""
     frame = pd.read_csv(root / name, dtype={"security_id": str})
     missing = required - set(frame.columns)
     if missing:
@@ -53,7 +44,6 @@ def read_pit_evidence(root: Path, name: str, required: set[str]) -> pd.DataFrame
 
 
 def pit_evidence_times(frame: pd.DataFrame, columns: tuple[str, ...]) -> None:
-    """Require explicit timezone offsets, then normalize evidence timestamps to UTC."""
     for column in columns:
         text = frame[column].astype(str)
         if not text.str.contains(r"(?:Z|[+-]\d\d:\d\d)$", regex=True).all():
@@ -64,7 +54,6 @@ def pit_evidence_times(frame: pd.DataFrame, columns: tuple[str, ...]) -> None:
 
 
 def pit_evidence_sessions(frame: pd.DataFrame) -> None:
-    """Require date-only session keys, not intraday or timezone-dependent dates."""
     if not frame.session.astype(str).str.fullmatch(r"\d{4}-\d{2}-\d{2}").all():
         raise ValueError("PIT market data session must be YYYY-MM-DD")
     frame["session"] = pd.to_datetime(frame.session, errors="raise")
@@ -78,12 +67,6 @@ def load_pit_market_bundle(
     *,
     history_sessions: int = 1,
 ) -> PitMarketData:
-    """Load complete daily evidence; refuse unknown actions and unsupported short claims.
-
-    This validates a supplied data contract, not the truth or completeness of its source.
-    No indicator, order, or fill model is applied here.
-    history_sessions specifies the caller's required contiguous price history.
-    """
     if history_sessions < 1:
         raise ValueError("PIT market data history_sessions must be positive")
     metadata = json.loads((root / "metadata.json").read_text())
@@ -155,7 +138,6 @@ def load_pit_market_bundle(
         < sessions.decision_at.iloc[1:].to_numpy()
     ).all():
         raise ValueError("PIT market data sessions overlap next decision")
-    # Keep all supplied warmup; never infer sessions from a benchmark's prices.
     sessions = sessions[sessions.session <= end].set_index("session")
     calendar = pd.DatetimeIndex(sessions.index)
     securities = read_pit_evidence(
@@ -202,7 +184,6 @@ def load_pit_market_bundle(
             raise ValueError(f"PIT market data unknown security or session in {name}")
         return frame
 
-    # Exactly one manifest row per supplied session, including empty-universe days.
     universe_days = read_pit_evidence(
         root, "universe_sessions.csv", {"session", "available_at", "member_count"}
     )
@@ -237,8 +218,6 @@ def load_pit_market_bundle(
         raise ValueError("PIT market data universe member outside listing interval")
     member_counts = universe.groupby("session").size().reindex(calendar, fill_value=0)
     if metadata["universe_kind"] == "all_listed":
-        # Unique valid member IDs plus matching counts establish set equality.
-        # Count listing intervals once, rather than filtering the master every session.
         listing_changes = np.zeros(len(calendar) + 1, dtype=np.int64)
         first = calendar.searchsorted(securities.listed_on, side="left")
         last = calendar.searchsorted(
@@ -276,7 +255,6 @@ def load_pit_market_bundle(
         | (bars.session > bars.security_id.map(security_master.delisted_on))
     ).any():
         raise ValueError("PIT market data quote outside listing interval")
-    # Delisting settlement is unsupported. Refuse it even without an action row.
     for row in securities.itertuples():
         if pd.notna(row.delisted_on) and row.delisted_on <= end:
             j = symbol_indices[row.security_id]
@@ -313,7 +291,6 @@ def load_pit_market_bundle(
         valid &= (numeric.high >= numeric[["open", "close"]].max(axis=1)) & (
             numeric.low <= numeric[["open", "close"]].min(axis=1)
         )
-        # Outcome bars must not claim to have been available before that bar closed.
         if (
             group.available_at.dropna()
             < sessions.loc[group.available_at.dropna().index, "close_at"]
@@ -323,7 +300,6 @@ def load_pit_market_bundle(
         for key in keys[:5]:
             arrays[key][:, j] = numeric[key].where(valid).to_numpy()
         invalid_counts[symbol] = int((~valid & group.available_at.notna()).sum())
-        # Adjust only when an action occurs. Future action rows never rescale past signals.
         close = pd.Series(arrays["close"][:, j], index=calendar)
         split = pd.Series(arrays["split"][:, j], index=calendar)
         dividend = pd.Series(arrays["dividend"][:, j], index=calendar)
@@ -349,8 +325,6 @@ def load_pit_market_bundle(
         arrays["complete_window"][:, j] = (
             close.notna().rolling(history_sessions).sum().eq(history_sessions)
         )
-        # Recursive indicators can retain every observation since the latest missing bar.
-        # Segmented cumulative maxima check the whole chain in linear time.
         arrived = bar_times.notna().to_numpy()
         arrival_ns = pd.Series(bar_times.array.as_unit("ns").asi8, index=calendar)
         latest_arrival = arrival_ns.groupby((~arrived).cumsum()).cummax().to_numpy()
@@ -361,7 +335,6 @@ def load_pit_market_bundle(
             latest_arrival[:-1] <= decision_ns[1:]
         )
 
-    # Borrow evidence is optional; its absence must not become assumed availability.
     permissions_path = root / "short_permissions.csv"
     if permissions_path.exists():
         if not metadata.get("borrow_source"):

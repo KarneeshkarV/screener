@@ -1,16 +1,3 @@
-"""NSE bhavcopy delivery overlay.
-
-Pulls daily ``sec_bhavdata_full`` files via jugaad-data, computes delivery_pct,
-delivery_rvol, and conviction_score for each (symbol, date) pair, and joins
-the result onto a detector ``Event``.
-
-The bhavcopy CSVs ship column names with a leading space (`` SERIES`` rather
-than ``SERIES``). We strip that quirk on load. SERIES is filtered to cash
-equity (`EQ`, `BE`, `BZ`) so government securities and SME segments are
-excluded — those have very different delivery profiles and would distort
-the SMA window.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -35,11 +22,6 @@ LONG_HOLDER_DELIVERY_PCT = 60.0
 
 
 def _load_one_day(dt: date) -> pd.DataFrame | None:
-    """Return a (date, symbol)-indexed DataFrame for one trading day.
-
-    Returns ``None`` on any failure (404 = market holiday, network glitch,
-    parse error). Caller is expected to skip silently and move on.
-    """
     df = load_delivery_bhavcopy_csv(
         dt,
         CACHE_DIR,
@@ -65,20 +47,11 @@ def load_delivery_panel(
     as_of: date,
     history_days: int = 40,
 ) -> pd.DataFrame:
-    """Return the (symbol, date)-indexed delivery panel for the given window.
-
-    ``history_days`` is in calendar days; pulled across roughly that many
-    business days backwards from ``as_of`` so the 20-bar delivery SMA has a
-    clean window. Holidays and weekends silently produce no rows for that
-    date — the consumer downstream computes RVOL on whatever bars exist.
-    """
     sym_set = {s.upper() for s in symbols}
     frames: list[pd.DataFrame] = []
     cur = as_of
     earliest = as_of - timedelta(days=history_days)
     while cur >= earliest:
-        # Skip weekends + known NSE holidays locally; degrades to a weekday-only
-        # check when the holiday set is unavailable (jugaad still hits archives).
         if is_trading_day(cur):
             day = _load_one_day(cur)
             if day is not None and not day.empty:
@@ -94,7 +67,6 @@ def load_delivery_panel(
 
 
 def compute_delivery_metrics(panel: pd.DataFrame) -> pd.DataFrame:
-    """Add delivery_rvol + conviction_score columns to a delivery panel."""
     if panel.empty:
         out = panel.copy()
         for col in (
@@ -110,16 +82,10 @@ def compute_delivery_metrics(panel: pd.DataFrame) -> pd.DataFrame:
         lambda s: s.shift(1).rolling(DELIVERY_SMA_WINDOW, min_periods=5).mean()
     )
     panel["delivery_rvol"] = panel["DELIV_QTY"] / panel["delivery_sma_20"]
-    # Rolling mean of DELIV_PER for build-up detection — the per-bar
-    # delivery_pct is too noisy on its own; sustained-elevation over weeks is
-    # what marks accumulation.
     panel["delivery_pct_sma_20"] = panel.groupby("SYMBOL")["DELIV_PER"].transform(
         lambda s: s.rolling(DELIVERY_SMA_WINDOW, min_periods=5).mean()
     )
-    # delivery_trend: latest DELIV_PER relative to its 20-bar mean (same ratio
-    # idiom as delivery_rvol) — > 1 means delivery running hot vs recent norm.
     panel["delivery_trend"] = panel["DELIV_PER"] / panel["delivery_pct_sma_20"]
-    # delivery_spike: z-score of DELIV_PER over the trailing 20 bars.
     delivery_pct_std_20 = panel.groupby("SYMBOL")["DELIV_PER"].transform(
         lambda s: s.rolling(DELIVERY_SMA_WINDOW, min_periods=5).std(ddof=0)
     )
@@ -147,7 +113,6 @@ def _delivery_notes(rvol: float, delivery_pct: float | None, direction: str) -> 
 
 
 def overlay_events(events: list[Event], panel: pd.DataFrame) -> list[Event]:
-    """Mutate ``events`` in place with delivery_qty / pct / rvol / conviction."""
     if not events:
         return events
     panel = compute_delivery_metrics(panel)
@@ -160,7 +125,7 @@ def overlay_events(events: list[Event], panel: pd.DataFrame) -> list[Event]:
         if key not in indexed.index:
             continue
         selected = indexed.loc[key]
-        if isinstance(selected, pd.DataFrame):  # pragma: no cover - keys deduped
+        if isinstance(selected, pd.DataFrame):
             row = cast(pd.Series, selected.iloc[0])
         else:
             row = selected
@@ -180,7 +145,7 @@ def overlay_events(events: list[Event], panel: pd.DataFrame) -> list[Event]:
         ev.delivery_spike = (
             float(row["delivery_spike"]) if not pd.isna(row["delivery_spike"]) else None
         )
-        if ev.delivery_pct is not None and ev.rvol == ev.rvol:  # not NaN
+        if ev.delivery_pct is not None and ev.rvol == ev.rvol:
             ev.conviction_score = round(ev.rvol * (ev.delivery_pct / 100.0), 4)
         notes = _delivery_notes(ev.rvol, ev.delivery_pct, ev.direction)
         if notes:
@@ -195,14 +160,6 @@ def quiet_accumulation_events(
     min_rvol_skip: float,
     existing_events: Iterable[Event] | None = None,
 ) -> list[Event]:
-    """Surface 'quiet accumulation' bars: delivery RVOL >= 2 even though
-    raw volume RVOL is below the unusual-volume threshold.
-
-    These are events the regular detector would discard. They need to be
-    re-built from scratch because we explicitly want bars that *failed*
-    the volume thresholds. Symbols already emitted by the regular detector
-    are skipped so a z-score-only detector event is not duplicated.
-    """
     if panel.empty:
         return []
     existing_symbols = {ev.symbol.upper() for ev in existing_events or []}
@@ -227,7 +184,7 @@ def quiet_accumulation_events(
         )
         rvol = v / avg20 if avg20 and avg20 > 0 else float("nan")
         if not pd.isna(rvol) and rvol >= min_rvol_skip:
-            continue  # already covered by the regular detector
+            continue
         prev_close = (
             float(df["close"].iloc[-2]) if len(df) >= 2 else float(last["close"])
         )

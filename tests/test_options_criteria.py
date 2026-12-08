@@ -43,8 +43,6 @@ def _panel() -> pd.DataFrame:
                     "put_writing_near_spot": 80.0 if symbol == "AAA" else None,
                     "implied_move_pct": 4.0 if symbol == "AAA" else 10.0,
                     "pcr": 1.2,
-                    # cheap_earnings_vol requires an earnings event inside the
-                    # front expiry; this fixture's expiries sit after its as_of.
                     "front_expiry": "2026-07-17",
                 }
             )
@@ -174,8 +172,6 @@ def _prices_fixture(tickers, _start, _end):
 def _next_earnings_fixture(tickers, market, *, as_of=None):
     assert market == "us"
     assert as_of == date(2026, 7, 6)
-    # AAA reports inside the fixture's 2026-07-17 front expiry; BBB has no
-    # known upcoming event, so it must never surface as cheap earnings vol.
     return {
         ticker: date(2026, 7, 10) if ticker == "AAA" else None for ticker in tickers
     }

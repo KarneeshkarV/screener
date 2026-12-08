@@ -1,8 +1,3 @@
-"""Unit tests for earnings blackout gates and screen days_to_earnings enrichment.
-
-All network access is stubbed — no live yfinance / NSE calls.
-"""
-
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
@@ -55,7 +50,6 @@ def _rolling_cfg(**overrides) -> BacktestConfig:
 
 
 def test_build_rolling_candidate_matrices_earnings_blackout():
-    # Calendar-day range so blackout windows are exact day offsets (not bdays).
     idx = pd.date_range("2024-01-01", periods=20, freq="D")
     bars = make_bars(n=20, open_base=100.0)
     bars.index = idx
@@ -65,7 +59,6 @@ def test_build_rolling_candidate_matrices_earnings_blackout():
         "BBB": pd.Series(True, index=idx),
     }
     master = list(idx)
-    # Earnings on day 10 → with N=2, blackout covers days 8, 9, 10 (inclusive).
     earn_day = idx[10].date()
     warnings: list[str] = []
     mats = _build_rolling_candidate_matrices(
@@ -74,25 +67,21 @@ def test_build_rolling_candidate_matrices_earnings_blackout():
         {},
         master,
         lookback_required=3,
-        earnings_blackout={"AAA": [earn_day]},  # BBB has no data
+        earnings_blackout={"AAA": [earn_day]},
         earnings_blackout_days=2,
         warnings=warnings,
     )
-    # Outside window: untouched.
     assert bool(mats.signal_mat.iloc[5]["AAA"])
     assert bool(mats.signal_mat.iloc[12]["AAA"])
-    # Inside window (E-2, E-1, E): suppressed.
     assert not bool(mats.signal_mat.iloc[8]["AAA"])
     assert not bool(mats.signal_mat.iloc[9]["AAA"])
     assert not bool(mats.signal_mat.iloc[10]["AAA"])
-    # Ticker without earnings data is never gated.
     assert bool(mats.signal_mat.iloc[8]["BBB"])
     assert bool(mats.signal_mat.iloc[10]["BBB"])
     assert any("lack earnings dates" in w and "BBB" in w for w in warnings)
 
 
 def test_build_rolling_candidate_matrices_earnings_blackout_includes_day_zero():
-    """N=0 still blackouts the earnings date itself."""
     idx = pd.date_range("2024-01-01", periods=10, freq="D")
     bars = make_bars(n=10, open_base=100.0)
     bars.index = idx
@@ -174,7 +163,6 @@ def test_next_earnings_date():
     )
     assert next_earnings_date([date(2024, 1, 1)], as_of) is None
     assert next_earnings_date(None, as_of) is None
-    # On the day itself counts as upcoming.
     assert next_earnings_date([date(2024, 3, 1)], as_of) == date(2024, 3, 1)
     assert next_earnings_date([pd.NaT, date(2024, 4, 1)], as_of) == date(2024, 4, 1)
 
@@ -235,7 +223,6 @@ def test_fetch_next_earnings_dates_india_stub():
         nse_fetcher=lambda: nse,
     )
     assert out["RELIANCE"] == date(2024, 7, 10)
-    # Past-only earnings → unknown.
     assert out["NSE:TCS"] is None
     assert out["INFY"] is None
 
@@ -298,20 +285,12 @@ def test_rolling_backtest_loads_earnings_blackout_map(monkeypatch):
     )
 
     assert [(tickers, market) for tickers, market, _years in calls] == [(["AAA"], "us")]
-    # The collectors keep dates after ``today - years * 365``; that cutoff must
-    # reach back to the window's start, whatever today is.
     years = calls[0][2]
     assert date.today() - timedelta(days=years * 365) <= bars.index[0].date()
     assert result.trades == []
 
 
 def test_earnings_blackout_span_reaches_an_old_window(monkeypatch):
-    """An old window still gets its own earnings dates.
-
-    The span was sized from the window's length, but the collectors count it
-    back from today, so a 2015-2016 backtest asked for three years and got
-    only recent dates: the gate was silently off for the whole run.
-    """
     from screener.backtester.price_panel import PricePanel
     from screener.backtester.signal_panel import (
         SignalPanelInputs,
@@ -374,8 +353,8 @@ def test_enrich_days_to_earnings_and_buffer_filter():
 
     def provider(symbols, market, *, as_of):
         return {
-            "AAA": date(2024, 5, 6),  # 5 days
-            "BBB": date(2024, 6, 1),  # 31 days
+            "AAA": date(2024, 5, 6),
+            "BBB": date(2024, 6, 1),
             "CCC": None,
         }
 
@@ -383,7 +362,6 @@ def test_enrich_days_to_earnings_and_buffer_filter():
     assert enriched["days_to_earnings"].tolist() == [5, 31, None]
 
     filtered = filter_earnings_buffer(enriched, 5)
-    # AAA has dte=5 <= 5 → dropped; BBB and CCC kept.
     assert filtered["name"].tolist() == ["BBB", "CCC"]
     assert filtered["days_to_earnings"].tolist() == [31, None]
 
@@ -485,7 +463,6 @@ def test_screen_workflow_earnings_buffer(monkeypatch, tmp_path):
 
 
 def test_enrich_days_to_earnings_default_provider(monkeypatch):
-    """provider=None imports the real earnings-dates fetcher lazily."""
     from screener.earnings_backtest import earnings_dates
 
     as_of = date(2024, 3, 1)

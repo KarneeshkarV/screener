@@ -45,14 +45,11 @@ CHAN_STRATEGIES = (
 
 
 def write_study_json(path: Path, payload: object) -> None:
-    """Save research metadata with dates converted to ISO strings."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, default=str) + "\n")
 
 
 class FrozenStudyFetcher:
-    """Save the exact fetched bars and reuse them without another provider call."""
-
     def __init__(self, provider: PriceFetcher, directory: Path) -> None:
         self.provider = provider
         self.directory = directory
@@ -98,7 +95,6 @@ class FrozenStudyFetcher:
 
 
 def run_blog_study(args: argparse.Namespace) -> None:
-    """Run each requested cell independently and record acquisition failures."""
     register_blog_momentum_rules()
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -322,7 +318,6 @@ def run_blog_study(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    """Read a fixed research window and explicit market and asset lists."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--start", type=date.fromisoformat, default=date(2020, 1, 1))
     parser.add_argument("--end", type=date.fromisoformat, default=date(2025, 12, 31))

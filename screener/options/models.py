@@ -1,13 +1,3 @@
-"""Source-neutral, immutable option-chain models.
-
-Implied volatility is normalized to a decimal throughout this package
-(``0.25`` means 25%). Prices and greeks retain the units supplied by the
-underlying venue after numeric normalization. Open interest records its
-reporting unit in ``OptionContract.oi_unit`` because venues disagree: NSE's
-UDiff bhavcopy reports ``OpnIntrst`` in underlying shares while live and
-delayed US feeds report contracts.
-"""
-
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, time
@@ -34,8 +24,6 @@ def _as_utc_datetime(value: datetime | date | str) -> datetime:
 
 
 class OptionContract(BaseModel):
-    """One normalized listed option contract."""
-
     model_config = ConfigDict(frozen=True)
 
     symbol: str
@@ -44,10 +32,6 @@ class OptionContract(BaseModel):
     strike: float = Field(ge=0)
     right: OptionRight
     oi: float = Field(default=0.0, ge=0)
-    # Reporting unit of ``oi``: "contracts" (lots) for sources that report open
-    # interest in lots, or "units" for venues such as NSE UDiff bhavcopy whose
-    # ``OpnIntrst`` is already underlying shares (contracts * lot size).
-    # ``volume`` is always reported in contracts.
     oi_unit: Literal["contracts", "units"] = "contracts"
     oi_change: float | None = None
     volume: float = Field(default=0.0, ge=0)
@@ -56,7 +40,6 @@ class OptionContract(BaseModel):
     ask: float | None = Field(default=None, ge=0)
     last: float | None = Field(default=None, ge=0)
     previous_close: float | None = Field(default=None, ge=0)
-    # Official settlement (NSE SttlmPric); used for expiry intrinsic when present.
     settle: float | None = Field(default=None, ge=0)
     delta: float | None = None
     gamma: float | None = None
@@ -93,8 +76,6 @@ class OptionContract(BaseModel):
 
 
 class OptionChain(BaseModel):
-    """A normalized chain, potentially containing multiple expiries."""
-
     model_config = ConfigDict(frozen=True)
 
     underlying: str
@@ -142,8 +123,6 @@ class OptionChain(BaseModel):
 
 
 class ChainMetrics(BaseModel):
-    """Flat, panel-friendly metrics derived from a normalized chain."""
-
     model_config = ConfigDict(frozen=True)
 
     underlying: str

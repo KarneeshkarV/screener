@@ -8,7 +8,6 @@ import pytest
 from click.testing import CliRunner
 
 from screener import cache
-from screener.cli import cli as _root_cli
 from screener.operator import fetch as operator_fetch
 from screener.operator import output as operator_output
 from screener.operator import process as operator_process
@@ -276,7 +275,6 @@ def test_operator_label_and_output_surface_confirmation():
 
 
 def test_participant_and_regime_cli_paths(monkeypatch):
-    assert _root_cli is not None
     runner = CliRunner()
     participant = parse_participant_oi_csv(
         _text("nse_participant_oi_sample.csv"), as_of=date(2026, 7, 8)

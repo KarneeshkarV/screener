@@ -156,7 +156,6 @@ def test_monte_carlo_chunked_draw_matches_per_iteration_draw(monkeypatch, chunk_
 
     result = simulate_monte_carlo(trades, iterations=23, seed=4, ruin_threshold=0.8)
 
-    # The loop this replaced: one ``choice`` per iteration from one generator.
     rng = np.random.default_rng(4)
     terminal, drawdowns, ruined = [], [], 0
     for _ in range(23):
@@ -221,7 +220,6 @@ def test_optimize_validate_reads_an_intraday_ledger(tmp_path):
 
 
 def test_monte_carlo_groups_partial_exit_tranches_into_single_position():
-    """Partial-exit tranches sharing (ticker, open_seq, entry_date) resample as one position."""
     tranche_1 = Trade(
         ticker="AAA",
         rank=1,
@@ -255,8 +253,6 @@ def test_monte_carlo_groups_partial_exit_tranches_into_single_position():
         open_seq=1,
     )
 
-    # Combined position has pnl = 40.0 on entry_cost = 1000.0 -> +4.0% total return.
-    # Because sample_size is 1 position (not 2 tranches), every draw yields +0.04.
     result = simulate_monte_carlo([tranche_1, tranche_2], iterations=200, seed=7)
     assert result.median_return == pytest.approx(0.04)
     assert result.return_p05 == pytest.approx(0.04)
@@ -264,7 +260,6 @@ def test_monte_carlo_groups_partial_exit_tranches_into_single_position():
     assert result.probability_of_profit == 1.0
     assert result.worst_drawdown == 0.0
 
-    # A separate lot (distinct open_seq) stays a separate position.
     second_lot = Trade(
         ticker="AAA",
         rank=2,
@@ -284,15 +279,12 @@ def test_monte_carlo_groups_partial_exit_tranches_into_single_position():
     two_pos = simulate_monte_carlo(
         [tranche_1, tranche_2, second_lot], iterations=500, seed=7
     )
-    # Two positions (+4%, -10%): best 2-draw path is (1.04)^2 - 1 = 0.0816,
-    # worst is (0.90)^2 - 1 = -0.19 (each occurs ~25% of draws, not 3-tranche compounding).
     assert two_pos.return_p95 == pytest.approx(1.04**2 - 1.0)
     assert two_pos.return_p05 == pytest.approx(0.90**2 - 1.0)
     assert two_pos.return_p05 < two_pos.return_p95
 
 
 def test_monte_carlo_includes_dividend_income_from_total_pnl():
-    """In splits_only/none mode, dividend-driven gains are reflected in MC returns."""
     div_winner = Trade(
         ticker="DIV",
         rank=1,
@@ -305,8 +297,8 @@ def test_monte_carlo_includes_dividend_income_from_total_pnl():
         shares=1.0,
         entry_cost=100.0,
         exit_value=98.0,
-        pnl=4.0,  # -2.0 capital + 6.0 cash dividend
-        return_pct=-0.02,  # capital-only return is negative
+        pnl=4.0,
+        return_pct=-0.02,
         dividend_income=6.0,
         open_seq=1,
     )
@@ -341,7 +333,6 @@ def test_monte_carlo_falls_back_to_return_pct_for_zero_entry_cost_fixture():
 
 
 def test_monte_carlo_zero_cost_multi_tranche_uses_share_weighted_return():
-    """Zero-cost positions with multiple tranches compute share-weighted return_pct."""
     tranche_1 = Trade(
         ticker="SYN",
         rank=1,
@@ -374,14 +365,12 @@ def test_monte_carlo_zero_cost_multi_tranche_uses_share_weighted_return():
         return_pct=-0.02,
         open_seq=1,
     )
-    # Share-weighted return: (3 * 0.10 + 1 * (-0.02)) / 4 = 0.07 (not silent 0.0).
     result = simulate_monte_carlo([tranche_1, tranche_2], iterations=100, seed=5)
     assert result.median_return == pytest.approx(0.07)
     assert result.return_p05 == pytest.approx(0.07)
     assert result.return_p95 == pytest.approx(0.07)
     assert result.probability_of_profit == 1.0
 
-    # When total_shares <= 0, fall back to simple mean of finite tranche return_pct.
     zero_share_1 = tranche_1.model_copy(update={"shares": 0.0})
     zero_share_2 = tranche_2.model_copy(update={"shares": 0.0})
     mean_result = simulate_monte_carlo(
@@ -389,7 +378,6 @@ def test_monte_carlo_zero_cost_multi_tranche_uses_share_weighted_return():
     )
     assert mean_result.median_return == pytest.approx(0.04)
 
-    # Non-finite tranche return_pct on a zero-cost multi-tranche position is rejected.
     bad_tranche = tranche_2.model_copy(update={"return_pct": float("nan")})
     with pytest.raises(ValueError, match="trade returns must be finite"):
         simulate_monte_carlo([tranche_1, bad_tranche], iterations=10)
@@ -400,7 +388,6 @@ def test_monte_carlo_rejects_negative_entry_cost():
     with pytest.raises(ValueError, match="entry_cost must be non-negative"):
         simulate_monte_carlo([bad_trade], iterations=10)
 
-    # Even if another tranche in the same position has a larger positive entry_cost.
     t1 = _trade(10.0, 0.10).model_copy(update={"entry_cost": -50.0, "open_seq": 1})
     t2 = _trade(20.0, 0.10).model_copy(update={"entry_cost": 200.0, "open_seq": 1})
     with pytest.raises(ValueError, match="entry_cost must be non-negative"):
@@ -408,7 +395,6 @@ def test_monte_carlo_rejects_negative_entry_cost():
 
 
 def test_monte_carlo_separates_walk_forward_folds_reusing_open_seq():
-    """Walk-forward folds that reuse open_seq with distinct entry_date stay separate."""
     fold_1 = Trade(
         ticker="AAA",
         rank=1,
@@ -441,8 +427,6 @@ def test_monte_carlo_separates_walk_forward_folds_reusing_open_seq():
         return_pct=-0.05,
         open_seq=1,
     )
-    # Two distinct positions (+10%, -5%): 2-draw bootstrap has best (1.10^2 - 1) and
-    # worst (0.95^2 - 1), rather than collapsing into a single +2.5% position.
     result = simulate_monte_carlo([fold_1, fold_2], iterations=500, seed=7)
     assert result.return_p95 == pytest.approx(1.10**2 - 1.0)
     assert result.return_p05 == pytest.approx(0.95**2 - 1.0)
@@ -450,7 +434,6 @@ def test_monte_carlo_separates_walk_forward_folds_reusing_open_seq():
 
 
 def test_monte_carlo_absorbs_bankruptcy_on_returns_below_negative_one():
-    """Returns < -1.0 absorb at 0 equity without sign-flip resurrection."""
     wipeouts = [_trade(-150.0, -1.5), _trade(-150.0, -1.5)]
     result = simulate_monte_carlo(wipeouts, iterations=200, seed=11)
 
@@ -462,7 +445,6 @@ def test_monte_carlo_absorbs_bankruptcy_on_returns_below_negative_one():
     assert result.probability_of_profit == 0.0
     assert result.risk_of_ruin == 1.0
 
-    # Even mixed with a big winner, no path can exceed -100% drawdown.
     mixed = [_trade(-150.0, -1.5), _trade(200.0, 2.0)]
     mixed_result = simulate_monte_carlo(mixed, iterations=500, seed=11)
     assert mixed_result.worst_drawdown >= -1.0
@@ -474,7 +456,6 @@ def test_monte_carlo_rejects_non_finite_trade_returns(bad_value):
     with pytest.raises(ValueError, match="trade returns must be finite"):
         simulate_monte_carlo([_trade(bad_value, bad_value)], iterations=10)
 
-    # Also reject non-finite return_pct on a zero-cost synthetic fixture.
     zero_cost = Trade(
         ticker="BAD",
         rank=1,
@@ -519,7 +500,6 @@ def test_load_trades_preserves_dividend_income_and_open_seq(tmp_path):
     assert trades[1].dividend_income == pytest.approx(2.0)
     assert trades[1].open_seq == 2
 
-    # Legacy CSV without dividend_income / open_seq defaults to 0.0 / 0.
     legacy = tmp_path / "legacy.csv"
     legacy.write_text(
         "ticker,rank,signal_date,entry_date,entry_price,exit_date,exit_price,"
@@ -530,7 +510,6 @@ def test_load_trades_preserves_dividend_income_and_open_seq(tmp_path):
     assert legacy_trades[0].dividend_income == 0.0
     assert legacy_trades[0].open_seq == 0
 
-    # End-to-end optimize validate groups the two tranches into one +4.5% position.
     out_json = tmp_path / "mc.json"
     res = CliRunner().invoke(
         cli,
@@ -560,8 +539,6 @@ def test_load_trades_handles_empty_cells_float_ints_and_legacy_warning(
 
     from screener.backtester.optimization.cli import _load_trades
 
-    # Empty strings in dividend_income/open_seq default to 0.0/0, and pandas-formatted
-    # float integer strings like "2.0" parse cleanly as integers.
     ledger = tmp_path / "pandas_ledger.csv"
     ledger.write_text(
         "ticker,rank,signal_date,entry_date,entry_price,exit_date,exit_price,"
@@ -581,7 +558,6 @@ def test_load_trades_handles_empty_cells_float_ints_and_legacy_warning(
     assert trades[1].open_seq == 0
     assert not any("open_seq" in rec.message for rec in caplog.records)
 
-    # Non-integer float strings and non-finite strings in open_seq are rejected.
     for bad_seq in ("2.5", "nan", "inf"):
         bad_csv = tmp_path / f"bad_{bad_seq}.csv"
         bad_csv.write_text(
@@ -592,7 +568,6 @@ def test_load_trades_handles_empty_cells_float_ints_and_legacy_warning(
         with pytest.raises(ValueError, match="Expected integer value"):
             _load_trades(bad_csv)
 
-    # Legacy CSV without open_seq column logs a warning when rows are present.
     legacy = tmp_path / "legacy_no_open_seq.csv"
     legacy.write_text(
         "ticker,rank,signal_date,entry_date,entry_price,exit_date,exit_price,"
@@ -609,7 +584,6 @@ def test_load_trades_handles_empty_cells_float_ints_and_legacy_warning(
         for rec in caplog.records
     )
 
-    # Empty legacy CSV (headers only) does not warn.
     empty_legacy = tmp_path / "empty_legacy.csv"
     empty_legacy.write_text(
         "ticker,rank,signal_date,entry_date,entry_price,exit_date,exit_price,"
@@ -749,7 +723,6 @@ def test_grid_cache_key_includes_slippage_model():
 
 
 def test_grid_cache_key_includes_trial_count():
-    """A cached Deflated Sharpe was deflated by the grid that produced it."""
     cfg = _config()
     key_args = {
         "runner": "historical",
@@ -825,7 +798,6 @@ def test_optimization_metrics_preserve_canonical_values():
 
 
 def test_optimization_metrics_deflate_the_sharpe_by_the_trial_count():
-    """The optimizer layer owns the deflation: the engines only ever see 1."""
     rng = np.random.default_rng(11)
     equity = pd.Series(100_000.0 * np.cumprod(1.0 + rng.normal(0.001, 0.01, 260)))
     res = BacktestResult(
@@ -847,9 +819,6 @@ def test_optimization_metrics_deflate_the_sharpe_by_the_trial_count():
 
 
 def test_grid_search_deflates_every_row_by_the_configurations_it_evaluated():
-    """n_trials is the size of the grid the search actually ran."""
-    # Mild drift: a strongly trending curve saturates PSR at 1.0, which hides
-    # the deflation instead of measuring it.
     bars = make_bars(n=120, drift=0.03, seed=4)
     fetcher = StubPriceFetcher({"AAA": bars, "SPY": bars})
     cfg = _config(tickers=("AAA",), min_price=None, min_avg_dollar_volume=None)
@@ -932,8 +901,6 @@ def test_optimize_rejects_a_swept_hold_below_one():
     """
     runner = CliRunner()
     bars = make_bars(n=80, seed=21, open_base=100.0)
-    # Injected so a regression fails on the assertion rather than on the
-    # network: without the parse-time check the sweep runs to completion.
     fetcher = StubPriceFetcher({"AAA": bars, "BBB": bars, "SPY": bars})
 
     res = runner.invoke(
@@ -1031,7 +998,6 @@ def test_cli_rejects_invalid_trial_identity_options():
 
 
 def test_cli_grid_persists_rejected_trials_under_explicit_family(tmp_path):
-    """End-to-end offline CLI: rejected trials remain in the shared family DB."""
     import sqlite3
 
     from screener.backtester.optimization.trials import load_trial_search_stats
@@ -1046,7 +1012,6 @@ def test_cli_grid_persists_rejected_trials_under_explicit_family(tmp_path):
     end = bars_a.index[60].date().isoformat()
     runner = CliRunner()
 
-    # High min-trades forces rejection while still recording the attempt.
     res = runner.invoke(
         cli,
         [
@@ -1095,7 +1060,6 @@ def test_cli_grid_persists_rejected_trials_under_explicit_family(tmp_path):
     assert len(rows) >= 2
     assert any(status == "rejected" for status, _ in rows)
 
-    # Second search under the same family accumulates history.
     res2 = runner.invoke(
         cli,
         [

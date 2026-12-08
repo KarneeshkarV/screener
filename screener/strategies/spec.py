@@ -1,26 +1,3 @@
-"""Strategy descriptor and decorator used by every plugin file.
-
-A strategy comes in one of two flavors:
-
-- **callable** (`fn(df) -> list[ResearchTrade]`) — the pine-port style used by
-  `screener.research.pine_runner`. Register with ``@strategy("name") def fn(df)``.
-- **expression** (entry/exit Pine strings) — used by the historical/rolling
-  backtester. Register with ``register_expression_strategy(...)``.
-
-Strategies that need bar prep before the backtester evaluates signals attach a
-``prepare_bars`` hook. That hook requires ``required_lookback``: columns written
-in ``prepare_bars`` are invisible to the entry expression, so fetch cannot size
-history from the AST. ``low_volatility`` is the worked example - it writes
-``vol_252`` from 253 bars behind an entry of ``vol_252 > 0``. This replaces the ``if cfg.strategy_name == ...``
-branches that used to live in the core.
-
-Expression strategies may also declare a ``StrategyProfile``: the candidate
-gate defaults (liquidity filters, regime gate, blackout, sector
-neutralisation) that screen and backtest both load, mirroring
-``SignalPanelInputs``, plus an optional ``tv_prefilter`` naming the criterion
-whose vendor filters cut the field before bars are fetched.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
@@ -49,8 +26,6 @@ V = TypeVar("V")
 
 
 class PrepareCtx(BaseModel):
-    """Inputs handed to a strategy's ``prepare_bars`` hook."""
-
     market: str
     benchmark: str
     bars_by_tv: dict[str, pd.DataFrame]
@@ -66,11 +41,6 @@ class PrepareCtx(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     def mask_rank_reference(self, scores: pd.DataFrame) -> pd.DataFrame:
-        """Exclude names outside dated membership before cross-sectional transforms.
-
-        Preserve all price history so an admitted member has valid indicators.
-        With no dated history, the explicitly selected fixed universe is used.
-        """
         if self.membership_windows:
             eligible = pd.DataFrame(False, index=scores.index, columns=scores.columns)
             for ticker, start, end in self.membership_windows:
@@ -94,54 +64,22 @@ class PrepareCtx(BaseModel):
 PrepareBarsFn = Callable[[PrepareCtx], dict[str, pd.DataFrame]]
 LookbackFn = Callable[[], int]
 
-#: Builds one derived column from a single ticker's OHLCV frame. Pure and
-#: bar-local on purpose: it sees no panel, no market and no fetcher, which is
-#: what lets the same declaration serve the backtester and the pine_runner.
 BarColumnFn = Callable[[pd.DataFrame], pd.Series]
 
-#: Optional panel form of a recipe: the same column for many tickers at once,
-#: over ``(bars, symbols)`` arrays keyed "open"/"high"/"low"/"close"/"volume".
-#: It exists for the recipes whose indicator recurses bar by bar, where the
-#: per-ticker form pays one Python step per bar *per ticker*. Only the shape
-#: changes; the arithmetic is the same call into ``screener/indicators/``.
 BarColumnPanelFn = Callable[[Mapping[str, np.ndarray]], np.ndarray]
 
-#: Fields offered to a panel recipe, when every frame in the group has them.
 _PANEL_FIELDS = ("open", "high", "low", "close", "volume")
 
-#: Attribute a ``@bar_column`` recipe carries its warm-up on.
 _BAR_COLUMN_LOOKBACK = "_bar_column_lookback"
 
-#: Attribute a recipe carries its optional panel form on.
 _BAR_COLUMN_PANEL = "_bar_column_panel"
 
-#: Attribute marking a ``prepare_bars`` hook as derived from ``bar_columns``
-#: rather than hand-written. Consumers that can apply the columns themselves
-#: (the pine_runner) use it to tell "prep I can reproduce" from "prep I cannot".
 _DERIVED_FROM_BAR_COLUMNS = "_derived_from_bar_columns"
 
 
 def bar_column(
     required_lookback: int, panel: BarColumnPanelFn | None = None
 ) -> Callable[[BarColumnFn], BarColumnFn]:
-    """Declare how many bars of history a column recipe needs to be valid.
-
-    The warm-up is invisible to the entry/exit AST - an expression naming
-    ``bb_upper`` says nothing about the 350-bar window behind it - so each
-    recipe carries its own, and ``register_expression_strategy`` folds the
-    largest into the spec's ``required_lookback``. Leaving it undeclared is
-    rejected at registration rather than defaulting to zero: a silent zero is
-    what let a 350-bar Bollinger column ship behind a one-bar ``crossover``.
-
-    The unit matches :func:`screener.backtester.pine.required_lookback`: the
-    rolling window length, so a column built from ``rolling(20).shift(1)``
-    declares 21.
-
-    ``panel`` is an optional second form of the same recipe that builds the
-    column for a whole group of tickers at once; see :data:`BarColumnPanelFn`.
-    It is an optimisation only - a recipe without one is still correct, just
-    slower - and :func:`apply_bar_columns_to_panel` is the only caller.
-    """
     if required_lookback < 0:
         raise ValueError("bar column lookback must not be negative")
 
@@ -154,12 +92,10 @@ def bar_column(
 
 
 def bar_column_panel_fn(build: BarColumnFn) -> BarColumnPanelFn | None:
-    """The recipe's panel form, or None when it only has the per-ticker one."""
     return cast("BarColumnPanelFn | None", getattr(build, _BAR_COLUMN_PANEL, None))
 
 
 def bar_columns_lookback(bar_columns: Mapping[str, BarColumnFn]) -> int:
-    """Largest warm-up any of the declared columns needs, in bars."""
     floor = 0
     for column, build in bar_columns.items():
         declared = getattr(build, _BAR_COLUMN_LOOKBACK, None)
@@ -172,23 +108,12 @@ def bar_columns_lookback(bar_columns: Mapping[str, BarColumnFn]) -> int:
     return floor
 
 
-#: Intermediates shared by the recipes of one :func:`apply_bar_columns` call.
-#: ``None`` outside such a call, so a recipe invoked on its own computes afresh.
 _SHARED_INTERMEDIATES: ContextVar[dict[str, Any] | None] = ContextVar(
     "_SHARED_INTERMEDIATES", default=None
 )
 
 
 def shared_intermediate(key: str, compute: Callable[[], V]) -> V:
-    """``compute()``, built once per frame while its bar columns are applied.
-
-    Several recipes of one strategy read the same intermediate - MACD's line
-    and signal both need EMA12 and EMA26, and AO is read at three lags - and
-    each recipe only sees the frame. Within one :func:`apply_bar_columns` call
-    every recipe gets the same frame, so the first recipe's result is reused by
-    the rest. ``key`` must therefore name everything the value depends on, and
-    the value must not be mutated by its readers.
-    """
     memo = _SHARED_INTERMEDIATES.get()
     if memo is None:
         return compute()
@@ -200,7 +125,6 @@ def shared_intermediate(key: str, compute: Callable[[], V]) -> V:
 def apply_bar_columns(
     bar_columns: Mapping[str, BarColumnFn] | None, bars: pd.DataFrame
 ) -> pd.DataFrame:
-    """Return ``bars`` with each declared column computed and attached."""
     if not bar_columns or bars is None or bars.empty:
         return bars
     frame = bars.copy()
@@ -213,39 +137,12 @@ def apply_bar_columns(
     return frame
 
 
-#: Most columns one panel may hold. The bar loop inside a panel recipe runs
-#: once per panel however wide it is, so wider is faster - but the stacked
-#: fields are dense, and a whole market in one panel would allocate more than
-#: the saving is worth. A few hundred columns keeps the loop count low and the
-#: peak allocation a few megabytes per field.
 _MAX_PANEL_COLUMNS = 512
 
-#: How much taller a panel may be than the average history it holds. Frames are
-#: stacked longest-first, so a panel is nearly dense unless the group mixes
-#: histories of wildly different lengths; past this ratio the padding costs
-#: more than the shared loop saves.
 _MAX_PANEL_PADDING = 2.0
 
 
 def _panel_groups(bars_by_tv: Mapping[str, pd.DataFrame]) -> list[list[str]]:
-    """Frames that can be stacked, longest history first, as lists of tickers.
-
-    Stacking is *left-aligned*: a member's bars occupy rows ``0 .. len(bars)``
-    of the panel and the rows past its last bar are NaN. Nothing has to share a
-    calendar, because a panel recipe never compares one column against another
-    - each column is that symbol's own bar sequence, in its own order, exactly
-    as the per-ticker path would pass it.
-
-    That is also why the padding is safe where an aligned calendar's was not.
-    Every indicator behind these recipes is causal: bar ``i`` reads rows ``i``
-    and earlier only. Padding that lies *after* a symbol's last bar therefore
-    cannot reach any of its real bars, whatever the recipe does with it. Rows
-    inserted before or inside a history could, which is why they are not.
-
-    Sorting by length keeps each panel nearly dense; the two guards below bound
-    what is left. A group of one is dropped: it saves nothing over the
-    per-ticker path and would only pay for the stack and the slice back.
-    """
     ordered = sorted(
         (tv for tv, bars in bars_by_tv.items() if bars is not None and not bars.empty),
         key=lambda tv: bars_by_tv[tv].shape[0],
@@ -276,21 +173,6 @@ def apply_bar_columns_to_panel(
     bar_columns: Mapping[str, BarColumnFn] | None,
     bars_by_tv: Mapping[str, pd.DataFrame],
 ) -> dict[str, pd.DataFrame]:
-    """``apply_bar_columns`` over many tickers, in one pass where a recipe allows it.
-
-    A recipe that declares a panel form is built once per group of tickers
-    rather than once per ticker. That is what makes the two
-    recursive recipes affordable: their indicators step through bars in Python,
-    so the per-ticker form costs one step per bar per ticker, while the panel
-    form costs one step per bar for the whole group.
-
-    Grouping is :func:`_panel_groups`: members are stacked left-aligned, so a
-    shorter history is padded with NaN only past its last bar. A panel recipe
-    must give such a column exactly what the symbol's own frame gives - a NaN
-    run past the history means "no bars here", never "a bar with no price".
-    Anything the grouping leaves out, and any recipe with no panel form, falls
-    back to the per-ticker path.
-    """
     if not bar_columns:
         return dict(bars_by_tv)
     panel_builders = {}
@@ -324,8 +206,6 @@ def apply_bar_columns_to_panel(
         try:
             built = {column: build(fields) for column, build in panel_builders.items()}
         except KeyError:
-            # A recipe wanted a field this group does not carry. Leave the
-            # group to the per-ticker path, which raises where it always did.
             continue
         for position, (tv, frame) in enumerate(zip(members, frames)):
             prepared_frame = apply_bar_columns(per_ticker, frame)
@@ -345,13 +225,6 @@ def apply_bar_columns_to_panel(
 
 
 def _prepare_from_bar_columns(bar_columns: Mapping[str, BarColumnFn]) -> PrepareBarsFn:
-    """Lift bar-local column builders into the panel-level prepare_bars hook.
-
-    Declaring ``bar_columns`` therefore costs the backtester nothing new: it
-    keeps calling ``prepare_bars`` exactly as before. The same mapping is read
-    directly by ``screener.strategies.registry`` for the pine_runner, so the
-    columns an expression reads are defined once rather than once per consumer.
-    """
 
     def _prepare(ctx: PrepareCtx) -> dict[str, pd.DataFrame]:
         return apply_bar_columns_to_panel(bar_columns, ctx.bars_by_tv)
@@ -361,7 +234,6 @@ def _prepare_from_bar_columns(bar_columns: Mapping[str, BarColumnFn]) -> Prepare
 
 
 def is_derived_from_bar_columns(prepare_bars: PrepareBarsFn | None) -> bool:
-    """True when the hook is just ``bar_columns`` lifted to the panel level."""
     return bool(getattr(prepare_bars, _DERIVED_FROM_BAR_COLUMNS, False))
 
 
@@ -418,14 +290,10 @@ class StrategyProfile(BaseModel):
     tv_prefilter: str | None = None
 
 
-# The shared baseline every strategy without its own profile resolves to.
-# Equal to the effective BacktestConfig defaults by construction.
 DEFAULT_STRATEGY_PROFILE = StrategyProfile()
 
 
 class StrategySpec(BaseModel):
-    """Shared identity for the registry's two explicit strategy shapes."""
-
     kind: Literal["callable", "expression"]
     name: str
 
@@ -441,28 +309,17 @@ class StrategySpec(BaseModel):
 
 
 class CallableStrategySpec(StrategySpec):
-    """A strategy executed directly against an OHLCV frame."""
-
     kind: Literal["callable"] = "callable"
     callable_fn: StrategyFn
 
 
 class ExpressionStrategySpec(StrategySpec):
-    """A backtest strategy expressed as entry/exit rules and optional bar prep."""
-
     kind: Literal["expression"] = "expression"
     entry: str
     exit: str | None = None
     prepare_bars: PrepareBarsFn | None = None
     required_lookback: LookbackFn | None = None
-    # Bar-local derived columns the entry/exit expressions may reference by
-    # name. Keeps the Pine grammar fixed (plan D10): a new indicator becomes a
-    # column, never a new function in the parser.
     bar_columns: SkipValidation[Mapping[str, BarColumnFn]] | None = None
-    # Declared candidate-gate defaults. ``None`` keeps the plugin on the
-    # effective defaults (``DEFAULT_STRATEGY_PROFILE``). Both the screen and
-    # the rolling backtest read it, which is what keeps the two paths from
-    # drifting by config instead of by code.
     profile: StrategyProfile | None = None
 
     @field_validator("entry")
@@ -488,20 +345,6 @@ registry: Registry[StrategySpec] = Registry("strategy")
 
 
 class DerivedView(Mapping[str, V]):
-    """Read-only, live ``name -> value`` projection of :data:`registry`.
-
-    This is *not* a stored dict: every lookup and iteration re-reads the
-    underlying :data:`registry`, so there is no second copy of the strategy
-    table that can drift out of sync (e.g. if a plugin registers late). The
-    ``project`` callback maps a :class:`StrategySpec` to a value, or to ``None``
-    to exclude that spec from the view.
-
-    Exists so the historical import sites — ``registry.STRATEGIES`` (callable
-    strategies for the pine runner) and ``expressions.NAMED_STRATEGIES``
-    (entry/exit expression strategies for the backtester) — keep working as
-    thin derived accessors of the one registry.
-    """
-
     def __init__(self, project: Callable[[StrategySpec], V | None]) -> None:
         self._project = project
 
@@ -524,7 +367,6 @@ def strategy(
     name: str,
     **meta: Any,
 ) -> Callable[[F], F]:
-    """Register a callable ``(frame) -> trades`` strategy."""
 
     def _wrap(value: F) -> F:
         spec = CallableStrategySpec(
@@ -548,21 +390,12 @@ def register_expression_strategy(
     bar_columns: Mapping[str, BarColumnFn] | None = None,
     **meta: Any,
 ) -> ExpressionStrategySpec:
-    """Register an expression strategy directly, without a fake function body."""
     if bar_columns and prepare_bars is not None:
-        # The two consumers would disagree: the backtester runs only the hook
-        # (so the columns never exist and the expression raises PineNameError),
-        # while the pine_runner applies only the columns. A hook that needs the
-        # columns should call apply_bar_columns itself.
         raise ValueError(
             f"strategy {name!r} declares both bar_columns and prepare_bars; "
             "fold the columns into the hook with apply_bar_columns"
         )
     if bar_columns:
-        # A bar column's warm-up is invisible to the entry/exit AST, so fold it
-        # into the spec's own lookback. Without this the fetch window and the
-        # candidate mask both size themselves off the expression alone, and a
-        # long-window column is silently NaN over the whole backtest.
         column_floor = bar_columns_lookback(bar_columns)
         prepare_bars = _prepare_from_bar_columns(bar_columns)
         declared_lookback = required_lookback
@@ -586,7 +419,6 @@ def register_expression_strategy(
 
 
 def discover_plugins() -> None:
-    """Import every plugin module so its ``@strategy`` decorators fire."""
     from screener.strategies.plugins import (  # noqa: F401
         awesome_oscillator,
         bb_breakout,
@@ -626,12 +458,6 @@ def discover_plugins() -> None:
 
 
 def resolve_strategy_spec(name: str | None) -> StrategySpec | None:
-    """Resolve a registered or dynamic strategy through one canonical path.
-
-    A name that is not a strategy but *is* a screen-only scorer raises rather
-    than resolving to ``None``: silently reporting "unknown strategy" for
-    ``value`` or ``quality`` hides the real reason those cannot be backtested.
-    """
     if name is None:
         return None
     discover_plugins()
@@ -648,13 +474,6 @@ def resolve_strategy_spec(name: str | None) -> StrategySpec | None:
 
 
 def _floor(value: float | None, default: float | None) -> float | None:
-    """One liquidity gate, resolved against its per-market floor.
-
-    ``None`` means "nobody named a value", so the market's own minimum stands.
-    An explicit ``0`` means "disabled" and resolves to ``None``, which is how
-    the backtest CLI has always spelled "admit everything". Any other value is
-    what the profile or the caller asked for and is used as given.
-    """
     resolved = default if value is None else value
     return None if resolved == 0 else resolved
 
@@ -665,25 +484,6 @@ def resolve_strategy_profile(
     *,
     market: str,
 ) -> StrategyProfile:
-    """Effective candidate gates: declared profile, overrides, then market floor.
-
-    A spec without a ``profile`` resolves to :data:`DEFAULT_STRATEGY_PROFILE`,
-    so the resolved value is total for every expression strategy. Overrides
-    use ``SignalPanelInputs`` field names, win over both the defaults and any
-    attached profile, and are validated by rebuilding the model; unknown keys
-    raise instead of silently doing nothing. The backtest CLI passes the flags
-    the user actually typed as overrides, so a flag left at its option default
-    lets the profile speak.
-
-    ``market`` is required, and deliberately so. The per-market liquidity floor
-    used to be applied by the rolling CLI *after* this call and by nothing else,
-    so a screen resolved the same strategy without a floor the backtest applied
-    - a name below the venue minimum was screened as a candidate and could never
-    have been entered by a backtest. Applying it here makes the floor structural:
-    a caller cannot reach the gates without naming the venue they apply to.
-    """
-    # Local import: ``screener.markets`` pulls the backtester, and this module
-    # must stay importable without it.
     from screener.markets import get_market
 
     base = (
@@ -700,8 +500,6 @@ def resolve_strategy_profile(
             )
         base = StrategyProfile(**{**base.model_dump(), **overrides})
 
-    # ``get_market`` raises on an unknown name rather than quietly resolving to
-    # no floor: a typo'd market must not produce an unfloored screen.
     venue = get_market(market)
     return base.model_copy(
         update={

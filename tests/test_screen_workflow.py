@@ -72,7 +72,6 @@ def test_screen_workflow_csv_short_circuits_history_and_report(monkeypatch, tmp_
     assert outcome.df is not None
     assert outcome.df["name"].tolist() == ["AAA", "BBB"]
     assert "days_to_earnings" in outcome.df.columns
-    # as_of is the scan fetch time the workflow received, not run time.
     assert outcome.as_of == _AS_OF
     assert calls == ["scan"]
 
@@ -200,14 +199,6 @@ def test_screen_workflow_previous_run_diff_uses_explicit_report_path(
 
 
 def test_bar_screen_warns_when_the_prefilter_scan_hits_its_cap(monkeypatch, caplog):
-    """A truncated scan drops names the bar rule never saw, so it must say so.
-
-    The prefilter is an optimisation, never a rule: it may only remove names
-    the bar rule would have removed anyway (D21). A scan capped at
-    ``_PREFILTER_CANDIDATE_CAP`` and ordered by volume breaks that on any field
-    wider than the cap, and nothing downstream can tell the difference between
-    a short field and a truncated one.
-    """
     from screener.screen_candidates import ScreenStrategy
     from screener.strategies.spec import discover_plugins, resolve_strategy_spec
 
@@ -221,7 +212,6 @@ def test_bar_screen_warns_when_the_prefilter_scan_hits_its_cap(monkeypatch, capl
     _patch(
         monkeypatch,
         resolve_screen_strategy=lambda names: strategy,
-        # The vendor matched 9000 names; the capped scan returned 3.
         scan=lambda **kwargs: (9000, returned, _AS_OF),
         screen_candidates=lambda *args, **kwargs: _df("T0"),
         save_run=lambda *args: 1,
@@ -243,7 +233,6 @@ def test_bar_screen_warns_when_the_prefilter_scan_hits_its_cap(monkeypatch, capl
 def test_bar_screen_stays_quiet_when_the_scan_returns_the_whole_field(
     monkeypatch, caplog
 ):
-    """The warning must fire on truncation only, or it is noise on every run."""
     from screener.screen_candidates import ScreenStrategy
     from screener.strategies.spec import discover_plugins, resolve_strategy_spec
 
@@ -273,7 +262,6 @@ def test_bar_screen_stays_quiet_when_the_scan_returns_the_whole_field(
 
 
 def test_deferred_report_is_written_only_when_the_caller_asks(monkeypatch, tmp_path):
-    """``defer_report`` hands the render back; the workflow must not run it."""
     frame = _df("AAA")
     report = tmp_path / "screen.html"
     rendered: list[Path] = []
@@ -308,9 +296,6 @@ def test_deferred_report_is_written_only_when_the_caller_asks(monkeypatch, tmp_p
 
 
 def test_a_report_written_for_the_caller_leaves_no_render_hook(monkeypatch, tmp_path):
-    """Without ``defer_report`` the report is already written, so there is
-    nothing left to call - a caller that ran the hook anyway would render it
-    twice."""
     frame = _df("AAA")
     report = tmp_path / "screen.html"
 
@@ -332,15 +317,6 @@ def test_a_report_written_for_the_caller_leaves_no_render_hook(monkeypatch, tmp_
 
 
 class TestCriteriaPathPriceFloor:
-    """The TradingView-filter path floors on the venue minimum close.
-
-    The bar path already did, through ``StrategyProfile.min_price`` falling
-    back to ``markets.py`` (D24). This path did not, so a criteria-only screen
-    ranked OTC and grey-market lines carried at a flat sub-cent stub. On
-    ``intraday_breakout`` a halving inside one $0.0001 tick printed as an
-    exact ``change`` of +100.0% and took rank 12 of a 15-name US result.
-    """
-
     def _captured_filters(self, monkeypatch, *, market: str) -> list:
         seen: list = []
 
@@ -360,15 +336,11 @@ class TestCriteriaPathPriceFloor:
         return seen[0]
 
     def test_the_criteria_filters_are_kept(self, monkeypatch):
-        """The floor is added to the question, it does not replace it."""
         filters = self._captured_filters(monkeypatch, market="us")
         assert "FILTER" in filters
         assert len(filters) == 2
 
     def test_each_market_gets_its_own_floor(self, monkeypatch):
-        """A $1 floor on an Indian screen would let through every penny name
-        the Rs10 floor exists to cut, so the value has to come from the venue.
-        """
         from screener.markets import get_market
 
         for market in ("us", "india"):

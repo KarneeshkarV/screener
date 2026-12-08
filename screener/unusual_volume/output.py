@@ -1,9 +1,3 @@
-"""Rendering helpers for unusual-volume events.
-
-Three output sinks: rich table to stdout, JSON file (full schema), and
-Markdown summary.
-"""
-
 from __future__ import annotations
 
 import math
@@ -17,14 +11,13 @@ from screener.format import fmt_float as _fmt_float
 from screener.format import fmt_pct as _fmt_pct
 from screener.format import fmt_volume as _fmt_volume
 from screener.reporting import dump_json_file, json_safe, markdown_row
-from screener.reporting import json_safe as _json_safe  # noqa: F401  back-compat
+from screener.reporting import json_safe as _json_safe  # noqa: F401
 
 from .classify import STRENGTH_RANK
 from .detector import Event
 
 
 def sort_events(events: Iterable[Event]) -> list[Event]:
-    """Sort by strength desc, then RVOL desc."""
     return sorted(
         events,
         key=lambda e: (
@@ -107,7 +100,6 @@ def render_rich(events: list[Event], market: str, as_of, console: Console) -> No
 
 
 def _fii_dii_footer(events: list[Event]) -> str:
-    """FII/DII are market-wide (identical on every event) — render once."""
     for ev in events:
         if (
             ev.fii_5d_net is not None
@@ -182,8 +174,6 @@ def write_markdown(events: list[Event], path: Path, market: str, as_of) -> None:
         lines.append(f"## {label} ({len(evs)})")
         lines.append("")
         if label == "BUILDUP":
-            # Build-ups don't have meaningful RVOL/Z (they failed the volume
-            # filter), so render score + flags instead.
             lines.append("| # | Ticker | Score | Flags | Close | Chg | Sector |")
             lines.append("|---|--------|-----:|-------|------:|----:|--------|")
             for i, ev in enumerate(_sort_by_buildup(evs)[:25], 1):

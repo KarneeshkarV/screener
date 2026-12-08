@@ -1,5 +1,3 @@
-"""Regression tests for the backtest correctness review fixes."""
-
 from __future__ import annotations
 
 import math
@@ -58,7 +56,6 @@ def _stop_on(bars: pd.DataFrame, pos: int) -> None:
 
 
 def test_historical_metrics_do_not_depend_on_future_data_length():
-    # Same trades; one provider holds 60 more bars after the last exit.
     short = _flat_bars(120)
     long = _flat_bars(180)
     as_of = short.index[100].date()
@@ -95,7 +92,6 @@ def test_historical_fetch_covers_liquidity_and_sizing_windows():
     run_backtest(
         _cfg(as_of=as_of, tickers=("AAA",), avg_dollar_volume_window=300), fetcher
     )
-    # 3 * 300 + 30 calendar days, as the rolling panel requests.
     assert (pd.Timestamp(as_of) - pd.Timestamp(fetcher.starts[0])).days >= 930
 
 
@@ -105,7 +101,6 @@ def test_reserve_with_false_signal_on_free_day_stays_queued():
     reserve = _flat_bars(n)
     as_of_pos = 10
     _stop_on(active, as_of_pos + 2)
-    # The reserve signal is false on the day the slot frees, then true later.
     reserve["close"] = reserve["close"].where(
         (reserve.index < active.index[as_of_pos + 1])
         | (reserve.index > active.index[as_of_pos + 5]),
@@ -135,7 +130,6 @@ def test_reentry_that_never_fires_does_not_block_reserve_rotation():
     reserve = _flat_bars(n)
     as_of_pos = 10
     _stop_on(active, as_of_pos + 2)
-    # AAA never signals again after the stop.
     active["close"] = active["close"].where(
         active.index <= active.index[as_of_pos + 2], -1.0
     )
@@ -190,5 +184,4 @@ def test_flat_curve_below_positive_hurdle_has_undefined_sharpe():
     zeros = pd.Series([0.0] * 252)
     assert math.isnan(equity_curve_sharpe(zeros, rf=0.06))
     assert equity_curve_sharpe(zeros, rf=0.0) == 0.0
-    # Sortino on the same series still reports the shortfall.
     assert _sortino(zeros, rf=0.06) == pytest.approx(-math.sqrt(252))

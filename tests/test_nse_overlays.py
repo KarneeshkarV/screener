@@ -1,5 +1,3 @@
-"""Tests for the 9 Indian micro-structure overlays (no network)."""
-
 from __future__ import annotations
 
 import io
@@ -55,18 +53,14 @@ def _delivery_panel(sym: str, as_of: date, n: int, last_per: float) -> pd.DataFr
     return pd.DataFrame(rows)
 
 
-# ── delivery_pct_last / delivery_trend / delivery_spike ────────────────────
-
-
 def test_delivery_metrics_add_trend_and_spike():
     panel = _delivery_panel("RELIANCE", date(2026, 5, 15), n=30, last_per=90.0)
     out = compute_delivery_metrics(panel)
     assert "delivery_trend" in out.columns
     assert "delivery_spike" in out.columns
     last = out.sort_values("date").iloc[-1]
-    # trend = DELIV_PER / 20d mean; last bar (90) well above the ~30 baseline.
     assert last["delivery_trend"] > 1.5
-    assert last["delivery_spike"] > 0  # positive z-score on the jump
+    assert last["delivery_spike"] > 0
 
 
 def test_overlay_sets_delivery_last_trend_spike():
@@ -82,9 +76,6 @@ def test_overlay_sets_delivery_last_trend_spike():
 def test_compute_delivery_metrics_empty_has_new_columns():
     out = compute_delivery_metrics(pd.DataFrame())
     assert {"delivery_trend", "delivery_spike"} <= set(out.columns)
-
-
-# ── option chain (pcr / call_put_oi_ratio) ─────────────────────────────────
 
 
 def test_overlay_option_chain_mutates_and_returns_map(monkeypatch):
@@ -164,7 +155,6 @@ def test_fetch_option_chain_rewarms_page_after_nse_reprime(monkeypatch, tmp_path
 
 
 def test_extra_prime_page_happens_once_per_thread(monkeypatch):
-    """The extra page is warmed once per thread/session, not per API call."""
     for name in ("session", "primed", "primed_pages"):
         if hasattr(nse_client._tls, name):
             delattr(nse_client._tls, name)
@@ -201,7 +191,7 @@ def test_extra_prime_page_happens_once_per_thread(monkeypatch):
             extra_prime_page="https://www.nseindia.com/page",
         )
         assert out == {"ok": True}
-    assert page_hits["n"] == 1  # primed once, reused across all 3 calls
+    assert page_hits["n"] == 1
 
 
 def test_fetch_fno_ban_list_uses_primed_session(monkeypatch):
@@ -227,13 +217,8 @@ def test_fetch_fno_ban_list_empty_on_failure(monkeypatch):
     assert filters.fetch_fno_ban_list() == set()
 
 
-# ── trading calendar ───────────────────────────────────────────────────────
-
-
 def test_calendar_walk_back_skips_stubbed_holiday():
     cal = nse_client.TradingCalendar()
-    # Thu 01-01 + Fri 01-02 are stubbed holidays, Sat 01-03/Sun 01-04 weekends,
-    # so on-or-before Sat 2026-01-03 walks back to Wed 2025-12-31.
     cal._holidays = {2025: set(), 2026: {date(2026, 1, 1), date(2026, 1, 2)}}
     assert cal.is_trading_day(date(2026, 1, 1)) is False
     assert cal.is_trading_day(date(2026, 1, 2)) is False
@@ -245,10 +230,8 @@ def test_calendar_walk_back_skips_stubbed_holiday():
 def test_calendar_degrades_to_weekday_only_when_holiday_fetch_fails(monkeypatch):
     cal = nse_client.TradingCalendar()
     monkeypatch.setattr(nse_client, "nse_cached_json", lambda *a, **k: None)
-    # No holidays known -> weekday-only. 2026-01-03 is a Saturday; walk back to
-    # Friday 2026-01-02 (which, holiday-unaware, is treated as a trading day).
     assert cal._holiday_set(2026) == set()
-    assert cal.is_trading_day(date(2026, 1, 3)) is False  # Saturday
+    assert cal.is_trading_day(date(2026, 1, 3)) is False
     assert cal.last_trading_day_on_or_before(date(2026, 1, 3)) == date(2026, 1, 2)
 
 
@@ -280,9 +263,7 @@ def test_calendar_retries_a_year_whose_holiday_fetch_failed(monkeypatch, first_p
     payloads = iter([first_payload, {"CM": [{"tradingDate": "22-Jan-2024"}]}])
     monkeypatch.setattr(nse_client, "nse_cached_json", lambda *a, **k: next(payloads))
     cal = nse_client.TradingCalendar()
-    # Outage: weekday-only for this query, but the empty set is not kept.
     assert cal.is_trading_day(date(2024, 1, 22)) is True
-    # NSE back: the year is fetched again and the holiday is seen.
     assert cal.is_trading_day(date(2024, 1, 22)) is False
 
 
@@ -295,7 +276,7 @@ def test_failed_homepage_warmup_does_not_mark_the_session_primed(monkeypatch):
     )
     monkeypatch.setattr(nse_client, "_tls", threading.local())
     nse_client.get_primed_session()
-    assert nse_client._tls.primed is False  # warm-up failed: retry next call
+    assert nse_client._tls.primed is False
     nse_client.get_primed_session()
     assert nse_client._tls.primed is True
 
@@ -320,8 +301,8 @@ def test_nse_cached_json_does_not_cache_a_failed_fetch(monkeypatch, tmp_path):
     def call():
         return nse_client.nse_cached_json("nse_test", ("k",), "u", "op")
 
-    assert call() is None  # outage
-    assert call() == {"CM": []}  # NSE back: refetched, not a cached null
+    assert call() is None
+    assert call() == {"CM": []}
 
 
 def test_html_error_bhavcopy_is_discarded_and_refetched(monkeypatch, tmp_path):
@@ -349,7 +330,7 @@ def test_html_error_bhavcopy_is_discarded_and_refetched(monkeypatch, tmp_path):
             date(2026, 10, 22), tmp_path, resilience_call=resilient
         )
 
-    assert load() is None  # HTML page before publication
+    assert load() is None
     assert not (tmp_path / "bhav.csv").exists()
     assert load()["SYMBOL"].tolist() == ["AAA"]
 
@@ -357,18 +338,13 @@ def test_html_error_bhavcopy_is_discarded_and_refetched(monkeypatch, tmp_path):
 def test_calendar_includes_weekend_special_sessions():
     cal = nse_client.TradingCalendar()
     cal._holidays = {2026: set()}
-    # A known NSE weekend special session is a trading day despite being a
-    # weekend; a plain weekend is not; a stubbed weekday holiday still isn't.
-    special = date(2026, 2, 1)  # Sunday, Union Budget session
+    special = date(2026, 2, 1)
     assert special in nse_client.SPECIAL_TRADING_SESSIONS
     assert special.weekday() >= 5
     assert cal.is_trading_day(special) is True
-    assert cal.is_trading_day(date(2026, 1, 3)) is False  # plain Saturday
-    cal._holidays = {2026: {date(2026, 1, 26)}}  # Republic Day (a Monday)
+    assert cal.is_trading_day(date(2026, 1, 3)) is False
+    cal._holidays = {2026: {date(2026, 1, 26)}}
     assert cal.is_trading_day(date(2026, 1, 26)) is False
-
-
-# ── FII/DII derivation + broadcast ─────────────────────────────────────────
 
 
 def _fii_panel(n: int) -> pd.DataFrame:
@@ -410,7 +386,7 @@ def test_compute_fii_dii_metrics_cold_start():
     panel = _fii_panel(3)
     m = fii_dii.compute_fii_dii_metrics(panel, panel["date"].max())
     assert m["fii_5d_net"] == pytest.approx(panel["fii_net"].sum())
-    assert m["fii_trend"] is None  # < 5 rows
+    assert m["fii_trend"] is None
 
 
 def test_join_microstructure_panels_normalizes_and_shifts(monkeypatch, tmp_path):
@@ -606,9 +582,6 @@ def test_india_microstructure_runs_after_buildup_adds_events(monkeypatch):
     assert result.events[0].pcr == 2.0
 
 
-# ── panel snapshot dedupe ──────────────────────────────────────────────────
-
-
 def test_append_panel_snapshot_dedupes_keep_last(monkeypatch, tmp_path):
     monkeypatch.setattr(cache, "PANEL_ROOT", tmp_path)
     r1 = pd.DataFrame([{"date": date(2026, 5, 15), "fii_net": 1.0}])
@@ -674,9 +647,6 @@ def test_append_panel_snapshot_concurrent_processes_keep_all_rows(tmp_path):
     assert not frame.duplicated(subset=["date", "symbol"]).any()
 
 
-# ── pledge dual-source ─────────────────────────────────────────────────────
-
-
 def test_resolve_pledge_prefers_nse(monkeypatch):
     calls = {"osc": 0}
     monkeypatch.setattr(pledge, "fetch_nse_pledge", lambda s, refresh=False: 12.5)
@@ -687,7 +657,7 @@ def test_resolve_pledge_prefers_nse(monkeypatch):
 
     monkeypatch.setattr(pledge, "fetch_openscreener_pledge", _osc)
     assert pledge.resolve_pledge_pct("RELIANCE", "RELIANCE") == 12.5
-    assert calls["osc"] == 0  # fallback not invoked
+    assert calls["osc"] == 0
 
 
 def test_resolve_pledge_falls_back_to_openscreener(monkeypatch):
@@ -786,9 +756,6 @@ def test_openscreener_pledge_takes_one_rate_token_per_page(monkeypatch, tmp_path
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: _Resp())
     assert pledge.fetch_openscreener_pledge("ONETOKEN") == 1.0
     assert tokens == ["screener-in"]
-
-
-# ── US regression: new fields stay None ────────────────────────────────────
 
 
 def test_new_fields_default_none_for_us_event():

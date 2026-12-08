@@ -1,18 +1,3 @@
-"""Regression tests for India upcoming-earnings availability and FII trend sign.
-
-Two independent bugs are pinned here:
-
-* Indian ``next_earnings_date`` used to read only published NSE filings, so it
-  could never return an upcoming date. ``--earnings-buffer`` then passed every
-  Indian row without a word. The resolver now asks Yahoo (which carries future
-  board-meeting dates for ``.NS`` symbols) before falling back to NSE filings,
-  and warns when no upcoming date exists for any row.
-* ``fii_trend`` divided today's flow by the *signed* 20-day mean, so heavy
-  selling during a selling regime looked bullish, a buying reversal looked
-  bearish, and a near-zero signed mean exploded. It now normalizes by the
-  average absolute flow, preserving today's direction.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -32,7 +17,6 @@ def _yf_frame(day: str) -> pd.DataFrame:
 
 
 def test_india_upcoming_earnings_resolve_from_yahoo_calendar():
-    """Yahoo's scheduled meeting date is a genuine upcoming date for India."""
     out = fetch_next_earnings_dates(
         ["RELIANCE", "NSE:TCS", "INFY"],
         "india",
@@ -117,7 +101,6 @@ def test_india_earnings_buffer_warns_instead_of_silently_keeping_everything(
         outcome = run_screen_workflow(request)
 
     assert outcome.df is not None
-    # Unknown dates are kept, but the user is told the buffer could not run.
     assert outcome.df["name"].tolist() == ["AAA", "BBB"]
     assert "no upcoming earnings dates" in caplog.text
 
@@ -136,7 +119,6 @@ def test_fii_trend_is_negative_when_selling_accelerates_in_a_selling_regime():
     panel = _fii_panel([-1000.0] * 20 + [-3000.0])
     metrics = fii_dii.compute_fii_dii_metrics(panel, panel["date"].max().date())
 
-    # -3000 against a typical 1000 outflow magnitude is heavier selling.
     assert metrics["fii_trend"] == pytest.approx(-3.0)
 
 
@@ -148,7 +130,6 @@ def test_fii_trend_is_positive_for_a_buying_reversal_in_a_selling_regime():
 
 
 def test_fii_trend_survives_a_zero_signed_mean_without_exploding():
-    # Signed mean is exactly zero, but actual flow magnitude is 1000/day.
     flows = [1000.0 if i % 2 else -1000.0 for i in range(20)] + [1000.0]
     panel = _fii_panel(flows)
     series = fii_dii.fii_dii_metric_series(panel)

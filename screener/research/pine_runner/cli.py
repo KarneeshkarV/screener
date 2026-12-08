@@ -1,5 +1,3 @@
-"""CLI for the research Pine runner."""
-
 from __future__ import annotations
 
 import click
@@ -51,7 +49,6 @@ def main(
             strategy=strategy,
         )
     except ValueError as exc:
-        # An unknown --strategy or --universe is a typo, not a crash.
         raise click.UsageError(str(exc)) from exc
     print_market_table(result)
     if trades_json:

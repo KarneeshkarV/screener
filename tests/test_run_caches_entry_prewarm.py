@@ -1,11 +1,3 @@
-"""``_RunCaches.prewarm_entry_signals`` must store what the lazy path stores.
-
-The historical engine prewarms entry signals with one panel pass instead of
-walking the entry AST once per ticker. A prewarmed cache that held a different
-value, or a different failure, than :meth:`_RunCaches.entry_signal` would
-change who is bought.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -52,8 +44,6 @@ def _assert_same_cache(bars: dict[str, pd.DataFrame], entry) -> None:
 
 
 def test_prewarmed_entries_keep_each_tickers_index_and_series_metadata() -> None:
-    # ``close > sma(close, 5)`` comes back named "close" on the lazy path, and
-    # the panel stacks B under A's index, whose name differs.
     b = _bars(_DAYS, 2)
     b.index = b.index.rename("session")
     _assert_same_cache({"A": _bars(_DAYS, 1), "B": b}, parse("close > sma(close, 5)"))
@@ -70,10 +60,6 @@ def test_a_panel_build_overflow_keeps_each_tickers_own_error() -> None:
 
 
 def test_a_cached_entry_failure_does_not_hold_the_panel_alive() -> None:
-    """A traceback through the panel pass keeps its frames and AST cache alive.
-
-    The cached error must come from the ticker's own evaluation instead.
-    """
     entry = parse("close > sma(close, 5) and score > 0")
     bars = {
         "A": _bars(_DAYS, 1),

@@ -1,5 +1,3 @@
-"""Market metadata and shared Click option helpers."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -23,8 +21,6 @@ class Market:
     min_adv: float
     screen_min_close: float
     rs_breakout_min_close: float
-    # IANA timezone of the exchange; intraday bars are stored naive UTC, so
-    # session-day grouping must convert back to this zone (DST-safe).
     timezone: str
 
 
@@ -111,11 +107,6 @@ def get_price_fetcher(
     builder: Callable[..., PriceFetcher] | None = None,
     **build_kwargs: Any,
 ) -> PriceFetcher:
-    """Return an injected Click context fetcher or build the production fetcher.
-
-    ``screener.markets`` is imported by light CLI paths that never fetch
-    prices, so the data-layer import happens only when a builder is needed.
-    """
     if ctx_obj_or_none:
         return ctx_obj_or_none
     if builder is None:

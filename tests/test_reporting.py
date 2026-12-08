@@ -1,13 +1,3 @@
-"""Direct unit tests for the shared reporting mechanics.
-
-These pin the leaf behaviours that ``unusual_volume.output`` and
-``rs_breakout`` now delegate to. The end-to-end byte-identical proof for the
-JSON/Markdown *files* lives in ``tests/test_unusual_volume_detection_delivery.py`` and
-``tests/test_rs_breakout.py`` (e.g. ``test_write_json_sanitizes_nonfinite_metrics``,
-``test_write_markdown_buckets_and_headers``, ``test_write_json_serializes_result_dates``);
-those still exercise the real writers through the delegating wrappers.
-"""
-
 from __future__ import annotations
 
 import json
@@ -25,8 +15,6 @@ from screener.reporting import (
     windows_report_path,
 )
 
-# ─────────────────────────── json_safe ───────────────────────────
-
 
 def test_json_safe_none_and_missing():
     assert json_safe(None) is None
@@ -41,7 +29,6 @@ def test_json_safe_non_finite_floats():
 
 
 def test_json_safe_bool_not_coerced():
-    # bool is a Real subclass but must stay a bool, not become 1/0.
     assert json_safe(True) is True
     assert json_safe(False) is False
 
@@ -56,27 +43,21 @@ def test_json_safe_numpy_scalars():
 def test_json_safe_recurses_containers():
     assert json_safe({"a": [float("nan"), pd.NA], "b": (1, 2)}) == {
         "a": [None, None],
-        "b": [1, 2],  # tuple becomes list
+        "b": [1, 2],
     }
 
 
 def test_json_safe_passes_through_arraylike_and_str():
-    # pd.isna raises on a Series -> value flows through untouched.
     s = pd.Series([1, 2])
     assert json_safe(s) is s
     assert json_safe("hello") == "hello"
-
-
-# ─────────────────────────── dump_json_file ───────────────────────────
 
 
 def test_dump_json_file_exact_kwargs(tmp_path):
     path = tmp_path / "out.json"
     dump_json_file({"d": date(2026, 4, 30), "n": 1}, path)
     text = path.read_text()
-    # indent=2 -> newlines + two-space indentation; default=str -> date string.
     assert text == '{\n  "d": "2026-04-30",\n  "n": 1\n}'
-    # No trailing newline is appended.
     assert not text.endswith("\n")
     assert json.loads(text)["d"] == "2026-04-30"
 
@@ -99,18 +80,12 @@ def test_dump_json_file_accepts_str_path(tmp_path):
     assert json.loads(path.read_text()) == [1, 2]
 
 
-# ─────────────────────────── markdown_row ───────────────────────────
-
-
 def test_markdown_row_shape():
     assert markdown_row(["a", "b", "c"]) == "| a | b | c |"
 
 
 def test_markdown_row_single_cell():
     assert markdown_row(["x"]) == "| x |"
-
-
-# ─────────────────────── windows_report_path ────────────────────────
 
 
 def test_windows_report_path_is_none_off_wsl(monkeypatch):
@@ -154,5 +129,4 @@ def test_report_path_lines_adds_windows_line(monkeypatch):
 
 def test_report_path_lines_tolerates_no_report(monkeypatch):
     monkeypatch.setattr("screener.reporting._is_wsl", lambda: True)
-    # Agent-mode runs may deliberately produce no report.
     assert report_path_lines(None) == []

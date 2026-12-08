@@ -60,7 +60,6 @@ with tempfile.TemporaryDirectory() as directory:
 
 
 def benchmark_checkout(checkout: Path) -> dict[str, float]:
-    """Measure subprocess matrix runtime and fixed in-process workloads in seconds."""
     env = dict(os.environ, PYTHONPATH=str(checkout))
     output = subprocess.check_output(
         [sys.executable, "-c", _WORKLOADS], cwd=checkout, env=env, text=True
@@ -89,7 +88,6 @@ def benchmark_checkout(checkout: Path) -> dict[str, float]:
 
 
 def main() -> None:
-    """Export a trusted baseline and report median timing ratios as JSON."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--reference", required=True, help="Trusted baseline git revision"

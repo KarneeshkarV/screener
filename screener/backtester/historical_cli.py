@@ -1,5 +1,3 @@
-"""Historical backtest CLI command."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -115,8 +113,8 @@ from screener.markets import as_of_option, market_option
     "report",
     "open-report",
 )
-@intraday_options  # type: ignore[untyped-decorator]
-@sizing_options  # type: ignore[untyped-decorator]
+@intraday_options
+@sizing_options
 def backtest_historical(**params: Any) -> None:
     """Run an accurate historical backtest with Pine-like entry/exit expressions."""
     ctx = click.get_current_context()

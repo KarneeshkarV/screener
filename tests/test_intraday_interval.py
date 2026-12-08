@@ -1,15 +1,3 @@
-"""Phase 1 intraday-interval support.
-
-Covers the three seams threaded end-to-end for intraday bars:
-
-* ``data.py`` normalization keeps intraday timestamps distinct (daily still
-  collapses to one bar per day) and cache keys are namespaced per interval;
-* ``metrics.py`` annualizes over the right number of periods per interval while
-  the daily default stays byte-for-byte unchanged;
-* the rolling engine run over synthetic 15m bars does not collapse the bars,
-  and the emitted trades carry full intraday timestamps entered at signal+1.
-"""
-
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -33,16 +21,12 @@ from screener.backtester.models import BacktestConfig
 from screener.backtester.rolling_simulation import run_rolling_backtest
 from tests.conftest import StubPriceFetcher
 
-# --------------------------------------------------------------------------- #
-# Synthetic intraday bars
-# --------------------------------------------------------------------------- #
-_BARS_PER_SESSION = 26  # 09:30..15:45 at 15m, matching a US regular session
+_BARS_PER_SESSION = 26
 
 
 def _intraday_index(sessions: int) -> pd.DatetimeIndex:
-    """A tz-naive 15m index of ``sessions`` regular sessions."""
     stamps: list[pd.Timestamp] = []
-    day = pd.Timestamp("2024-03-04 09:30")  # a Monday
+    day = pd.Timestamp("2024-03-04 09:30")
     for _ in range(sessions):
         base = day
         stamps.extend(
@@ -55,7 +39,6 @@ def _intraday_index(sessions: int) -> pd.DatetimeIndex:
 def _rising_frame(
     index: pd.DatetimeIndex, start_px: float, volume: float
 ) -> pd.DataFrame:
-    """A monotonically rising OHLCV frame so the entry signal fires every bar."""
     n = len(index)
     close = pd.Series(np.linspace(start_px, start_px + n, n), index=index, dtype=float)
     openp = close.shift(1).fillna(close.iloc[0] - 0.5)
@@ -67,22 +50,17 @@ def _rising_frame(
     )
 
 
-# --------------------------------------------------------------------------- #
-# data.py: normalization + cache keys
-# --------------------------------------------------------------------------- #
 def test_intraday_normalization_preserves_times():
     idx = _intraday_index(sessions=2)
     normalized = _naive_normalized_index(idx, "15m")
-    # Times are preserved (not truncated to midnight) and every bar is distinct.
     assert list(normalized) == list(idx)
     assert normalized.tz is None
-    assert len(normalized.normalize().unique()) == 2  # two distinct calendar days
+    assert len(normalized.normalize().unique()) == 2
 
 
 def test_daily_normalization_still_collapses_to_midnight():
     idx = _intraday_index(sessions=2)
     normalized = _naive_normalized_index(idx, "1d")
-    # Daily path truncates every timestamp to midnight (legacy behaviour).
     assert (normalized == normalized.normalize()).all()
     assert set(normalized.time) == {datetime(2024, 1, 1).time()}
 
@@ -93,10 +71,10 @@ def test_normalize_frame_does_not_collapse_intraday_bars():
     frame.columns = [c.capitalize() for c in frame.columns]  # yfinance-style names
 
     intraday = _normalize_frame(frame, "15m")
-    assert len(intraday) == 2 * _BARS_PER_SESSION  # nothing dedup-collapsed
+    assert len(intraday) == 2 * _BARS_PER_SESSION
 
     daily = _normalize_frame(frame, "1d")
-    assert len(daily) == 2  # one surviving bar per calendar day (keep last)
+    assert len(daily) == 2
 
 
 def test_cache_key_namespaces_intraday_but_not_daily():
@@ -166,7 +144,6 @@ def test_yfinance_one_minute_downloads_are_chunked_and_stitched(tmp_path, monkey
 def test_yfinance_intraday_rate_limit_retries_only_the_throttled_chunk(
     tmp_path, monkeypatch
 ):
-    """A 429 on one chunk must not mark the ticker's other chunks throttled."""
     import logging
 
     import yfinance as yf
@@ -208,7 +185,7 @@ def test_yfinance_intraday_rate_limit_retries_only_the_throttled_chunk(
 
     out = fetcher.fetch(["AAA"], start, end)["AAA"]
 
-    assert len(calls) == 4  # three chunks, then the throttled one again
+    assert len(calls) == 4
     assert calls[-1] == throttled_start[0]
     assert out.index.min() == pd.Timestamp(start)
     assert out.index.max() == pd.Timestamp(end)
@@ -217,7 +194,6 @@ def test_yfinance_intraday_rate_limit_retries_only_the_throttled_chunk(
 def test_yfinance_intraday_window_past_retention_downloads_nothing(
     tmp_path, monkeypatch
 ):
-    """A window wholly before Yahoo's 1m retention has no request to send."""
     import yfinance as yf
 
     calls = []
@@ -257,9 +233,6 @@ def test_yfinance_daily_window_remains_one_download(tmp_path, monkeypatch):
     assert calls[0]["end"] == pd.Timestamp("2024-01-21")
 
 
-# --------------------------------------------------------------------------- #
-# metrics.py: annualization factor
-# --------------------------------------------------------------------------- #
 def test_periods_per_year_mapping():
     assert periods_per_year_for_interval("1d") == 252
     assert periods_per_year_for_interval("1h") == 252 * 7
@@ -290,20 +263,16 @@ def test_metrics_daily_default_unchanged():
     intraday = compute_metrics(
         equity, benchmark, [], 1, periods_per_year=periods_per_year_for_interval("15m")
     )
-    # Scaling the annualization factor changes the annualized figures.
     assert intraday["sharpe"] != pytest.approx(default["sharpe"])
     assert intraday["vol_annual"] != pytest.approx(default["vol_annual"])
 
 
-# --------------------------------------------------------------------------- #
-# Rolling engine over intraday bars
-# --------------------------------------------------------------------------- #
 def _intraday_cfg() -> BacktestConfig:
     return BacktestConfig(
         market="us",
         as_of=datetime(2024, 3, 5, 15, 45),
         interval="15m",
-        hold=3,  # 3 bars, not 3 days
+        hold=3,
         top=1,
         strategy_name=None,
         entry_expr="close > sma(close, 2)",
@@ -337,8 +306,6 @@ def test_rolling_intraday_carries_timestamps_and_does_not_collapse():
 
     assert result.trades, "expected at least one intraday trade"
 
-    # Bars are NOT collapsed: the simulation calendar (equity curve index) has
-    # intraday resolution — far more points than the 2 calendar days spanned.
     assert len(result.equity_curve) > 2 * 10
     assert any(
         ts.time() != datetime(2024, 1, 1).time() for ts in result.equity_curve.index
@@ -346,18 +313,14 @@ def test_rolling_intraday_carries_timestamps_and_does_not_collapse():
 
     bars = data["AAA"]
     for trade in result.trades:
-        # Every stamp is a full datetime carrying a real intraday time-of-day.
         assert isinstance(trade.entry_date, datetime)
         assert isinstance(trade.exit_date, datetime)
         assert isinstance(trade.signal_date, datetime)
         assert trade.entry_date.time() >= datetime(2024, 3, 4, 9, 30).time()
 
-        # Entry fires on the bar immediately after the signal bar.
         sig_pos = bars.index.get_loc(pd.Timestamp(trade.signal_date))
         assert pd.Timestamp(trade.entry_date) == bars.index[sig_pos + 1]
 
-    # First trade: rising series + hold=3 with no stop/target -> a time exit
-    # exactly three bars after entry.
     first = result.trades[0]
     entry_pos = bars.index.get_loc(pd.Timestamp(first.entry_date))
     exit_pos = bars.index.get_loc(pd.Timestamp(first.exit_date))
@@ -366,7 +329,6 @@ def test_rolling_intraday_carries_timestamps_and_does_not_collapse():
 
 
 def test_rolling_daily_stamps_stay_dates():
-    """The daily engine keeps emitting plain ``date`` stamps (unchanged)."""
     index = pd.bdate_range("2024-01-01", periods=30)
     data = {
         "AAA": _rising_frame(index, 100.0, 500_000.0),
@@ -390,11 +352,6 @@ def test_rolling_daily_stamps_stay_dates():
 def test_yfinance_intraday_failed_chunk_is_not_stored_as_complete(
     tmp_path, monkeypatch
 ):
-    """A chunk that failed leaves a gap the completeness test cannot see.
-
-    It checks only the first and last bar, so a merged frame saved with a
-    hole in the middle was served as complete on every later run.
-    """
     import yfinance as yf
 
     end = date.today() - pd.Timedelta(days=1)

@@ -1,9 +1,3 @@
-"""Expiry/strike selection and the option-structure registry.
-
-Strike selection may use Black-Scholes greeks for delta targeting; P&L always
-uses observed chain prices, never model prices.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -29,10 +23,6 @@ def select_expiry(
     rule: str,
     as_of: date,
 ) -> date | None:
-    """Pick an expiry from ``chain`` under ``rule`` with DTE ≥ 1.
-
-    Rules: ``front``, ``next``, or ``dte:<n>`` (nearest expiry with DTE ≥ n).
-    """
     candidates = sorted(e for e in chain.expiries if (e - as_of).days >= 1)
     if not candidates:
         return None
@@ -83,8 +73,6 @@ def _bs_delta(
     dte = (contract.expiry - as_of).days
     if dte < 1:
         return None
-    # A source delta uses the rate and day count its IV was inverted with;
-    # recomputing from that IV at r=0 would bias it.
     if contract.delta is not None and math.isfinite(contract.delta):
         return float(contract.delta)
     t = dte / _DAYS_PER_YEAR
@@ -112,25 +100,11 @@ def select_strike(
     as_of: date | None = None,
     anchor_strike: float | None = None,
 ) -> OptionContract | None:
-    """Select a contract by strike rule.
-
-    Rules:
-    * ``atm`` — nearest strike to spot
-    * ``moneyness:<±pct>`` — nearest to ``spot * (1 + pct)`` (pct as decimal, e.g. 0.05)
-    * ``anchor:<±pct>`` — nearest to ``anchor_strike * (1 + pct)``, restricted to
-      strikes strictly beyond ``anchor_strike`` in the direction of ``pct``
-      (higher for positive, lower for negative). Requires ``anchor_strike``;
-      returns ``None`` when the chain has no strike in that wing, so a spread
-      never collapses to one strike or inverts.
-    * ``delta:<abs>`` — nearest |delta| via IV solve + BS delta; falls back to
-      moneyness with a warning when no IV solves
-    """
     contracts = _contracts_for(chain, expiry, right)
     if not contracts:
         return None
     spot = chain.spot
     if spot is None or spot <= 0:
-        # Fall back to median strike as a crude ATM proxy.
         strikes = sorted(c.strike for c in contracts)
         spot = strikes[len(strikes) // 2]
 
@@ -180,7 +154,6 @@ def select_strike(
         if scored:
             scored.sort(key=lambda item: (item[0], item[1].strike))
             return scored[0][1]
-        # Fall back to OTM moneyness roughly matching the target delta band.
         fallback_pct = 0.05 if target >= 0.4 else 0.10
         if right == "put":
             fallback_pct = -fallback_pct
@@ -204,7 +177,6 @@ def build_structure(
     width_pct: float = 0.05,
     lots: int = 1,
 ) -> StructureSpec:
-    """Resolve a named structure into concrete leg specs."""
     key = name.strip().lower()
     builder = STRUCTURE_BUILDERS.get(key)
     if builder is None:
@@ -283,7 +255,7 @@ def _strangle(
     width_pct: float,
     lots: int,
 ) -> StructureSpec:
-    del strike_rule  # wings are defined by width around spot
+    del strike_rule
     w = abs(width_pct)
     return StructureSpec(
         name="strangle",
@@ -316,15 +288,6 @@ def _vertical(
     width_pct: float,
     lots: int,
 ) -> StructureSpec:
-    """Build a two-leg vertical.
-
-    ``long_side_near`` True → long the near (strike_rule) leg and short the far
-    wing; False → short near / long far (credit spreads).
-
-    The wing is anchored to the resolved near strike rather than spot: a
-    spot-relative ``moneyness`` wing collapses onto the near strike (or lands
-    on the wrong side of it) whenever the near leg is not ATM.
-    """
     w = abs(width_pct)
     if right == "call":
         far_rule = f"anchor:{w:g}"

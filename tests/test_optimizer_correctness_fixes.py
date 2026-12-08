@@ -1,5 +1,3 @@
-"""Offline regressions for validated optimization and public research reports."""
-
 from datetime import date
 import json
 
@@ -636,7 +634,6 @@ def _report_without_membership_history(prices, tmp_path, monkeypatch, *extra):
 def test_public_report_explicit_point_in_time_fails_without_history(
     prices, tmp_path, monkeypatch
 ):
-    """A typed --point-in-time must not silently run survivorship-biased."""
     result = _report_without_membership_history(
         prices, tmp_path, monkeypatch, "--point-in-time"
     )

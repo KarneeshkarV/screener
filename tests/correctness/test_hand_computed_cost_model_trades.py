@@ -1,9 +1,3 @@
-"""Hand-computed end-to-end statutory-cost trade oracles.
-
-These use the production FillModel, Portfolio, DayLoop, and force-close path.
-Expected values below are formulas from costs.py, not values copied from a run.
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -39,18 +33,6 @@ def _cfg(**overrides) -> BacktestConfig:
     return BacktestConfig(**values)
 
 
-# signal_idx=3, entry reference/fill=100, eod exit fill=115.
-# India buy rate = STT .001 + stamp .00015 + exchange .0000297 +
-#                  SEBI .000001 + GST(.18 * (.0000297 + .000001)) + IPFT .000001
-#                = .001187226.
-# shares = 10_000 / (100 * 1.001187226) = 99.8814181834.
-# Buy fees total 11.8581716666, so entry cost is exactly 10_000.
-# Sell rate = .001037226 (the same stack without stamp duty).
-# Sell fees = shares * 115 * .001037226 = 11.9139544435.
-# Residual cash after the round trip = shares * 115 - sell fees
-#                                    = 11_474.4491366493.
-
-
 def test_india_cost_model_hand_computed_trade_cash_shares_and_fees():
     out = simulate_single_ticker(bars_s1_buy_and_hold(), 3, _cfg(cost_model="india"))
     trade = out.trade
@@ -80,15 +62,6 @@ def test_india_cost_model_hand_computed_trade_cash_shares_and_fees():
     )
     assert trade.exit_value == pytest.approx(sell_notional * (1.0 - sell_rate), abs=TOL)
     assert out.cash == pytest.approx(11_474.4491366493, abs=TOL)
-
-
-# Vested buy brokerage is 0.25% below its $35 cap.
-# shares = 10_000 / (100 * 1.0025) = 99.7506234414.
-# Buy brokerage = shares * 100 * .0025 = 24.9376558603.
-# Sell proceeds = shares * 115 = 11_471.3216957606.
-# Sell fees are brokerage .25%, SEC .00206%, and TAF $0.000195/share.
-# Residual cash = 11_471.3216957606 - 28.6783042394 - 0.2363092269
-#                 - 0.0194513716 = 11_442.3876309227.
 
 
 def test_us_vested_cost_model_hand_computed_trade_cash_shares_and_fees():

@@ -1,5 +1,3 @@
-"""Unit tests for IC / quantile factor tearsheet pure math."""
-
 from __future__ import annotations
 
 import math
@@ -35,16 +33,12 @@ def test_forward_returns_no_lookahead_on_score_alignment() -> None:
     idx = _dates(5)
     close = pd.DataFrame({"A": [100.0, 110.0, 121.0, 133.1, 146.41]}, index=idx)
     fwd = forward_returns(close, horizon=1)
-    # Return from t0 to t1 uses close[t1]/close[t0]-1; last row NaN.
     assert fwd.iloc[0, 0] == pytest.approx(0.10)
     assert math.isnan(fwd.iloc[-1, 0])
 
 
 def test_positive_ic_for_predictive_factor() -> None:
-    """Construct scores that perfectly rank next-day returns → IC ~ 1."""
     idx = _dates(40)
-    # Three names; next-day return order is always A > B > C.
-    # close paths: A grows fastest, C slowest.
     rng = np.arange(len(idx), dtype=float)
     close = pd.DataFrame(
         {
@@ -54,11 +48,8 @@ def test_positive_ic_for_predictive_factor() -> None:
         },
         index=idx,
     )
-    # Score at t equals the *realized* 1-day forward return (oracle) — IC should
-    # be near +1. This is only for unit-test synthetic data.
     fwd = forward_returns(close, 1)
-    scores = fwd.copy()  # perfect foresight scores
-    # Drop the last NaN row for a fair series.
+    scores = fwd.copy()
     ic = daily_spearman_ic(scores.iloc[:-1], fwd.iloc[:-1])
     summary = summarize_ic(ic, horizon=1)
     assert summary.n_days > 10
@@ -68,13 +59,11 @@ def test_positive_ic_for_predictive_factor() -> None:
 
 def test_quantile_top_minus_bottom_positive() -> None:
     idx = _dates(50)
-    # Scores rank names A > B > C > D > E every day; returns follow the same order.
     tickers = list("ABCDE")
     scores = pd.DataFrame(
         {t: float(i) for i, t in enumerate(tickers)},
         index=idx,
     )
-    # Constant cross-section of scores every day.
     for t in tickers:
         scores[t] = float(ord(t) - ord("A"))
     fwd = pd.DataFrame(
@@ -88,7 +77,6 @@ def test_quantile_top_minus_bottom_positive() -> None:
 
 def test_top_quantile_turnover_full_churn() -> None:
     idx = _dates(4)
-    # Alternate which name is the top score each day → turnover ≈ 1.
     scores = pd.DataFrame(
         {
             "A": [10.0, 1.0, 10.0, 1.0],
@@ -96,7 +84,6 @@ def test_top_quantile_turnover_full_churn() -> None:
         },
         index=idx,
     )
-    # With only 2 names and 2 quantiles, top quantile is a singleton alternating.
     turnover = top_quantile_turnover(scores, n_quantiles=2)
     assert turnover == pytest.approx(1.0)
 
@@ -247,7 +234,7 @@ def test_quantile_empty_results_and_turnover_reset() -> None:
 def test_matrix_builder_skips_bad_frames() -> None:
     scores, closes = build_score_and_close_matrices(
         {
-            "NONE": None,  # type: ignore[dict-item]
+            "NONE": None,
             "EMPTY": pd.DataFrame(),
             "NO_CLOSE": pd.DataFrame({"rank_score": [1.0]}),
         }
@@ -423,7 +410,7 @@ def test_output_serialization_rendering_and_csv(
     )
     assert payload["ic"][1]["ic_mean"] is None
     assert payload["quantiles_by_horizon"][1]["top_minus_bottom"] is None
-    assert ft._finite_or_none(None) is None  # type: ignore[arg-type]
+    assert ft._finite_or_none(None) is None
 
     console = Console(record=True, width=120)
     ft.print_tearsheet(
@@ -541,15 +528,13 @@ def test_newey_west_lag_tied_to_horizon() -> None:
 
 
 def test_summarize_ic_hac_shrinks_autocorrelated_series() -> None:
-    """Overlapping-style AR(1) IC: classical iid t-stat is larger than HAC."""
     rng = np.random.default_rng(7)
     n = 400
     eps = rng.normal(0.0, 1.0, size=n)
     ic = np.zeros(n)
-    # Strong positive autocorrelation mimics overlapping multi-day labels.
     for i in range(1, n):
         ic[i] = 0.8 * ic[i - 1] + eps[i]
-    ic = ic + 0.15  # mild positive mean
+    ic = ic + 0.15
     series = pd.Series(ic)
     summary = summarize_ic(series, horizon=5)
     assert summary.hac_lag == 4
@@ -564,7 +549,6 @@ def test_summarize_ic_hac_shrinks_autocorrelated_series() -> None:
 
 def test_tearsheet_payload_includes_hac_and_limitations() -> None:
     summaries, quantiles = _sample_results()
-    # Rebuild with HAC fields populated the way summarize_ic does.
     summaries = [
         summarize_ic(pd.Series([0.1, 0.2, 0.15, 0.05]), horizon=5),
         summarize_ic(pd.Series(dtype=float), horizon=1),

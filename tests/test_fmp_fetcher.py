@@ -39,14 +39,6 @@ class DummyResponse:
 
 
 class DummySession:
-    """A ``requests``-style session matching ``fmp.HttpSession``.
-
-    ``FMPPriceFetcher`` requests through :class:`screener.fmp.FmpClient`, so
-    query parameters arrive encoded in the URL rather than as a ``params``
-    kwarg. Calls are recorded split back into ``(path, params)`` so assertions
-    read the same way regardless of how the transport spells the request.
-    """
-
     def __init__(self, payload: object) -> None:
         self.payload = payload
         self.calls: list[tuple[str, dict]] = []
@@ -99,14 +91,13 @@ def test_fmp_fetcher_uses_api_key_and_normalizes_adjusted_prices(tmp_path):
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=session,  # type: ignore[arg-type]
+        session=session,
     )
 
     out = fetcher.fetch(["AAA"], date(2024, 1, 1), date(2024, 1, 5))
 
     assert session.calls[0][0].endswith("/historical-price-full/AAA")
     assert session.calls[0][1]["params"]["apikey"] == "test-key"
-    # The shared transport supplies its unified headers and this path's timeout.
     assert session.calls[0][1]["headers"] == dict(fmp_module.DEFAULT_HEADERS)
     assert session.calls[0][1]["timeout"] == FMPPriceFetcher.PRICE_TIMEOUT_SECONDS
     frame = out["AAA"]
@@ -133,7 +124,7 @@ def test_fmp_fetcher_uses_cache_on_second_call(tmp_path):
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=session,  # type: ignore[arg-type]
+        session=session,
     )
 
     first = fetcher.fetch(["AAA"], date(2024, 1, 1), date(2024, 1, 5))
@@ -150,13 +141,13 @@ def test_fmp_parallel_fetch_matches_serial_and_requests_each_ticker(tmp_path):
     serial = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path / "serial",
-        session=serial_session,  # type: ignore[arg-type]
+        session=serial_session,
         max_workers=1,
     ).fetch(tickers, date(2024, 1, 1), date(2024, 1, 5))
     parallel = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path / "parallel",
-        session=parallel_session,  # type: ignore[arg-type]
+        session=parallel_session,
         max_workers=3,
     ).fetch(tickers, date(2024, 1, 1), date(2024, 1, 5))
 
@@ -175,7 +166,7 @@ def test_fmp_parallel_fetch_deduplicates_tickers_preserving_order(tmp_path):
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=session,  # type: ignore[arg-type]
+        session=session,
         max_workers=3,
     )
 
@@ -195,11 +186,6 @@ def test_fmp_parallel_fetch_deduplicates_tickers_preserving_order(tmp_path):
 
 
 def test_fmp_stale_tail_without_scale_overlap_reloads_window(tmp_path, monkeypatch):
-    # The newest *complete* session rather than today: a daily bar for a
-    # session still trading is dropped before it is cached or served, so
-    # anchoring this on today would make the test read the clock. Yesterday by
-    # the local clock is not enough either: ahead of New York (IST after
-    # midnight) it is a US session still trading.
     today = US_SESSION.last_complete_date()
     initial_payload = {
         "historical": [
@@ -219,7 +205,7 @@ def test_fmp_stale_tail_without_scale_overlap_reloads_window(tmp_path, monkeypat
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=session,  # type: ignore[arg-type]
+        session=session,
     )
     fetcher.fetch(["AAA"], today - pd.Timedelta(days=5), today)
     cache_path = tmp_path / (_fmp_full_key("AAA") + ".parquet")
@@ -256,14 +242,6 @@ def test_fmp_stale_tail_without_scale_overlap_reloads_window(tmp_path, monkeypat
 
 
 def test_fmp_refresh_merges_into_stored_history_instead_of_truncating_it(tmp_path):
-    """A forced re-download must not replace the stored frame with only its window.
-
-    The fresh prices equal the cached ones and only the volume is revised. A
-    uniform price step across every shared session is the signature of a split
-    or a dividend re-base, and that detection discards the stale entry on
-    purpose - see ``test_fmp_rescaled_cache_is_discarded_on_refresh``. This
-    test is about the ordinary case, where the vendor has not re-based.
-    """
     wide = pd.DataFrame(
         {
             "open": 100.0,
@@ -284,7 +262,6 @@ def test_fmp_refresh_merges_into_stored_history_instead_of_truncating_it(tmp_pat
                 "high": 101.0,
                 "low": 99.0,
                 "close": 100.5,
-                # adjClose == close so the adjusted close equals the raw one.
                 "adjClose": 100.5,
                 "volume": 2000,
             }
@@ -295,13 +272,12 @@ def test_fmp_refresh_merges_into_stored_history_instead_of_truncating_it(tmp_pat
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=session,  # type: ignore[arg-type]
+        session=session,
         refresh=True,
     )
 
     out = fetcher.fetch(["AAA"], date(2023, 6, 1), date(2023, 6, 30))["AAA"]
 
-    # The refresh forced a full re-download of exactly the requested window.
     assert len(session.calls) == 1
     assert session.calls[0][0].endswith("/historical-price-full/AAA")
 
@@ -309,12 +285,10 @@ def test_fmp_refresh_merges_into_stored_history_instead_of_truncating_it(tmp_pat
     assert stored.index.min() == wide.index.min()
     assert stored.index.max() == wide.index.max()
 
-    # Overlapping dates carry the freshly downloaded values.
     first_fresh = out.index[0]
     assert float(out.loc[first_fresh, "volume"]) == pytest.approx(2000)
     assert float(stored.loc[first_fresh, "volume"]) == pytest.approx(2000)
 
-    # Bars outside the refreshed window stay as they were.
     sample = wide.index[20]
     assert float(stored.loc[sample, "close"]) == pytest.approx(
         float(wide.loc[sample, "close"])
@@ -322,7 +296,6 @@ def test_fmp_refresh_merges_into_stored_history_instead_of_truncating_it(tmp_pat
 
 
 def test_fmp_refresh_without_strict_still_merges_failed_download_with_cache(tmp_path):
-    """Availability-first: a failed refresh still returns leftover parquet."""
     cached = pd.DataFrame(
         {
             "open": 100.0,
@@ -338,7 +311,7 @@ def test_fmp_refresh_without_strict_still_merges_failed_download_with_cache(tmp_
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=session,  # type: ignore[arg-type]
+        session=session,
         refresh=True,
     )
 
@@ -349,7 +322,6 @@ def test_fmp_refresh_without_strict_still_merges_failed_download_with_cache(tmp_
 
 
 def test_fmp_strict_refresh_raises_instead_of_ranking_on_cache(tmp_path):
-    """strict+refresh must not score leftover cache after a failed download."""
     cached = pd.DataFrame(
         {
             "open": 100.0,
@@ -365,7 +337,7 @@ def test_fmp_strict_refresh_raises_instead_of_ranking_on_cache(tmp_path):
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=session,  # type: ignore[arg-type]
+        session=session,
         refresh=True,
         strict=True,
     )
@@ -383,7 +355,6 @@ def test_fmp_strict_refresh_raises_instead_of_ranking_on_cache(tmp_path):
 
 
 def test_fmp_strict_without_refresh_keeps_cache(tmp_path):
-    """strict alone governs the scan snapshot; leftover bars still serve."""
     cached = pd.DataFrame(
         {
             "open": 100.0,
@@ -399,7 +370,7 @@ def test_fmp_strict_without_refresh_keeps_cache(tmp_path):
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=session,  # type: ignore[arg-type]
+        session=session,
         refresh=False,
         strict=True,
     )
@@ -412,7 +383,6 @@ def test_fmp_strict_without_refresh_keeps_cache(tmp_path):
 
 
 def _intraday_payload() -> list[dict]:
-    # historical-chart returns a bare list of bars, newest first.
     return [
         {
             "date": "2024-06-20 15:45:00",
@@ -438,7 +408,7 @@ def test_fmp_intraday_uses_historical_chart_and_keeps_timestamps(tmp_path):
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=session,  # type: ignore[arg-type]
+        session=session,
         interval="15m",
     )
 
@@ -446,8 +416,6 @@ def test_fmp_intraday_uses_historical_chart_and_keeps_timestamps(tmp_path):
 
     assert session.calls[0][0].endswith("/historical-chart/15min/AAA")
     frame = out["AAA"]
-    # FMP's Eastern wall-clock is converted to naive UTC (EDT = UTC-4) so the
-    # bars align with yfinance intraday frames.
     assert frame.index.tolist() == [
         pd.Timestamp("2024-06-20 19:30:00"),
         pd.Timestamp("2024-06-20 19:45:00"),
@@ -461,7 +429,7 @@ def test_fmp_intraday_cache_round_trip_preserves_timestamps(tmp_path):
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=session,  # type: ignore[arg-type]
+        session=session,
         interval="15m",
     )
 
@@ -481,7 +449,7 @@ def test_fmp_intraday_fetch_includes_whole_end_date(tmp_path):
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=session,  # type: ignore[arg-type]
+        session=session,
         interval="15m",
     )
 
@@ -593,8 +561,6 @@ def test_fallback_fetcher_fills_empty_primary_results():
 
 
 class _ExchangeStubFetcher:
-    """Records each fetch call and serves frames from a fixed table."""
-
     def __init__(self, frames: dict[str, pd.DataFrame]) -> None:
         self.frames = frames
         self.calls: list[list[str]] = []
@@ -629,9 +595,7 @@ def test_exchange_fallback_retries_empty_nse_symbol_on_bse():
         ["RELIANCE.NS", "ADVPETR-B.NS"], date(2024, 1, 1), date(2024, 1, 5)
     )
 
-    # Only the empty NSE symbol is retried, and only on the second call.
     assert inner.calls == [["RELIANCE.NS", "ADVPETR-B.NS"], ["ADVPETR-B.BO"]]
-    # The BSE frame is keyed back to the requested .NS symbol.
     assert out["ADVPETR-B.NS"].equals(frame)
     assert out["RELIANCE.NS"].equals(frame)
     assert "ADVPETR-B.BO" not in out
@@ -647,7 +611,6 @@ def test_exchange_fallback_skips_retry_when_nse_has_data():
 
 
 def test_exchange_fallback_ignores_non_nse_symbols():
-    # US tickers and caller-pinned .BO symbols are never retried.
     inner = _ExchangeStubFetcher({})
     fetcher = ExchangeFallbackPriceFetcher(inner)
 
@@ -667,8 +630,6 @@ def test_exchange_fallback_keeps_empty_frame_when_bse_also_empty():
 
 
 class _FailingSession:
-    """A session whose every request raises, as an outage or a 429 does."""
-
     def __init__(self) -> None:
         self.calls = 0
 
@@ -678,20 +639,13 @@ class _FailingSession:
 
 
 def test_a_failed_fmp_request_is_never_recorded_as_empty_history(tmp_path):
-    """Same contract as the yfinance leg: a failure is unknown, not empty.
-
-    ``call_with_resilience`` hands back the empty fallback payload for an auth
-    error, a 429, a timeout and an open circuit alike, so recording the marker
-    off an empty ``norm`` alone let one bad minute suppress the ticker's
-    requests for a whole day.
-    """
     from screener.backtester.price_cache import empty_history_path
 
     session = _FailingSession()
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=session,  # type: ignore[arg-type]
+        session=session,
     )
 
     out = fetcher.fetch(["AAA"], date(2024, 1, 1), date(2024, 1, 5))
@@ -705,14 +659,13 @@ def test_a_failed_fmp_request_is_never_recorded_as_empty_history(tmp_path):
 
 
 def test_an_empty_fmp_payload_is_recorded_as_empty_history(tmp_path):
-    """A vendor that answered "no history" is still remembered, as before."""
     from screener.backtester.price_cache import empty_history_path
 
     session = DummySession({"symbol": "AAA", "historical": []})
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=session,  # type: ignore[arg-type]
+        session=session,
     )
 
     out = fetcher.fetch(["AAA"], date(2024, 1, 1), date(2024, 1, 5))
@@ -726,19 +679,12 @@ def test_an_empty_fmp_payload_is_recorded_as_empty_history(tmp_path):
 
 
 def test_fmp_rescaled_cache_is_discarded_on_refresh(tmp_path):
-    """A split re-bases FMP's history too, so the stale entry cannot be merged.
-
-    The bars outside the requested window are the ones this throws away, and
-    that is the point: they are the bars still on the abandoned scale. Keeping
-    them is what stitches a fake jump into the series at the seam.
-    """
     wide = pd.DataFrame(
         {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1000},
         index=pd.bdate_range("2023-01-02", "2023-06-30"),
     )
     _save_cache(_fmp_full_key("AAA"), wide, tmp_path)
 
-    # Every shared session now prices at exactly 2x: a 1:2 reverse split.
     payload = {
         "historical": [
             {
@@ -757,16 +703,14 @@ def test_fmp_rescaled_cache_is_discarded_on_refresh(tmp_path):
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=session,  # type: ignore[arg-type]
+        session=session,
         refresh=True,
     )
 
     out = fetcher.fetch(["AAA"], date(2023, 6, 1), date(2023, 6, 30))["AAA"]
 
-    # No bar on the superseded scale survives, so no seam can be computed across.
     assert not out.empty
     assert float(out["close"].min()) == pytest.approx(201.0)
     stored = _load_cached(_fmp_full_key("AAA"), tmp_path)
     assert float(stored["close"].min()) == pytest.approx(201.0)
-    # The refresh already asked for the whole window, so no retry was needed.
     assert len(session.calls) == 1

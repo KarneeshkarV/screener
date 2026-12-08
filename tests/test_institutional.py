@@ -1,5 +1,3 @@
-"""Tests for the FMP institutional ownership module and CLI — offline."""
-
 from __future__ import annotations
 
 import json
@@ -39,9 +37,6 @@ def _holder(shares, change=None, holder="Fund"):
     return row
 
 
-# ── aggregation ─────────────────────────────────────────────────────────────
-
-
 def test_aggregate_sums_holders_shares_and_qoq_change():
     agg = _aggregate_institutional_holders(
         [
@@ -54,7 +49,6 @@ def test_aggregate_sums_holders_shares_and_qoq_change():
         "holders": 3,
         "total_shares": 1750.0,
         "qoq_change_shares": 100.0,
-        # prev total = 1750 - 100 = 1650
         "qoq_change_pct": 100.0 / 1650.0 * 100.0,
     }
 
@@ -86,18 +80,12 @@ def test_aggregate_skips_bad_rows_and_handles_empty():
 
 
 def test_aggregate_pct_is_none_when_previous_total_not_positive():
-    # All shares are new this quarter -> previous total is 0.
     agg = _aggregate_institutional_holders([_holder(300, change=300)])
     assert agg["qoq_change_shares"] == 300.0
     assert agg["qoq_change_pct"] is None
 
 
-# ── fetch (stubbed urlopen, no network) ─────────────────────────────────────
-
-
 def test_fetch_one_returns_summary_from_stubbed_payload(monkeypatch, fake_provider):
-    # Inject the provider seam instead of monkeypatching cache.CACHE_ROOT: the
-    # FakeProvider runs the fetch directly (no disk cache, no resilience).
     monkeypatch.setattr(
         institutional_module, "_FMP_INSTITUTIONAL_PROVIDER", fake_provider()
     )
@@ -125,9 +113,6 @@ def test_fetch_one_returns_summary_from_stubbed_payload(monkeypatch, fake_provid
 
 
 def test_fetch_one_routes_through_shared_fmp(monkeypatch, fake_provider):
-    # The HTTP transport must go through screener.fmp (shared client), not a
-    # hand-rolled urllib call. Patch fmp.request_json and assert the exact URL,
-    # headers and timeout the shared client hands it.
     from screener import fmp as fmp_module
 
     monkeypatch.setattr(
@@ -207,9 +192,6 @@ def test_fetch_many_empty_symbol_list_returns_empty_frame():
     assert fetch_fmp_institutional([], api_key="key").empty
 
 
-# ── CLI ─────────────────────────────────────────────────────────────────────
-
-
 def test_cli_errors_gracefully_without_api_key(monkeypatch):
     monkeypatch.setattr(institutional_cmd, "resolve_api_key", lambda: None)
     runner = CliRunner()
@@ -263,7 +245,6 @@ def test_cli_ranks_by_qoq_change_and_reports_missing(monkeypatch):
         "qoq_change_shares",
         "qoq_change_pct",
     ]
-    # Ranked by QoQ share change descending: MSFT (+500) before AAPL (+200).
     assert lines[1].startswith("MSFT")
     assert lines[2].startswith("AAPL")
 

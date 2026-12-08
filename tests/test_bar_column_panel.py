@@ -1,5 +1,3 @@
-"""The panel form of a bar column must equal the per-ticker form exactly."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -32,7 +30,6 @@ def _frame(seed: int, bars: int, start: str = "2020-01-01") -> pd.DataFrame:
 
 @pytest.mark.parametrize("indicator", [supertrend_dir, sar])
 def test_panel_indicator_matches_per_series(indicator):
-    """A stacked call gives each column exactly what the 1-D call gives."""
     frames = [_frame(seed, 120) for seed in range(4)]
     high, low, close = (
         np.column_stack([frame[field].to_numpy(dtype=float) for frame in frames])
@@ -58,7 +55,6 @@ def test_grouped_frames_match_per_ticker_application():
 
 
 def test_frames_with_unlike_indexes_are_still_exact():
-    """Frames need not share a calendar: each column is its own bar sequence."""
     bars_by_tv = {
         "SAME_A": _frame(1, 200),
         "SAME_B": _frame(2, 200),
@@ -75,7 +71,6 @@ def test_frames_with_unlike_indexes_are_still_exact():
 
 
 def test_duplicate_index_is_still_exact():
-    """Stacking is positional, so a non-unique index changes nothing."""
     duplicated = _frame(6, 100)
     duplicated.index = duplicated.index[:1].repeat(len(duplicated))
     bars_by_tv = {"DUP_A": duplicated, "DUP_B": duplicated.copy()}
@@ -87,7 +82,6 @@ def test_duplicate_index_is_still_exact():
 
 
 def test_interior_gap_is_still_exact():
-    """A hole is in the frame, not the panel: only trailing rows are padded."""
     full = _frame(7, 200)
     gapped = full.drop(full.index[80:90])
     bars_by_tv = {"FULL": full, "GAPPED": gapped}
@@ -99,7 +93,6 @@ def test_interior_gap_is_still_exact():
 
 
 def test_short_history_is_padded_and_still_exact():
-    """A short history stacked against a long one must not see the padding."""
     full = _frame(8, 400)
     bars_by_tv = {"FULL": full, "LATE": _frame(9, 400).iloc[260:]}
     prepared = apply_bar_columns_to_panel(BAR_COLUMNS, bars_by_tv)
@@ -110,7 +103,6 @@ def test_short_history_is_padded_and_still_exact():
 
 
 def test_mixed_history_lengths_are_still_exact():
-    """The padding guard may split the panels; every column stays exact."""
     bars_by_tv = {"LONG": _frame(10, 600)}
     bars_by_tv.update({f"SHORT{seed}": _frame(seed, 60) for seed in range(11, 20)})
     prepared = apply_bar_columns_to_panel(BAR_COLUMNS, bars_by_tv)
@@ -122,9 +114,6 @@ def test_mixed_history_lengths_are_still_exact():
 
 
 def test_shared_intermediates_are_reused_within_one_frame_only(monkeypatch):
-    """The MACD and AO recipes share their intermediates inside one
-    ``apply_bar_columns`` call, and the result is what each recipe gives alone.
-    """
     columns = {
         "macd_line": recipes.macd_line,
         "macd_signal": recipes.macd_signal,
@@ -142,13 +131,12 @@ def test_shared_intermediates_are_reused_within_one_frame_only(monkeypatch):
     monkeypatch.setattr(recipes, "ema", counting_ema)
     first, second = _frame(21, 120), _frame(22, 120)
     prepared = apply_bar_columns(columns, first)
-    assert sorted(spans) == [9, 12, 26]  # EMA12/26 once, not once per recipe
+    assert sorted(spans) == [9, 12, 26]
     for column, build in columns.items():
         pd.testing.assert_series_equal(
             prepared[column], build(first), check_names=False
         )
 
-    # A second frame must not see the first frame's intermediates.
     other = apply_bar_columns(columns, second)
     for column, build in columns.items():
         pd.testing.assert_series_equal(other[column], build(second), check_names=False)

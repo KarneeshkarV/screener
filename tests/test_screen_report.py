@@ -1,5 +1,3 @@
-"""Screen HTML report: charts must have a pixel height and numbers stay readable."""
-
 from __future__ import annotations
 
 import re

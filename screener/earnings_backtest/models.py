@@ -1,5 +1,3 @@
-"""Earnings-event extensions of neutral trade contracts."""
-
 from __future__ import annotations
 
 from datetime import date
@@ -11,8 +9,6 @@ from screener.ledger import EventTradeSummary, Trade
 
 
 class ExecutedEventTrade(Trade):
-    """Completed earnings-event extension of the neutral trade lifecycle."""
-
     ticker: str
     earnings_date: date
     entry_date: date

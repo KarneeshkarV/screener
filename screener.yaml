@@ -1,5 +1,3 @@
-# Example screener CLI configuration.
-# Pass explicitly with: screener --config screener.yaml <command>
 log_level: INFO
 log_json: false
 
@@ -30,7 +28,6 @@ backtest-historical:
   hold: 20
   top: 10
   initial_capital: 100000
-  # Annual excess-return hurdle for Sharpe/Sortino (not cash interest).
   risk_free_rate: 0.0
   slippage_bps: 0
   commission_bps: 0

@@ -1,5 +1,3 @@
-"""Independent India microstructure enrichment stages."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -162,7 +160,6 @@ def run_microstructure_enrichments(
     snapshot_date: date,
     refresh: bool,
 ) -> list[EnrichmentDiagnostic]:
-    """Run selected independent stages concurrently, then merge live fields."""
     ordered = [
         enrichment
         for enrichment in (

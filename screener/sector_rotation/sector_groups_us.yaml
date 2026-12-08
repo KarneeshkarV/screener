@@ -1,5 +1,3 @@
-# Curated common-stock research baskets, not official index constituents.
-# Classification vocabulary follows the cited March 2023 GICS methodology.
 version: 1
 market: us
 benchmark: ^GSPC

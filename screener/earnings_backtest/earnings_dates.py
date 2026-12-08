@@ -1,14 +1,3 @@
-"""Earnings-date acquisition for the earnings backtest.
-
-Fetches point-in-time earnings/result dates from the three supported sources:
-yfinance (US), NSE corporate announcements (India, via ``jugaad_data``), and
-screener.in quarterly results (India, via ``openscreener``), plus the batch
-collector that unifies them.
-
-The compatibility facade re-exports the public names from this canonical
-module; this module never imports the facade back.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -38,33 +27,10 @@ else:
 
 logger = logging.getLogger(__name__)
 
-# Indian companies report a fiscal quarter's results ~45-60 days after the
-# period-end (e.g. "Mar 2024" results are announced in May 2024). screener.in
-# only exposes the fiscal PERIOD-END label, not the announcement date, so a
-# period-end keyed event would be applied before it was ever public. We add a
-# conservative filing lag to the period-end as a point-in-time floor. The value
-# 60 is deliberately the CONSERVATIVE UPPER bound of the 45-60 day window: it is
-# chosen so the synthetic point-in-time date never precedes the real
-# announcement even for late (day 46-60) filers, common at March/year-end
-# results. Using the lower bound (45) would leak EPS for late filers, since a
-# backtest as_of between day 46 and the real announcement would trade on results
-# that were not yet public. The real NSE announcement date (when available) is
-# preferred over this estimate.
 INDIA_EARNINGS_FILING_LAG_DAYS = 60
 
 
 def _released_before_close(stamp: pd.Timestamp, ticker: str) -> bool | None:
-    """Whether a release stamp falls before the session close of its own date.
-
-    A tz-aware stamp is read on the ticker's exchange clock; a naive one is
-    taken as already local. ``None`` when the vendor gave no time of day: a bare
-    date parses to midnight, and no exchange reports at midnight.
-
-    The close is the regular one. On a shortened session (NYSE closes at 13:00
-    on some holiday eves) a release between the early and the regular close
-    reads as before the close. That errs on the safe side: the backtest exits
-    one bar early instead of holding through a close that priced the report.
-    """
     session = session_for(ticker)
     ts = pd.Timestamp(stamp)
     if ts.tzinfo is not None:
@@ -77,15 +43,8 @@ def _released_before_close(stamp: pd.Timestamp, ticker: str) -> bool | None:
 def _earnings_to_records(
     ed: pd.DataFrame, ticker: str | None = None
 ) -> list[dict[str, Any]]:
-    """Serialize an earnings frame, keeping the release time as one flag.
-
-    The date is stored without its time of day, so with a ``ticker`` the
-    stamp's position against that ticker's session close is kept as
-    ``released_before_close``.
-    """
     records: list[dict[str, Any]] = []
     for idx, row in ed.iterrows():
-        # iterrows() types the index label as Hashable; it is a datetime here.
         stamp = pd.Timestamp(cast(Any, idx))
         ts = stamp.tz_localize(None).normalize()
         records.append(
@@ -103,7 +62,6 @@ def _earnings_to_records(
 
 
 def _release_flag(value: Any) -> bool | None:
-    """``released_before_close`` as a strict tri-state; NaN and absent are None."""
     if value is None or value is pd.NA:
         return None
     if isinstance(value, float) and value != value:
@@ -112,14 +70,6 @@ def _release_flag(value: Any) -> bool | None:
 
 
 def _first_filing_first(events: pd.DataFrame) -> pd.DataFrame:
-    """NSE filings by date, with the most cautious same-day release flag first.
-
-    A company can file several results notices on one day, and the collectors
-    keep the first row per quarter. Ordering a date's rows True, False, then
-    unknown makes that row carry the earliest filing's flag whatever order the
-    vendor listed them in: one filing before the close already priced the
-    result into that close.
-    """
     if "released_before_close" not in events:
         return events.sort_values("earnings_date", kind="stable")
     rank_by_flag: dict[bool | None, int] = {True: 0, False: 1, None: 2}
@@ -150,14 +100,10 @@ def _earnings_from_records(records: list[dict[str, Any]]) -> pd.DataFrame | None
     return df
 
 
-# ── Earnings dates (yfinance) ────────────────────────────────────────────
-
-
 def fetch_earnings_dates_yf(
     ticker: str,
     years: int = 3,
 ) -> pd.DataFrame | None:
-    """Return yfinance earnings_dates for *ticker*."""
 
     def _fetch() -> list[dict[str, Any]]:
         _configure_yfinance()
@@ -168,8 +114,6 @@ def fetch_earnings_dates_yf(
             if ed is None or ed.empty:
                 return []
             ed = ed.copy()
-            # Keep the time of day until the records are built: a report
-            # before the close moves the reaction onto its own date's bar.
             stamps = pd.to_datetime(ed.index)
             if stamps.tz is not None:
                 stamps = stamps.tz_convert(session_for(ticker).timezone)
@@ -188,7 +132,6 @@ def fetch_earnings_dates_yf(
 
     records = cached_json_call(
         "earnings_yf",
-        # "release-time" retires cache entries written without the flag.
         (ticker, years, "release-time"),
         ttl_seconds=EARNINGS_CACHE_DAYS * 86_400,
         refresh=False,
@@ -198,7 +141,6 @@ def fetch_earnings_dates_yf(
 
 
 def fetch_earnings_dates_nse() -> pd.DataFrame | None:
-    """Fetch earnings result dates from NSE corporate announcements via jugaad_data."""
 
     def _fetch() -> list[dict[str, Any]]:
         try:
@@ -213,11 +155,8 @@ def fetch_earnings_dates_nse() -> pd.DataFrame | None:
             for ann in announcements:
                 desc = str(ann.get("desc", "")).lower()
                 text = str(ann.get("attchmntText", "")).lower()
-                # A prior notice names the results it will consider, but its
-                # date precedes their publication.
                 if "intimation" in desc or "board meeting to be held" in text:
                     continue
-                # Filter for financial results announcements
                 if any(
                     kw in desc or kw in text
                     for kw in [
@@ -320,17 +259,6 @@ def fetch_earnings_dates_openscreener(
     years: int = 3,
     filing_lag_days: int = INDIA_EARNINGS_FILING_LAG_DAYS,
 ) -> pd.DataFrame | None:
-    """Return India quarterly result periods from screener.in via openscreener.
-
-    screener.in keys each row on the fiscal PERIOD-END (e.g. ``"Mar 2024"`` →
-    2024-03-31). Indian results are only announced ~45-60 days later, so the
-    bare period-end leaks information into the backtest. We add
-    ``filing_lag_days`` to the period-end as a point-in-time floor for when the
-    result became public. The default is the conservative 60-day upper bound of
-    that window, so the floor never precedes the real announcement even for late
-    filers. Callers that have the actual NSE announcement date should prefer it
-    (see :func:`collect_earnings_events`).
-    """
     symbol = ticker.replace(".NS", "").replace(".BO", "")
 
     def _fetch() -> list[dict[str, Any]]:
@@ -361,9 +289,6 @@ def fetch_earnings_dates_openscreener(
                 continue
             if period_end < cutoff:
                 continue
-            # Apply the filing lag: the result is not public until up to ~60 days
-            # after the fiscal period-end. Use that as the (estimated) event
-            # date so the backtest never acts on it before it was announced.
             announce_date = period_end + pd.Timedelta(days=filing_lag_days)
             records.append(
                 {
@@ -439,26 +364,10 @@ def _fetch_openscreener_earnings_rows(
     return rows
 
 
-# ── Earnings dates + EPS surprise (Financial Modeling Prep) ──────────────
-
-
 def fetch_earnings_dates_fmp(
     ticker: str,
     years: int = 3,
 ) -> pd.DataFrame | None:
-    """Return FMP historical earnings for *ticker* with a computed EPS surprise.
-
-    FMP's ``historical/earning_calendar`` endpoint reports the real
-    announcement ``date`` together with ``eps`` and ``epsEstimated``, so an EPS
-    surprise ``(eps - epsEstimated) / |epsEstimated| * 100`` is computable — the
-    piece the India NSE/openscreener path lacks. FMP uses the same ``.NS`` /
-    ``.BO`` suffixes as this codebase, so *ticker* is passed through unchanged.
-
-    Requires ``FMP_API_KEY`` (resolved via :func:`screener.fmp.resolve_api_key`,
-    the shared key helper); returns ``None`` when the key is unset or the
-    endpoint yields nothing usable. Only the lower ``years`` cutoff is applied,
-    mirroring :func:`fetch_earnings_dates_yf`.
-    """
     from screener import fmp
 
     def _fetch() -> list[dict[str, Any]]:
@@ -490,7 +399,6 @@ def fetch_earnings_dates_fmp(
             ed = ts.normalize()
             if ed < cutoff:
                 continue
-            # FMP tags the release "bmo" (before open) or "amc" (after close).
             when = str(item.get("time") or "").lower()
             released_before_close = {"bmo": True, "amc": False}.get(when)
             eps = item.get("eps")
@@ -569,33 +477,14 @@ def _fetch_fmp_earnings_rows(
 
 
 def _reported_quarter(announcement: pd.Timestamp) -> pd.Period:
-    """Map an announcement date to the fiscal quarter it reports on.
-
-    Results are filed after a quarter closes, so the reported quarter is the one
-    that ended most recently BEFORE the announcement. Rolling back to the prior
-    quarter-end is stable across the realistic 30-90d filing-delay range (see the
-    NSE dedup rationale in :func:`collect_earnings_events`).
-    """
     return (announcement + pd.offsets.QuarterEnd(-1)).to_period("Q")
 
 
 def _collect_india_fmp_events(
     tickers: list[str], years: int, batch_size: int
 ) -> list[dict[str, Any]]:
-    """India earnings with FMP EPS surprise, reconciled against NSE dates.
-
-    Reconciliation policy (documented in the PR): NSE corporate announcements
-    carry the authoritative point-in-time announcement date but no EPS surprise;
-    FMP carries both a date and a computable surprise. For each fiscal quarter we
-    PREFER the real NSE announcement date and ENRICH it with the FMP surprise;
-    quarters covered only by FMP are added using FMP's own (already
-    point-in-time) announcement date. openscreener is deliberately not used in
-    this mode — it has no surprise and only an estimated date that FMP
-    supersedes.
-    """
     cutoff = pd.Timestamp(date.today() - timedelta(days=years * 365))
 
-    # FMP surprise rows keyed by (ticker, fiscal quarter reported on).
     fmp_by_quarter: dict[tuple[str, pd.Period], dict[str, Any]] = {}
     for i in range(0, len(tickers), batch_size):
         batch = tickers[i : i + batch_size]
@@ -619,7 +508,6 @@ def _collect_india_fmp_events(
         for _, row in _first_filing_first(filtered).iterrows():
             ann = pd.Timestamp(row["earnings_date"])
             key = (str(row["ticker"]), _reported_quarter(ann))
-            # One event per quarter: the first results filing.
             if key in nse_quarters:
                 continue
             nse_quarters.add(key)
@@ -647,7 +535,6 @@ def _collect_india_fmp_events(
     else:
         logger.warning("india_nse_earnings_unavailable")
 
-    # FMP-only quarters (no matching NSE announcement): keep FMP's own date.
     for key, fmp_row in fmp_by_quarter.items():
         if key in matched_fmp:
             continue
@@ -664,9 +551,6 @@ def _collect_india_fmp_events(
     return rows
 
 
-# ── Batch earnings collector ────────────────────────────────────────────
-
-
 def collect_earnings_events(
     tickers: list[str],
     years: int = 3,
@@ -674,49 +558,22 @@ def collect_earnings_events(
     market: str = "us",
     surprise_source: str | None = None,
 ) -> pd.DataFrame:
-    """Collect earnings dates for all *tickers*.
-
-    For India: uses jugaad_data (NSE announcements) + screener.in (openscreener)
-    by default. Pass ``surprise_source="fmp"`` to instead source India earnings
-    from Financial Modeling Prep (NSE dates enriched with FMP EPS surprise; see
-    :func:`_collect_india_fmp_events`) — the only India source that carries a
-    computable surprise, as required by the PEAD backtest. The default keeps the
-    existing India behaviour bit-for-bit unchanged.
-
-    For US: uses yfinance only (already carries EPS surprise); ``surprise_source``
-    is ignored.
-    """
     rows: list[dict] = []
 
     if market == "india" and surprise_source == "fmp":
         rows = _collect_india_fmp_events(tickers, years, batch_size)
     elif market == "india":
-        # NSE-announced (ticker, fiscal-quarter) pairs already covered by a real
-        # announcement date, so the openscreener period-end+lag estimate for the
-        # same result is not double-counted.
         nse_quarters: set[tuple[str, pd.Period]] = set()
 
-        # Try NSE corporate announcements first (broader coverage). These carry
-        # the real announcement (``sort_date``) — already point-in-time.
         nse_events = fetch_earnings_dates_nse()
         if nse_events is not None and not nse_events.empty:
-            # Only keep tickers in our universe
             ticker_set = set(tickers)
             filtered = nse_events[nse_events["ticker"].isin(ticker_set)]
-            # Convert to unified format
             cutoff = pd.Timestamp(date.today() - timedelta(days=years * 365))
             filtered = filtered[filtered["earnings_date"] >= cutoff]
             for _, row in _first_filing_first(filtered).iterrows():
                 ann = pd.Timestamp(row["earnings_date"])
-                # Map the announcement back to the fiscal quarter it reports on:
-                # the quarter that ended most recently BEFORE the announcement
-                # (results are filed after the quarter closes). Rolling back to
-                # the prior quarter-end is stable across the realistic 30-90d
-                # filing-delay range; subtracting a fixed 45d drifts into the
-                # NEXT quarter once the delay exceeds 45d, which broke dedup and
-                # double-counted the result against the openscreener estimate.
                 reported_quarter = (ann + pd.offsets.QuarterEnd(-1)).to_period("Q")
-                # One event per quarter: the first results filing.
                 if (str(row["ticker"]), reported_quarter) in nse_quarters:
                     continue
                 nse_quarters.add((str(row["ticker"]), reported_quarter))
@@ -742,8 +599,6 @@ def collect_earnings_events(
                 extra={"batch": f"{i}-{i + len(batch)}", "size": len(batch)},
             )
             for osc_row in _fetch_openscreener_earnings_rows(batch, years, batch_size):
-                # Drop openscreener rows whose fiscal quarter is already covered
-                # by a real NSE announcement for the same ticker (dedup).
                 pe = osc_row.get("period_end")
                 if pe is not None:
                     quarter = pd.Timestamp(pe).to_period("Q")
@@ -751,7 +606,6 @@ def collect_earnings_events(
                         continue
                 rows.append({k: v for k, v in osc_row.items() if k != "period_end"})
     else:
-        # US: yfinance
         for i in range(0, len(tickers), batch_size):
             batch = tickers[i : i + batch_size]
             logger.info(
@@ -774,7 +628,6 @@ def collect_earnings_events(
 
 
 def events_to_dates_map(events: pd.DataFrame) -> dict[str, list[date]]:
-    """Group an events frame into ``ticker -> sorted unique earnings dates``."""
     if events is None or events.empty:
         return {}
     if "ticker" not in events.columns or "earnings_date" not in events.columns:
@@ -799,12 +652,6 @@ def load_earnings_dates_map(
     years: int = 5,
     collect_fn: Any | None = None,
 ) -> dict[str, list[date]]:
-    """Collect historical earnings dates for *tickers* as a blackout map.
-
-    Uses :func:`collect_earnings_events` (or an injectable *collect_fn*) which
-    already caches per-source results on disk. Returns ``ticker -> list[date]``
-    for tickers that have at least one known event; missing tickers are omitted.
-    """
     if not tickers:
         return {}
     fn = collect_fn if collect_fn is not None else collect_earnings_events
@@ -823,7 +670,6 @@ def next_earnings_date(
     earnings_dates: list[date] | pd.DatetimeIndex | pd.Series | None,
     as_of: date,
 ) -> date | None:
-    """Return the earliest earnings date on or after *as_of*, else ``None``."""
     if earnings_dates is None:
         return None
     as_of_ts = pd.Timestamp(as_of).normalize()
@@ -844,7 +690,6 @@ def _next_yf_earnings_date(
     as_of: date,
     fetch_yf: Any,
 ) -> tuple[str, date | None]:
-    """Resolve one symbol's next Yahoo earnings date, never raising."""
     from screener.symbols import tv_to_yf
 
     yf_sym = tv_to_yf(str(symbol), market)
@@ -871,17 +716,6 @@ def fetch_next_earnings_dates(
     yf_fetcher: Any | None = None,
     nse_fetcher: Any | None = None,
 ) -> dict[str, date | None]:
-    """Map screen symbols to their next known earnings date (or ``None``).
-
-    US symbols resolve per-ticker from yfinance. Indian symbols try Yahoo
-    first (``.NS``/``.BO`` earnings dates include future board-meeting dates),
-    then fall back to NSE corporate announcements for symbols Yahoo could not
-    resolve. NSE only publishes *filed* results, so on its own it can never
-    return an upcoming date; when neither source yields a future date the
-    limitation is logged rather than silently pretending the symbol is clear.
-    Provider failures are logged and yield ``None`` for affected symbols so a
-    live screen never aborts on earnings data.
-    """
     as_of_d = as_of or date.today()
     result: dict[str, date | None] = {sym: None for sym in symbols}
     if not symbols:
@@ -891,8 +725,6 @@ def fetch_next_earnings_dates(
     max_workers = min(MAX_WORKERS, len(symbols))
 
     if market == "india":
-        # Yahoo's earnings_dates carries the next scheduled board meeting for
-        # Indian listings, which NSE announcements do not expose.
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             for sym, earnings_date in executor.map(
                 lambda sym: _next_yf_earnings_date(sym, market, as_of_d, fetch_yf),
@@ -911,7 +743,6 @@ def fetch_next_earnings_dates(
                 logger.warning("nse_next_earnings_failed", extra={"error": str(exc)})
                 nse_df = None
             if nse_df is not None and not nse_df.empty:
-                # Build yf-style ticker -> next date, then map back.
                 by_yf: dict[str, date | None] = {}
                 for ticker, group in nse_df.groupby("ticker", sort=False):
                     by_yf[str(ticker)] = next_earnings_date(
@@ -923,7 +754,6 @@ def fetch_next_earnings_dates(
                     yf_sym = tv_to_yf(str(sym), "india")
                     next_date = by_yf.get(yf_sym)
                     if next_date is None:
-                        # Also try bare / .NS variants for name-only rows.
                         bare = str(sym).replace(".NS", "").replace(".BO", "")
                         next_date = by_yf.get(f"{bare}.NS") or by_yf.get(bare)
                     result[sym] = next_date
@@ -935,7 +765,6 @@ def fetch_next_earnings_dates(
             )
         return result
 
-    # US (and other non-india): per-ticker yfinance earnings_dates (cached).
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         for sym, earnings_date in executor.map(
             lambda sym: _next_yf_earnings_date(sym, market, as_of_d, fetch_yf),

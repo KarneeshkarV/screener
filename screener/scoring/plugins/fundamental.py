@@ -1,16 +1,3 @@
-"""Valuation, quality, and dividend ranking recipes.
-
-Every recipe here is ``data_source="snapshot"`` and therefore screen-only.
-TradingView returns one current value per fundamental (``price_earnings_ttm``,
-``return_on_equity``, ``debt_to_equity``, the dividend yield) with no
-history and no point-in-time restatement: you cannot ask it what a company's
-trailing P/E looked like on a date in the past, and the figure you do get
-reflects filings published after many of the days a backtest would rank.
-Scoring a historical day with them is lookahead, so
-``screener.scoring.ensure_backtestable_scorer`` refuses these names anywhere in
-the backtest path.
-"""
-
 from __future__ import annotations
 
 import pandas as pd
@@ -54,15 +41,11 @@ _MOMENTUM_VALUE_COLUMNS = (
 
 
 def _score_value_core(df: pd.DataFrame) -> pd.Series:
-    """Cheapness with liquidity sanity (P/E > 0 only)."""
     close = numeric(df, "close")
     pe = numeric(df, "price_earnings_ttm")
     volume = numeric(df, "volume")
     mcap = numeric(df, "market_cap_basic")
 
-    # ``positive_only`` already zeroes non-positive P/E, so there is no separate
-    # "has earnings" term: it would double-penalize loss-makers and act as a
-    # constant for the criteria whose filters already require P/E > 0.
     cheap = inv_percentile(pe, positive_only=True)
     liquidity = liquidity_from_dollar_volume(volume, close)
     market_cap = log_percentile(mcap)
@@ -87,7 +70,6 @@ def score_value(df: pd.DataFrame) -> pd.Series:
     data_source=SNAPSHOT_SOURCE,
 )
 def score_undervalued(df: pd.DataFrame) -> pd.Series:
-    # Same core as value; undervalued filter already enforces deeper PE cut.
     return _score_value_core(df)
 
 
@@ -100,8 +82,6 @@ def _score_quality_core(df: pd.DataFrame) -> pd.Series:
     ema200 = numeric(df, "EMA200")
 
     roe_rank = percentile(roe)
-    # Lower D/E better, but only down to zero: negative D/E means negative
-    # shareholder equity, which must not earn the top low-debt rank.
     low_debt = inv_percentile(de, lower_bound=0.0)
     liquidity = liquidity_from_dollar_volume(volume, close)
     trend = above_flag(ema20, ema200)
@@ -169,16 +149,10 @@ def score_momentum_value(df: pd.DataFrame) -> pd.Series:
     volume = numeric(df, "volume")
 
     cheap = inv_percentile(pe, positive_only=True)
-    # Center 60 with half-width 20 → 0 at 40/80, peak at 60 (covers 50–70 well).
     rsi_q = rsi_quality(rsi, center=60.0, half_width=20.0)
     short_stack = above_flag(ema5, ema20)
     long_trend = above_flag(ema20, ema200)
     liquidity = liquidity_from_dollar_volume(volume, close)
-    # EMA100 is declared in this scorer's columns, so the full stack spread is
-    # the normal path; the flag average is a fallback for markets that return
-    # no EMA100 at all. Keyed off the data, not off which other criteria were
-    # combined — otherwise ``-c momentum_value`` and ``-c momentum_value -c ema``
-    # would score the same stock differently.
     ema100 = numeric(df, "EMA100")
     if ema100.notna().any():
         trend = trend_stack_strength(close, ema5, ema20, ema100, ema200)

@@ -1,13 +1,3 @@
-"""Regressions: triggered limit orders that fail to open must free their slot.
-
-Previously ``fill_pending_entries`` skipped deleting a failed order whenever
-``cfg.entry_order_type == "limit"``, and the India pre-queue whole-share checks
-skipped limit orders altogether. A triggered limit order that failed (e.g.
-whole-share unaffordable in India, ``exit_ast`` raising ``PineError``, or
-``intraday_only`` skipping a session-last bar) permanently locked its slot
-until the ticker's history ended and starved lower-ranked candidates / reserves.
-"""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -77,7 +67,6 @@ def _bars(
 
 
 def test_rolling_india_limit_unaffordable_rank1_fills_rank2() -> None:
-    """An unaffordable India rank-1 limit candidate must not starve rank-2."""
     dates = pd.bdate_range("2024-01-02", periods=10)
     panel = {
         "UNAFF.NS": _bars(dates, close=20_000.0, low=18_000.0, volume=100_000.0),
@@ -117,9 +106,7 @@ def test_rolling_india_limit_unaffordable_rank1_fills_rank2() -> None:
 
 
 def test_rolling_india_limit_borderline_affordable_at_limit_price_fills() -> None:
-    """Pre-queue affordability uses the causal limit price, not the signal close."""
     dates = pd.bdate_range("2024-01-02", periods=8)
-    # Close is 10_200 (> 10_000 budget), but 5% limit price is 9_690 (<= 10_000).
     panel = {
         "BORDER.NS": _bars(dates, close=10_200.0, low=9_500.0, volume=100_000.0),
         "CHEAP.NS": _bars(dates, close=100.0, low=90.0, volume=10_000.0),
@@ -159,7 +146,6 @@ def test_rolling_india_limit_borderline_affordable_at_limit_price_fills() -> Non
 
 
 def test_rolling_india_affordable_untouched_limit_still_waits_causally() -> None:
-    """Causality preserved: an affordable untouched India limit still waits."""
     dates = pd.bdate_range("2024-01-02", periods=6)
     panel = {
         "AAA.NS": _bars(dates, close=100.0, low=95.0, volume=100_000.0),
@@ -198,8 +184,6 @@ def test_rolling_india_affordable_untouched_limit_still_waits_causally() -> None
     assert result.warnings == []
     assert result.selection.empty
 
-    # Verify directly that AAA's Day-0 limit stayed pending through the full
-    # window without being cancelled or replaced by BBB.
     prepared = prepare_rolling_backtest(
         cfg,
         StubPriceFetcher(panel),
@@ -235,25 +219,16 @@ def test_rolling_india_affordable_untouched_limit_still_waits_causally() -> None
 
 
 def test_rolling_india_limit_becomes_unaffordable_at_fill_frees_slot() -> None:
-    """A limit affordable at queue time that fails affordability at fill frees its slot."""
     dates = pd.bdate_range("2024-01-02", periods=10)
 
-    # LOSSY (rank 1): fills Slot 0 on Day 1 at 95, gaps down to 10 on Day 2 and
-    # exits on stop_loss, cutting realized equity from 20_000 to ~11_075
-    # (per-slot budget ~5_537). Slot 0 is then occupied by CHEAP1 for hold=20.
     lossy_close = np.full(len(dates), 100.0)
     lossy_close[2:] = 10.0
     lossy_low = np.full(len(dates), 90.0)
     lossy_low[2:] = 10.0
 
-    # MID (rank 2): close=9_000 -> limit=8_550 (affordable on Day 0 when slot budget
-    # is 10_000). Does not touch 8_550 until Day 3, after LOSSY's loss reduced the
-    # per-slot budget below 8_550.
     mid_low = np.full(len(dates), 8_900.0)
     mid_low[3:] = 8_000.0
 
-    # CHEAP1 (rank 3) takes Slot 0 after LOSSY exits; CHEAP2 (rank 4) can ONLY
-    # fill if MID's failed triggered limit actually frees Slot 1 on Day 3.
     panel = {
         "LOSSY.NS": _bars(dates, close=lossy_close, low=lossy_low, volume=5_000_000.0),
         "MID.NS": _bars(dates, close=9_000.0, low=mid_low, volume=20_000.0),
@@ -299,7 +274,6 @@ def test_rolling_india_limit_becomes_unaffordable_at_fill_frees_slot() -> None:
 
 
 def test_rolling_limit_exit_ast_pine_error_at_fill_frees_slot(monkeypatch) -> None:
-    """When exit_ast raises PineError on a triggered limit, the slot is freed for rank-2."""
     dates = pd.bdate_range("2024-01-02", periods=8)
     panel = {
         "AAA": _bars(dates, close=100.0, low=90.0, volume=100_000.0),
@@ -327,8 +301,6 @@ def test_rolling_limit_exit_ast_pine_error_at_fill_frees_slot(monkeypatch) -> No
         min_avg_dollar_volume=0.0,
     )
 
-    # Clear prewarmed exit_signals so AAA is genuinely queued as a pending limit
-    # order on Day 0 and hits PineError inside _make_slot_state when triggered.
     prepared = prepare_rolling_backtest(
         cfg,
         StubPriceFetcher(panel),
@@ -358,7 +330,6 @@ def test_rolling_limit_exit_ast_pine_error_at_fill_frees_slot(monkeypatch) -> No
 
 
 def test_rolling_limit_prewarmed_exit_ast_failure_does_not_starve_rank2() -> None:
-    """Prewarmed exit_ast PineError on rank-1 must warn and let rank-2 trade."""
     dates = pd.bdate_range("2024-01-02", periods=8)
     aaa = _bars(dates, close=100.0, low=90.0, volume=100_000.0)
     bbb = _bars(dates, close=100.0, low=90.0, volume=10_000.0)
@@ -404,14 +375,10 @@ def test_rolling_limit_prewarmed_exit_ast_failure_does_not_starve_rank2() -> Non
 def test_historical_india_limit_unaffordable_active_and_reserve_promotes_affordable() -> (
     None
 ):
-    """Unaffordable India active and reserve limit orders must not starve later reserves."""
     n = 30
     dates = pd.bdate_range("2024-01-01", periods=n)
     as_of_i = 20
 
-    # Dollar volume ranks UNAFFACT > UNAFFRES > AFFRES.
-    # UNAFFACT has untouched lows so it would deadlock forever if queued;
-    # UNAFFRES has touched lows and sits ahead of AFFRES in reserve_queue.
     panel = {
         "UNAFFACT.NS": _bars(dates, close=20_000.0, low=19_900.0, volume=50_000.0),
         "UNAFFRES.NS": _bars(dates, close=15_000.0, low=13_000.0, volume=20_000.0),
@@ -455,21 +422,16 @@ def test_historical_india_limit_unaffordable_active_and_reserve_promotes_afforda
 
 
 def test_historical_india_limit_triggered_reserve_failure_demotes_to_back() -> None:
-    """A reserve limit that fails affordability at trigger is demoted to the back of the queue."""
     n = 30
     dates = pd.bdate_range("2024-01-01", periods=n)
     as_of_i = 15
 
-    # Active 1 (FAST, rank 1): fills Slot 0 on Day as_of+1 at 95, hits take_profit
-    # on Day as_of+2 while realized equity is > 20_000 (per-slot budget > 10_000).
     fast_close = np.full(n, 100.0)
     fast_close[as_of_i + 2 :] = 120.0
     fast_low = np.full(n, 90.0)
     fast_low[as_of_i + 2 :] = 115.0
     fast = _bars(dates, close=fast_close, low=fast_low, volume=5_000_000.0)
 
-    # Active 2 (LOSSY, rank 2): fills Slot 1 on Day as_of+2 at 95, gaps down to 10
-    # on Day as_of+3 and exits on stop_loss, cutting per-slot budget below 8_550.
     lossy_close = np.full(n, 100.0)
     lossy_close[as_of_i + 3 :] = 10.0
     lossy_low = np.full(n, 90.0)
@@ -477,16 +439,10 @@ def test_historical_india_limit_triggered_reserve_failure_demotes_to_back() -> N
     lossy_low[as_of_i + 3 :] = 10.0
     lossy = _bars(dates, close=lossy_close, low=lossy_low, volume=4_000_000.0)
 
-    # Reserve 1 (MIDRES, rank 3): close=9_000 -> limit=8_550. Affordable when FAST
-    # exits Slot 0 on Day as_of+2, so MIDRES is queued into Slot 0. Does not touch
-    # 8_550 until Day as_of+4, AFTER LOSSY's loss shrank per-slot budget below 8_550.
     mid_low = np.full(n, 8_900.0)
     mid_low[as_of_i + 4 :] = 8_000.0
     mid_res = _bars(dates, close=9_000.0, low=mid_low, volume=30_000.0)
 
-    # Reserve 2 (AFF1, rank 4) takes Slot 1 when LOSSY exits (and holds for 20 bars);
-    # Reserve 3 (AFF2, rank 5) can ONLY fill if MIDRES is dropped from Slot 0 and
-    # demoted to the back of reserve_queue on Day as_of+4.
     aff_1 = _bars(dates, close=100.0, low=90.0, volume=20_000.0)
     aff_2 = _bars(dates, close=100.0, low=90.0, volume=10_000.0)
 
@@ -535,7 +491,6 @@ def test_historical_india_limit_triggered_reserve_failure_demotes_to_back() -> N
 def test_fill_pending_entries_drops_failed_triggered_limit_but_keeps_untouched() -> (
     None
 ):
-    """Direct unit check on fill_pending_entries limit failure vs untouched wait."""
     dates = pd.bdate_range("2024-01-02", periods=4)
     bars_by_ticker = {
         "UNTOUCHED": _bars(dates, close=100.0, low=98.0, volume=10_000.0),
@@ -586,14 +541,12 @@ def test_fill_pending_entries_drops_failed_triggered_limit_but_keeps_untouched()
     )
 
     assert filled == []
-    # Untouched limit stays pending; both triggered failures are dropped.
     assert list(pending.keys()) == [0]
     assert pending[0].ticker == "UNTOUCHED"
     assert any("BADEXIT: exit eval failed:" in w for w in warnings)
 
 
 def test_fill_pending_entries_drops_intraday_only_session_last_limit() -> None:
-    """A limit touched on an intraday session-last bar is dropped instead of locking."""
     stamps = pd.DatetimeIndex(
         [
             "2024-01-02 14:30:00",
@@ -651,7 +604,6 @@ def test_fill_pending_entries_drops_intraday_only_session_last_limit() -> None:
 
 
 def test_fill_pending_entries_drops_triggered_limit_with_non_finite_open() -> None:
-    """Triggered limit bars with NaN/-inf open yield non-finite ref and free their slot."""
     dates = pd.bdate_range("2024-01-02", periods=4)
     nan_open = np.array([100.0, np.nan, 100.0, 100.0])
     neginf_open = np.array([100.0, -np.inf, 100.0, 100.0])
@@ -713,7 +665,6 @@ def test_fill_pending_entries_drops_triggered_limit_with_non_finite_open() -> No
 
 
 def test_historical_reserve_cached_exit_failure_warns_once() -> None:
-    """Historical reserve rotation warns once per ticker on cached exit_ast failures."""
     n = 30
     dates = pd.bdate_range("2024-01-01", periods=n)
     as_of_i = 20
@@ -750,8 +701,6 @@ def test_historical_reserve_cached_exit_failure_warns_once() -> None:
         min_avg_dollar_volume=0.0,
     )
 
-    # 1. Pre-cached exit error string in _run_event_driven_sim must emit a warning
-    #    once (matching rolling_simulation.py) instead of silently skipping.
     actives_df = pd.DataFrame([{"ticker": "ACTIVE", "rank": 1, "role": "active"}])
     reserves_df = pd.DataFrame(
         [
@@ -783,8 +732,6 @@ def test_historical_reserve_cached_exit_failure_warns_once() -> None:
     assert len(precached_bad) == 1
     assert {t.ticker for t in portfolio.closed_trades()} == {"ACTIVE", "GOODRES"}
 
-    # 2. End-to-end run_backtest: BADRES fails at trigger, is demoted, and emits
-    #    a single warning without starving GOODRES.
     result = run_backtest(
         cfg,
         StubPriceFetcher(
@@ -801,7 +748,6 @@ def test_historical_reserve_cached_exit_failure_warns_once() -> None:
     [10_000.0, 12_000.0, float("nan"), float("inf"), float("-inf")],
 )
 def test_backtest_config_rejects_invalid_entry_limit_bps(bad_bps: float) -> None:
-    """entry_limit_bps must be finite and strictly below 10_000 bps (positive limit price)."""
     with pytest.raises(ValidationError):
         BacktestConfig(
             market="us",
@@ -825,7 +771,6 @@ def test_backtest_config_rejects_invalid_entry_limit_bps(bad_bps: float) -> None
 
 @pytest.mark.parametrize("good_bps", [-50.0, 0.0, 500.0, 9_999.0])
 def test_backtest_config_accepts_valid_entry_limit_bps(good_bps: float) -> None:
-    """Finite entry_limit_bps < 10_000 bps yields a positive causal limit price."""
     cfg = BacktestConfig(
         market="us",
         as_of=pd.Timestamp("2024-01-02").date(),

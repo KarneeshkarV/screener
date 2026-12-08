@@ -1,19 +1,3 @@
-"""CSV writer for the daily Operator Intent screen.
-
-Output columns (per spec Step 4 emphasis on Operator_Action / Close / VWAP):
-
-  SYMBOL, Operator_Action, High_Momentum_Watch, Options_OI_Confirmation,
-  Options_Confirms_Futures, ATM_Call_Writing_OI, ATM_Put_Writing_OI,
-  Close, VWAP, %_Change_Price, %_Change_OI, %_Change_Delivery,
-  Dist_From_52W_High, 52W_High, 52W_Low,
-  Deliv_Qty, Deliv_Pct, 5_Day_Avg_Delivery,
-  Current_OI, Next_OI, Cumulative_OI, Prev_Close
-
-Rows sort by High_Momentum_Watch desc, then Operator_Action priority
-(Long Build-up first), then %_Change_Delivery desc — so the most
-actionable rows surface at the top of the file.
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -55,7 +39,6 @@ OUTPUT_COLUMNS = [
 
 
 def _format(df: pd.DataFrame) -> pd.DataFrame:
-    """Rename internal columns to the public output names."""
     rename = {
         "CLOSE_PRICE": "Close",
         "AVG_PRICE": "VWAP",
@@ -87,12 +70,6 @@ def write_csv(
     *,
     only_actions: bool = False,
 ) -> Path:
-    """Write ``df`` to ``daily_operator_data_YYYYMMDD.csv``.
-
-    ``out_path`` overrides the default filename (still relative to CWD if not
-    absolute). ``only_actions=True`` filters to rows with a non-null
-    Operator_Action — handy for terminal review of just the signalled names.
-    """
     df = _format(df)
     if only_actions:
         df = df[df["Operator_Action"].notna()].copy()

@@ -1,32 +1,5 @@
 #!/usr/bin/env python
-"""Survivorship-free India universe and adjusted prices from NSE bhavcopy.
-
-The yfinance path has two point-in-time gaps for India.
-It has no bars for delisted or merged names, and a renamed name (ZOMATO ->
-ETERNAL) splits into two tickers, so the old one has no history.
-This pipeline rebuilds both from NSE's own daily cash bhavcopy:
-
-    uv run python -m scripts.india_pit_bhavcopy download --start 2013-01-01
-    uv run python -m scripts.india_pit_bhavcopy parse
-    uv run python -m scripts.india_pit_bhavcopy universe
-    uv run python -m scripts.india_pit_bhavcopy actions
-    uv run python -m scripts.india_pit_bhavcopy prices
-    uv run python -m scripts.india_pit_bhavcopy check
-
-Entities: two symbols are one company when they share an ISIN or when NSE's
-symbol-change file links them. The entity takes its latest symbol, so it
-matches today's yfinance ticker.
-
-Universe: on the first session of each month, rank EQ/BE names by the median
-traded value of the prior 126 sessions (nothing from the snapshot day), with
-trades on at least 80% of those sessions. Keep the top N.
-
-Prices: raw bhavcopy OHLCV, back-adjusted with NSE corporate actions for
-splits, bonuses, rights (TERP), demergers (ex-date opening gap) and cash
-dividends (``adj_close`` only). Read them with ``BhavcopyPriceFetcher``.
-
-This is research data, not a vendor-certified series.
-"""
+"""Survivorship-free India universe and adjusted prices from NSE bhavcopy."""
 
 from __future__ import annotations
 
@@ -83,21 +56,14 @@ MANUAL_RENAMES = (
 )
 TURNOVER_WINDOW = 126
 MIN_TRADED_SHARE = 0.8
-#: Clean split / bonus ratios accepted when no source explains a gap.
 SPLIT_RATIOS = (1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 10.0, 20.0)
-#: NSE price bands cap a normal day at 20%, so a 1/3+ overnight gap is an event.
 EVENT_GAP = 1.45
 MIN_INFERRED_SPLIT_PRICE = 20.0
 NUM = r"(\d+(?:\.\d+)?)"
-#: NSE publishes each bhavcopy the same evening; a 404 this much later is a holiday.
 HOLIDAY_SETTLE = timedelta(days=7)
 
 
-# -- download ---------------------------------------------------------------
-
-
 def bhavcopy_target(day: date) -> tuple[str, Path]:
-    """Return the archive URL and local path for one session's cash bhavcopy."""
     if day < UDIFF_START:
         mon = day.strftime("%b").upper()
         name = f"cm{day:%d}{mon}{day:%Y}bhav.csv.zip"
@@ -108,11 +74,6 @@ def bhavcopy_target(day: date) -> tuple[str, Path]:
 
 
 def download_bhavcopy(day: date, session: requests.Session) -> str:
-    """Fetch one bhavcopy zip once; a ``.404`` marker records a holiday.
-
-    A marker is final only when the 404 came ``HOLIDAY_SETTLE`` after the
-    session, so a bhavcopy that was not yet published is fetched again.
-    """
     url, path = bhavcopy_target(day)
     missing = path.with_name(path.name + ".404")
     if path.exists() and path.stat().st_size:
@@ -161,11 +122,7 @@ def download(start: date, end: date, workers: int) -> None:
     (DATA_DIR / "symbolchange.csv").write_bytes(response.content)
 
 
-# -- parse ------------------------------------------------------------------
-
-
 def read_bhavcopy_zip(path: Path) -> pd.DataFrame:
-    """Normalize one old-format (to 2024-07) or UDiFF cash bhavcopy."""
     with zipfile.ZipFile(path) as archive:
         frame = pd.read_csv(archive.open(archive.namelist()[0]))
     frame.columns = [str(column).strip() for column in frame.columns]
@@ -225,19 +182,9 @@ def parse() -> None:
     )
 
 
-# -- entities and universe ----------------------------------------------------
-
-
 def link_entities(
     listings: pd.DataFrame, renames: Iterable[tuple[str, str, pd.Timestamp]]
 ) -> dict[str, str]:
-    """Map each symbol to its company's latest symbol.
-
-    ``listings`` has ``date``, ``symbol`` and ``isin``. Symbols sharing an ISIN
-    and each known ``(old, new, effective)`` rename are one company. A rename
-    links only when the old symbol traded before its effective date, so a
-    later, unrelated listing that reuses the old symbol stays separate.
-    """
     parent: dict[str, str] = {}
 
     def find(symbol: str) -> str:
@@ -273,7 +220,6 @@ def link_entities(
 
 
 def entity_sessions(bhav: pd.DataFrame, entity_of: Mapping[str, str]) -> pd.DataFrame:
-    """One row per entity and session: the busiest listing that day."""
     frame = bhav.assign(entity=bhav["symbol"].map(entity_of))
     frame = frame.sort_values("value").drop_duplicates(["date", "entity"], keep="last")
     return frame.sort_values(["entity", "date"]).reset_index(drop=True)
@@ -286,11 +232,6 @@ def turnover_snapshots(
     window: int = TURNOVER_WINDOW,
     min_traded_share: float = MIN_TRADED_SHARE,
 ) -> pd.DataFrame:
-    """Monthly top-``top`` entities by prior median traded value.
-
-    A snapshot dated on a month's first session reads only earlier sessions,
-    and only once a full ``window`` of sessions exists. Months with fewer than 90% of ``top`` eligible names are skipped.
-    """
     value = sessions.pivot(index="date", columns="entity", values="value")
     need = int(np.ceil(min_traded_share * window))
     median = value.rolling(window, min_periods=need).median().shift(1)
@@ -310,7 +251,6 @@ def turnover_snapshots(
 def remap_snapshots(
     snapshots: pd.DataFrame, entity_of: Mapping[str, str]
 ) -> pd.DataFrame:
-    """Rename snapshot symbols to entities so old tickers find their bars."""
     base = snapshots["symbol"].str.removesuffix(".NS")
     out = snapshots.assign(symbol=base.map(entity_of).fillna(base) + ".NS")
     return out.drop_duplicates().reset_index(drop=True)
@@ -372,15 +312,11 @@ def entity_members() -> dict[str, list[str]]:
     return mapping.groupby("entity")["symbol"].apply(list).to_dict()
 
 
-# -- corporate actions -------------------------------------------------------
-
-
 def actions_path(symbol: str) -> Path:
     return DATA_DIR / "ca" / f"{symbol.replace('/', '_')}.json"
 
 
 def fetch_actions(universes: list[Path]) -> None:
-    """Cache NSE corporate actions for every symbol of each universe entity."""
     members = entity_members()
     symbols = sorted(
         {
@@ -423,8 +359,6 @@ def fetch_actions(universes: list[Path]) -> None:
 
 @dataclass(frozen=True)
 class ActionTerms:
-    """Machine-readable terms of one NSE corporate-action subject line."""
-
     split: float = 1.0
     dividend: float = 0.0
     rights: tuple[float, float, float] | None = None
@@ -432,13 +366,6 @@ class ActionTerms:
 
 
 def parse_action_subject(subject: str) -> ActionTerms:
-    """Read share-count, dividend, rights and demerger terms from a subject.
-
-    ``split`` is the share multiplier: 2.0 for a 1:1 bonus or a Rs 10 -> Rs 5
-    split. ``rights`` is ``(new, held, premium)`` for "Rights new:held @ Prem"
-    or "at par"; the premium is NaN when the price is missing or in tranches.
-    Debenture, preference and DVR actions do not touch the equity line.
-    """
     text = re.sub(r"\s+", " ", subject.replace("Valus", "Value")).lower()
     if any(word in text for word in ("debenture", "ncrps", "dvr", "preference")):
         return ActionTerms()
@@ -462,8 +389,6 @@ def parse_action_subject(subject: str) -> ActionTerms:
         rf"rights?(?:\s*issue)?(?:\s*eq)?\s*[-:]?\s*{NUM}\s*:\s*{NUM}([^/]*)", text
     )
     if rights_match:
-        # NaN premium: the price is missing or split across tranches. The
-        # date still marks a rights issue, so the gap is not read as a split.
         premium = float("nan")
         if len(re.findall(rf"{NUM}\s*:\s*{NUM}", text)) == 1:
             terms = rights_match[3]
@@ -488,7 +413,6 @@ class CorporateAction:
 
 
 def load_actions(symbols: Iterable[str]) -> list[CorporateAction]:
-    """Equity-line actions of every symbol, deduplicated on (ex-date, subject)."""
     rows: dict[tuple[str, str], dict] = {}
     for symbol in symbols:
         path = actions_path(symbol)
@@ -512,7 +436,6 @@ def load_actions(symbols: Iterable[str]) -> list[CorporateAction]:
 
 
 def yahoo_split_events(symbols: Iterable[str]) -> dict[pd.Timestamp, float]:
-    """Split events from the local yfinance cache, a second split source."""
     events: dict[pd.Timestamp, float] = {}
     for symbol in symbols:
         path = YAHOO_CACHE_DIR / f"{symbol}.NS__full_turnover_v3.parquet"
@@ -524,11 +447,7 @@ def yahoo_split_events(symbols: Iterable[str]) -> dict[pd.Timestamp, float]:
     return events
 
 
-# -- adjusted prices ----------------------------------------------------------
-
-
 def _session_position(dates: pd.DatetimeIndex, day: pd.Timestamp) -> int | None:
-    """First session on or within a week after ``day``; never the first bar."""
     position = int(dates.searchsorted(day))
     if position <= 0 or position >= len(dates) or (dates[position] - day).days > 7:
         return None
@@ -540,14 +459,6 @@ def adjust_prices(
     actions: Iterable[CorporateAction],
     yahoo_splits: Mapping[pd.Timestamp, float],
 ) -> tuple[pd.DataFrame, list[tuple[pd.Timestamp, str, float, str]]]:
-    """Back-adjust one entity's raw bhavcopy sessions.
-
-    ``sessions`` is date-indexed with raw ``open/high/low/close/volume/value``.
-    OHLC and volume are adjusted for share-count events only. ``adj_close``
-    adds dividends, rights and demergers (total return), the contract
-    ``apply_full_price_adjustment`` expects. ``dollar_volume`` stays the raw
-    traded value. Returns the frame and an audit log of every decision.
-    """
     log: list[tuple[pd.Timestamp, str, float, str]] = []
     raw = sessions[["open", "high", "low", "close", "volume"]].astype(float)
     move = np.log(raw["close"]).diff()
@@ -637,7 +548,6 @@ def adjust_prices(
             total_return[position] *= retained
             log.append((dates[position], "demerger", round(retained, 3), ""))
 
-    # An event on bar t rescales every bar before t.
     later_split = np.r_[np.cumprod(split[::-1])[::-1][1:], 1.0]
     later_return = np.r_[np.cumprod(total_return[::-1])[::-1][1:], 1.0]
     out = raw.copy()
@@ -676,11 +586,7 @@ def build_prices(universes: list[Path]) -> None:
     )
 
 
-# -- check --------------------------------------------------------------------
-
-
 def check(universe: Path) -> None:
-    """Compare total return with the yfinance cache and list large daily moves."""
     members = pd.read_csv(universe, parse_dates=["effective_date"])
     spans = members.groupby("symbol")["effective_date"].agg(["min", "max"])
     compare = []
@@ -722,17 +628,7 @@ def check(universe: Path) -> None:
     print(f"in-universe daily moves below -30% or above +45%: {len(moves)}")
 
 
-# -- engine integration -------------------------------------------------------
-
-
 class BhavcopyPriceFetcher:
-    """``PriceFetcher`` over the adjusted bhavcopy frames.
-
-    ``.NS`` tickers come from ``prices/<ENTITY>.parquet``; a ``.NS`` ticker
-    with no file returns an empty frame rather than a survivor-only yfinance
-    series. Other tickers (``^NSEI``) go to ``fallback``.
-    """
-
     def __init__(self, fallback, directory: Path = DATA_DIR / "prices") -> None:
         from screener.backtester.price_frames import apply_full_price_adjustment
 

@@ -1,5 +1,3 @@
-"""Tests for the FMP US SEC filings reader module and CLI — fully offline."""
-
 from __future__ import annotations
 
 import json
@@ -29,7 +27,6 @@ _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def _plain(text: str) -> str:
-    """Strip ANSI so title assertions do not depend on Rich highlighting."""
     return _ANSI_ESCAPE.sub("", text)
 
 
@@ -51,9 +48,6 @@ def _filing_row(
     }
 
 
-# Real-shaped report payload: metadata keys, truncated section names, a "_2"
-# de-duplication suffix, a "(Tables)" variant, empty-string and whitespace
-# cells, and rows of differing column counts.
 _REPORT_PAYLOAD = {
     "symbol": "AAPL",
     "period": "FY",
@@ -79,21 +73,14 @@ _REPORT_PAYLOAD = {
 }
 
 
-# ── parse_date ───────────────────────────────────────────────────────────────
-
-
 def test_parse_date_variants():
     assert parse_date("2025-10-31 00:00:00") == date(2025, 10, 31)
     assert parse_date("2025-10-31") == date(2025, 10, 31)
-    # fromisoformat rejects the trailing token; the strptime[:10] fallback wins.
     assert parse_date("2025-10-31 weird-suffix") == date(2025, 10, 31)
     assert parse_date(None) is None
     assert parse_date("") is None
     assert parse_date("   ") is None
     assert parse_date("not-a-date") is None
-
-
-# ── parse_filings ────────────────────────────────────────────────────────────
 
 
 def test_parse_filings_reads_misspelled_filling_date():
@@ -123,9 +110,6 @@ def test_parse_filings_non_list_payload_is_empty():
     assert parse_filings(None) == []
 
 
-# ── parse_report / _parse_section ────────────────────────────────────────────
-
-
 def test_parse_report_strips_meta_and_parses_sections():
     report = parse_report(_REPORT_PAYLOAD)
     assert report is not None
@@ -139,7 +123,6 @@ def test_parse_report_strips_meta_and_parses_sections():
     balance = next(
         s for s in report.sections if s.name == "CONSOLIDATED BALANCE SHEETS"
     )
-    # Differing column counts and empty/whitespace cells survive as-is.
     assert balance.rows[1] == SectionRow("Current assets:", ["", "  "])
     assert balance.rows[3] == SectionRow("Total assets", ["364980"])
 
@@ -147,7 +130,6 @@ def test_parse_report_strips_meta_and_parses_sections():
 def test_parse_report_none_for_non_dict_or_no_sections():
     assert parse_report(None) is None
     assert parse_report([1, 2, 3]) is None
-    # Only metadata keys -> no sections -> None.
     assert parse_report({"symbol": "AAPL", "period": "FY", "year": 2024}) is None
 
 
@@ -185,14 +167,10 @@ def test_report_section_raw_roundtrips():
     assert section.raw() == [{"label": ["1", "2"]}]
 
 
-# ── match_sections ───────────────────────────────────────────────────────────
-
-
 def test_match_sections_case_insensitive_substring():
     report = parse_report(_REPORT_PAYLOAD)
     assert report is not None
     hits = match_sections(report, "balance sheet")
-    # Both the main statement and its truncated "(Pa" parenthetical match.
     assert {s.name for s in hits} == {
         "CONSOLIDATED BALANCE SHEETS",
         "CONSOLIDATED BALANCE SHEETS (Pa",
@@ -214,9 +192,6 @@ def test_match_sections_miss_and_blank():
     assert match_sections(report, "   ") == []
 
 
-# ── load_filings (stubbed transport, no network) ─────────────────────────────
-
-
 def test_load_filings_paginates_and_truncates(monkeypatch, fake_provider):
     monkeypatch.setattr(filings_module, "_FMP_FILINGS_PROVIDER", fake_provider())
     seen: list[str] = []
@@ -232,11 +207,10 @@ def test_load_filings_paginates_and_truncates(monkeypatch, fake_provider):
     monkeypatch.setattr(filings_module.fmp, "request_json", fake_request_json)
 
     out = load_filings("AAPL", api_key="key", limit=3, cache_ttl=None, refresh=True)
-    # 3 rows requested; page 0 gives 2, page 1 gives 1 -> stop at limit.
     assert len(out) == 3
     assert [f.type for f in out] == ["10-K", "10-Q", "8-K"]
     assert any("sec_filings/AAPL" in u and "apikey=key" in u for u in seen)
-    assert len(seen) == 2  # did not walk past the limit
+    assert len(seen) == 2
 
 
 def test_load_filings_passes_type_filter_and_stops_on_empty(monkeypatch, fake_provider):
@@ -247,7 +221,7 @@ def test_load_filings_passes_type_filter_and_stops_on_empty(monkeypatch, fake_pr
         seen.append(url)
         if "page=0" in url:
             return [_filing_row()]
-        return []  # page 1 empty -> stop
+        return []
 
     monkeypatch.setattr(filings_module.fmp, "request_json", fake_request_json)
 
@@ -261,7 +235,7 @@ def test_load_filings_passes_type_filter_and_stops_on_empty(monkeypatch, fake_pr
     )
     assert len(out) == 1
     assert any("type=10-K" in u for u in seen)
-    assert len(seen) == 2  # page 0 (data) + page 1 (empty)
+    assert len(seen) == 2
 
 
 def test_load_filings_cache_key_includes_type_and_limit(monkeypatch, fake_provider):
@@ -278,8 +252,6 @@ def test_load_filings_cache_key_includes_type_and_limit(monkeypatch, fake_provid
     load_filings("AAPL", api_key="key", limit=20, cache_ttl=None)
 
     keys = [key for key, _refresh in provider.calls]
-    # Type filter and limit are both part of the key, so cached pages for one
-    # --type/--limit combination can never serve another.
     assert keys[0] == ("sec_filings", "AAPL", "10-K", 5)
     assert keys[1] == ("sec_filings", "AAPL", "10-Q", 5)
     assert keys[2] == ("sec_filings", "AAPL", "", 20)
@@ -291,13 +263,13 @@ def test_load_filings_warns_when_page_cap_truncates(monkeypatch, fake_provider, 
     monkeypatch.setattr(
         filings_module.fmp,
         "request_json",
-        lambda url, *, headers, timeout: [_filing_row()],  # every page has data
+        lambda url, *, headers, timeout: [_filing_row()],
     )
 
     with caplog.at_level("WARNING", logger="screener.filings"):
         out = load_filings("AAPL", api_key="key", limit=99, cache_ttl=None)
 
-    assert len(out) == filings_module._MAX_PAGES  # one row per page, cap hit
+    assert len(out) == filings_module._MAX_PAGES
     assert any("may be truncated" in rec.message for rec in caplog.records)
 
 
@@ -309,9 +281,6 @@ def test_load_filings_non_list_payload_returns_empty(monkeypatch, fake_provider)
         lambda url, *, headers, timeout: {"Error Message": "bad"},
     )
     assert load_filings("AAPL", api_key="key", cache_ttl=None, refresh=True) == []
-
-
-# ── load_report (stubbed transport) ──────────────────────────────────────────
 
 
 def test_load_report_parses_v4_payload(monkeypatch, fake_provider):
@@ -342,9 +311,6 @@ def test_load_report_none_when_missing(monkeypatch, fake_provider):
         load_report("ZZZZ", api_key="key", year=2024, cache_ttl=None, refresh=True)
         is None
     )
-
-
-# ── CLI: filings list ────────────────────────────────────────────────────────
 
 
 def _sample_filings():
@@ -443,9 +409,6 @@ def test_cli_list_csv_blank_dates(monkeypatch):
     assert "AAPL,8-K,-,-,f,i" in res.output
 
 
-# ── CLI: filings report ──────────────────────────────────────────────────────
-
-
 def _sample_report():
     return parse_report(_REPORT_PAYLOAD)
 
@@ -482,7 +445,7 @@ def test_cli_report_lists_sections_by_default(monkeypatch):
     monkeypatch.setattr(filings_module, "load_report", lambda *a, **k: _sample_report())
     res = CliRunner().invoke(cli, ["filings", "report", "AAPL", "--year", "2024"])
     assert res.exit_code == 0
-    assert "73 sections" not in res.output  # only the fixture's sections
+    assert "73 sections" not in res.output
     assert "Cover Page" in res.output and "Revenue_2" in res.output
 
 
@@ -503,7 +466,6 @@ def test_cli_report_renders_matched_section(monkeypatch):
         ["filings", "report", "AAPL", "--year", "2024", "--section", "balance sheet"],
     )
     assert res.exit_code == 0
-    # Two matching sections rendered (statement + parenthetical).
     assert "CONSOLIDATED BALANCE SHEETS" in res.output
     assert "Cash and cash equivalents" in res.output
     assert "364980" in res.output
@@ -523,7 +485,7 @@ def test_cli_report_multiple_patterns_dedup(monkeypatch):
             "--section",
             "revenue",
             "--section",
-            "revenue",  # duplicate pattern must not double-render
+            "revenue",
         ],
     )
     assert res.exit_code == 0
@@ -539,7 +501,6 @@ def test_cli_report_unmatched_pattern_lists_sections(monkeypatch):
     )
     assert res.exit_code == 0
     assert "No section matched 'does-not-exist'." in res.output
-    # Falls back to listing the available sections.
     assert "Cover Page" in res.output
 
 
@@ -562,7 +523,7 @@ def test_cli_report_partial_match_and_miss(monkeypatch):
     )
     assert res.exit_code == 0
     assert "No section matched 'nope'." in res.output
-    assert "12 Months Ended" in res.output  # cover page still rendered
+    assert "12 Months Ended" in res.output
 
 
 def test_cli_report_json_output(monkeypatch, tmp_path):

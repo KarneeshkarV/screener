@@ -1,30 +1,3 @@
-"""Build-up detector — pre-breakout accumulation over a multi-week window.
-
-A "build-up" is a 2–8 week phase where smart money quietly accumulates a
-stock before the breakout. Five fingerprints, each scored 0..1:
-
-  1. Range compression          — ATR is contracting (now / window-max < 0.6)
-                                  and/or Bollinger Band width is squeezed
-                                  below half its own 20-bar SMA.
-  2. Up/down volume asymmetry   — volume on up days outweighs volume on down
-                                  days over the window (ratio >= 1.5).
-  3. Higher lows                — linear-regression slope of `low` over the
-                                  window is positive AND the last three
-                                  swing-lows are ascending.
-  4. Sustained delivery (India) — rolling mean of DELIV_PER >= 45 AND >=60%
-                                  of bars hit 50%. Skipped (sub-score=None)
-                                  when no delivery data is supplied.
-  5. Close-near-high            — mean intraday "absorption" score
-                                  (close-low)/(high-low) >= 0.65.
-
-The composite score is the sum of fingerprint scores divided by the count
-of fingerprints actually evaluated, so it is always 0..1 regardless of
-whether delivery is in play.
-
-This module operates on the same OHLCV panel the rest of unusual_volume/
-already loads — it adds no new data dependencies.
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -45,17 +18,13 @@ ATR_LEN = 14
 BB_LEN = 20
 BB_MULT = 2.0
 
-# Fingerprint thresholds — picked from the build-up literature (NR7 / TTM
-# squeeze / volatility-compression breakout playbooks). All thresholds are
-# soft: the sub-score scales linearly past the threshold, so a marginal
-# pass shouldn't dominate the composite.
-ATR_RATIO_THRESHOLD = 0.60  # atr_now / max(atr, window) — lower = tighter
-BB_SQUEEZE_THRESHOLD = 0.50  # bb_width_now / SMA(bb_width, 20)
-UPDOWN_VOL_THRESHOLD = 1.5  # up_vol / down_vol
-SLOPE_NORM_FLOOR = 0.0  # higher-lows slope must be > 0
-DELIVERY_MEAN_THRESHOLD = 45.0  # rolling mean DELIV_PER
-DELIVERY_HIT_THRESHOLD = 0.60  # fraction of bars with DELIV_PER >= 50
-ABSORPTION_THRESHOLD = 0.65  # mean (close-low)/(high-low)
+ATR_RATIO_THRESHOLD = 0.60
+BB_SQUEEZE_THRESHOLD = 0.50
+UPDOWN_VOL_THRESHOLD = 1.5
+SLOPE_NORM_FLOOR = 0.0
+DELIVERY_MEAN_THRESHOLD = 45.0
+DELIVERY_HIT_THRESHOLD = 0.60
+ABSORPTION_THRESHOLD = 0.65
 
 
 class BuildupScore(BaseModel):
@@ -69,7 +38,6 @@ class BuildupScore(BaseModel):
     close_near_high: float | None
     composite: float
     flags: list[str] = Field(default_factory=list)
-    # Diagnostic raw values — handy when triaging a score in the journal.
     atr_ratio: float | None = None
     bb_squeeze_ratio: float | None = None
     updown_ratio: float | None = None
@@ -106,7 +74,6 @@ def _bb_width(
     sd = close.rolling(length, min_periods=length).std(ddof=0)
     upper = basis + mult * sd
     lower = basis - mult * sd
-    # Normalise by basis so the ratio is comparable across price levels.
     return (upper - lower) / basis.replace(0, np.nan)
 
 
@@ -128,8 +95,6 @@ def _score_range_compression(
     else:
         bb_ratio = float(bbw.iloc[-1] / bbw_sma.iloc[-1])
 
-    # Sub-score: lower ratios = tighter compression. Map [0..threshold] -> [1..0]
-    # then take the better (tighter) of the two engines.
     atr_sub = max(
         0.0, min(1.0, (ATR_RATIO_THRESHOLD - atr_ratio) / ATR_RATIO_THRESHOLD + 0.5)
     )
@@ -163,7 +128,6 @@ def _score_updown_volume(
         ratio = float("inf")
     else:
         ratio = float(up_vol / down_vol)
-    # Map ratio to 0..1: 1.0 (parity) -> 0, threshold (1.5) -> 0.5, 3.0+ -> 1.
     if not np.isfinite(ratio):
         sub = 1.0
     else:
@@ -180,26 +144,22 @@ def _score_higher_lows(
     lows = win["low"].astype(float).to_numpy()
     if (lows <= 0).any():
         return None, None
-    # Slope of log(low) so the score is scale-free; normalise to per-bar %.
     x = np.arange(len(lows), dtype=float)
     y = np.log(lows)
     if np.allclose(y, y[0]):
         return 0.0, 0.0
     slope, _ = np.polyfit(x, y, 1)
-    slope_pct = float(slope * 100.0)  # rough %/bar
-    # Confirm with last three swing-lows being ascending.
+    slope_pct = float(slope * 100.0)
     swing_lows = _swing_lows(lows)
     last3_ok = len(swing_lows) >= 3 and swing_lows[-1] > swing_lows[-2] > swing_lows[-3]
     if slope_pct <= SLOPE_NORM_FLOOR:
         return 0.0, slope_pct
-    # 0.3%/bar over a 20-bar window ≈ 6% rise — call that a full score.
     base = max(0.0, min(1.0, slope_pct / 0.3))
     sub = base * (1.0 if last3_ok else 0.7)
     return float(sub), slope_pct
 
 
 def _swing_lows(lows: np.ndarray, k: int = 2) -> list[float]:
-    """Return values that are local minima with k bars on each side."""
     out: list[float] = []
     for i in range(k, len(lows) - k):
         seg = lows[i - k : i + k + 1]
@@ -230,9 +190,8 @@ def _score_sustained_delivery(
         return None, None, None
     mean_pct = float(pct.mean())
     hit_rate = float((pct >= 50.0).sum() / len(pct))
-    # Sub-score: blended mean + hit rate.
-    mean_sub = max(0.0, min(1.0, (mean_pct - 30.0) / 40.0))  # 30 -> 0, 70 -> 1
-    hit_sub = max(0.0, min(1.0, (hit_rate - 0.3) / 0.6))  # 30% -> 0, 90% -> 1
+    mean_sub = max(0.0, min(1.0, (mean_pct - 30.0) / 40.0))
+    hit_sub = max(0.0, min(1.0, (hit_rate - 0.3) / 0.6))
     sub = (mean_sub + hit_sub) / 2.0
     return float(sub), mean_pct, hit_rate
 
@@ -252,7 +211,6 @@ def _score_close_near_high(
     if absorption.empty:
         return None, None
     mean_abs = float(absorption.mean())
-    # 0.5 (mid-range) -> 0; 0.85 -> 1.
     sub = max(0.0, min(1.0, (mean_abs - 0.5) / 0.35))
     return float(sub), mean_abs
 
@@ -264,7 +222,6 @@ def compute_buildup_score(
     delivery_panel: pd.DataFrame | None = None,
     window: int = DEFAULT_WINDOW,
 ) -> BuildupScore | None:
-    """Score one ticker. Returns None when the bar history is too short."""
     df = bars_on_or_before_as_of(bars, as_of)
     if len(df) < max(BB_LEN, ATR_LEN) + window:
         return None
@@ -323,7 +280,6 @@ def scan_buildups(
     window: int = DEFAULT_WINDOW,
     min_score: float = DEFAULT_MIN_SCORE,
 ) -> list[BuildupScore]:
-    """Score every ticker; return those above ``min_score`` sorted desc."""
     out: list[BuildupScore] = []
     for sym, bars in bars_by_symbol.items():
         score = compute_buildup_score(

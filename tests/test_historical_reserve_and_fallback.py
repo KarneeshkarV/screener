@@ -1,16 +1,3 @@
-"""Regressions for historical reserve rotation and strict-refresh fallbacks.
-
-Bug 1 (B5b): an India reserve whose signal-bar budget cannot buy one whole
-share used to be queued anyway, cancelled on its execution bar, and pushed
-back to the front of ``reserve_queue``. Every later day it was popped again,
-blocking every reserve behind it for the rest of the run.
-
-Bug 2 (B8): under ``strict=True, refresh=True`` the primary price fetcher
-raises ``StaleDataError`` instead of serving leftover cache. Neither
-``FallbackPriceFetcher`` nor ``ExchangeFallbackPriceFetcher`` caught it, so the
-FMP and BSE fallbacks were bypassed entirely.
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -50,19 +37,10 @@ def _frame(
 
 
 def test_unaffordable_india_reserve_does_not_starve_the_slot():
-    """A rich reserve ahead of an affordable one must not block it forever.
-
-    ``UNAFF`` costs more than the whole slot budget, so no whole share is
-    affordable. It ranks ahead of ``AFF`` because it prints more dollar
-    volume. Once the single active slot frees, the affordable reserve must be
-    promoted promptly instead of the queue looping on ``UNAFF`` every day.
-    """
     n = 30
     index = pd.bdate_range("2024-01-01", periods=n)
     as_of_i = 20
 
-    # Dollar volume ranks ACTIVE > UNAFF > AFF; UNAFF is affordable only at a
-    # fractional share, which an India whole-share market cannot buy.
     panel = {
         "ACTIVE.NS": _frame(index, close=100.0, volume=5_000_000.0),
         "UNAFF.NS": _frame(index, close=20_000.0, volume=10_000.0),
@@ -99,16 +77,12 @@ def test_unaffordable_india_reserve_does_not_starve_the_slot():
     )
     assert "UNAFF" not in traded, "an unaffordable whole-share India lot filled"
 
-    # The affordable reserve is promoted out of the free slot without waiting
-    # for the queue to loop through the unaffordable name day after day.
     aff_entries = [trade.entry_date for trade in result.trades if trade.ticker == "AFF"]
     assert aff_entries
     assert min(aff_entries) <= index[as_of_i + 5].date()
 
 
 class _RaisingFetcher:
-    """Primary stand-in for a strict refresh that refused stale cache."""
-
     def __init__(self, error: Exception) -> None:
         self.error = error
         self.calls: list[list[str]] = []
@@ -176,8 +150,6 @@ def test_fallback_fetcher_reraises_when_fallback_is_also_stale():
 
 
 class _StaleThenBseFetcher:
-    """Inner fetcher that refuses the first batch and serves BSE on the retry."""
-
     def __init__(self, bse: dict[str, pd.DataFrame]) -> None:
         self.bse = bse
         self.calls: list[list[str]] = []

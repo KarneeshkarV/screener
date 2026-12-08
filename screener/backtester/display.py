@@ -1,5 +1,3 @@
-"""Render backtest results: shared metrics plus a per-trade ledger."""
-
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
@@ -25,12 +23,6 @@ _ATTRIBUTION_SIDE = 5
 
 
 def _compounding_label(cfg: BacktestConfig) -> str:
-    """How this run's slot ceiling moves, as one word for the run header.
-
-    ``reinvested_equal_slot`` sizes every entry from marked equity and never
-    reads ``Portfolio.compounding``, so printing on/off for it would label a
-    mode the run does not honour. Say so instead.
-    """
     if sizing_allows_slot_growth(getattr(cfg, "sizing_rule", "equal_slot")):
         return "n/a"
     return "on" if getattr(cfg, "compounding", True) else "off"
@@ -40,13 +32,6 @@ def _performance_table(
     result: BacktestResult,
     sizing_comparison: tuple[BacktestResult, BacktestResult] | None = None,
 ) -> Table:
-    """Draw the result metrics, one value column per sizing rule compared.
-
-    Without a comparison this is the single ``Value`` column. With one, the
-    same metric rows carry an equal-slot and a reinvested-slot column, so the
-    two sizing rules are read off the one table rather than a narrower table
-    beside it.
-    """
     table = Table(title="Performance", show_header=True, header_style="bold")
     table.add_column("Metric")
     rows: Iterable[Sequence[str]]
@@ -64,7 +49,6 @@ def _performance_table(
 
 
 def _ledger_table(result: BacktestResult) -> Table:
-    """Build the trade ledger independently of the result metric view."""
     ledger = Table(title="Trade Ledger", show_header=True, header_style="bold")
     for col in [
         "Rank",
@@ -97,7 +81,6 @@ def _ledger_table(result: BacktestResult) -> Table:
 
 
 def _print_ticker_attribution(trades: pd.DataFrame, out) -> None:
-    """Print bounded per-ticker PnL, trade count, and win rate."""
     if "pnl" not in trades.columns or trades.empty:
         return
     grouped = (
@@ -126,7 +109,6 @@ def _print_backtest_agent(
     *,
     show_ledger: bool = True,
 ) -> None:
-    """Render the same shared metric rows in bounded, plain agent output."""
     cfg = result.config
     sizing_rule = getattr(cfg, "sizing_rule", "equal_slot")
     compounding = _compounding_label(cfg)
@@ -139,8 +121,6 @@ def _print_backtest_agent(
     for warning in result.warnings:
         out.print(f"warning: {warning}")
 
-    # Metrics are a small, fixed result view. Show all rows so no metric is
-    # hidden from an agent digest, while the large trade ledger remains capped.
     agentio.render_table(
         _performance_table(result, sizing_comparison), out, detail="full"
     )
@@ -163,11 +143,6 @@ def print_backtest(
     sizing_comparison: tuple[BacktestResult, BacktestResult] | None = None,
     show_ledger: bool = True,
 ) -> None:
-    """Print the run header, metrics, and (unless suppressed) the trade ledger.
-
-    ``show_ledger=False`` keeps the ledger out of the terminal for callers that
-    always write a tear sheet, where the full trade log already lives.
-    """
     if agentio.is_agent_mode():
         _print_backtest_agent(result, sizing_comparison, show_ledger=show_ledger)
         return
@@ -215,14 +190,11 @@ _SERIALIZED_EQUITY_TRADE_COLUMNS = [
 
 def trades_dataframe(result: BacktestResult) -> pd.DataFrame:
     if not result.trades:
-        # Preserve the legacy no-trade ledger shape, which predates dividends.
         return pd.DataFrame(columns=_SERIALIZED_EQUITY_TRADE_COLUMNS[:-1])
     rows = [
         trade.model_dump()
         for trade in sorted(result.trades, key=lambda item: item.rank)
     ]
-    # Trade lifecycle inheritance orders base fields first. Reindex explicitly
-    # so established CSV and Lab JSON field ordering remains byte-for-byte stable.
     return pd.DataFrame(rows).reindex(columns=_SERIALIZED_EQUITY_TRADE_COLUMNS)
 
 

@@ -18,11 +18,6 @@ def make_bars(
     seed: int = 0,
     spikes: dict[int, dict] | None = None,
 ) -> pd.DataFrame:
-    """Build a deterministic synthetic OHLCV frame.
-
-    ``spikes`` maps positional index → {"open","high","low","close","volume"}
-    overrides (any subset) applied to that bar.
-    """
     rng = np.random.default_rng(seed)
     close = open_base + np.cumsum(rng.normal(drift, 0.5, n))
     openp = np.concatenate(([open_base], close[:-1]))
@@ -48,8 +43,6 @@ def make_bars(
 
 
 class StubPriceFetcher:
-    """In-memory price fetcher for offline tests."""
-
     def __init__(self, data: dict[str, pd.DataFrame]) -> None:
         self._data = {k: v.copy() for k, v in data.items()}
 
@@ -78,13 +71,6 @@ def stub_fetcher_factory():
 
 @pytest.fixture
 def fake_provider():
-    """A pass-through ``CachedProvider`` double (no disk cache, no resilience).
-
-    Inject it over a module-level provider seam to exercise a fetch path
-    without a ``CACHE_ROOT`` monkeypatch, e.g.::
-
-        monkeypatch.setattr(institutional_module, "_FMP_PROVIDER", fake_provider)
-    """
 
     def _make() -> FakeProvider:
         return FakeProvider()
