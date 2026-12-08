@@ -238,3 +238,32 @@ def test_a_revised_newest_bar_is_not_a_rebase(tmp_path, monkeypatch) -> None:
 
     assert frames[ticker].loc[newest, "close"] == 10.003
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("mode", ["cached", "refresh", "force_full"])
+def test_distrusted_cache_does_not_shorten_the_download(
+    tmp_path, monkeypatch, mode: str
+) -> None:
+    import yfinance as yf
+
+    ticker = "FULLCO"
+    start, end = date(2026, 1, 5), date(2026, 4, 30)
+    _save_cache(_full_key(ticker), _frame("2026-01-05", 40, 10.0), tmp_path)
+    scale_verified_path(_full_key(ticker), tmp_path).write_text("{}")
+
+    starts: list[pd.Timestamp] = []
+
+    def fake_download(tickers, **kwargs):
+        starts.append(pd.Timestamp(kwargs["start"]))
+        return _download_frame(10.0, kwargs["start"], kwargs["end"])
+
+    monkeypatch.setattr(yf, "download", fake_download)
+    fetcher = YFinancePriceFetcher(cache_dir=tmp_path, refresh=mode == "refresh")
+    force_full = frozenset({ticker}) if mode == "force_full" else frozenset()
+    fetcher._fetch_pass([ticker], start, end, force_full)
+
+    assert len(starts) == 1
+    if mode == "cached":
+        assert starts[0] > pd.Timestamp(start)
+    else:
+        assert starts[0] == pd.Timestamp(start)
