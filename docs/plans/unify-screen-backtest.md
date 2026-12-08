@@ -16,9 +16,10 @@ All must pass before this work is done.
 2. **Met.** A second CI test asserts the TradingView prefilter never drops a name the bar rules would have kept, on those fixtures. It found one violation, in `breakout`, which is fixed.
 3. **Met, to the limit of the residuals below.** Exactly one implementation exists for each of `breakout`, `momentum_12_1`, and the Minervini trend template rule expression. `minervini.py:evaluate_symbol` and `historical.py` keep their own, frozen by D11 and D12.
 4. **Met.** `just ci` passes.
-5. **Forward guard only.** No baseline was pinned before stage 1, so the zero-movement check could not be run across this work. One is now pinned at `scripts/backtest_delta_baseline.json.gz`, cut after the flip, and later work compares against it:
+5. **Forward guard only.** No baseline was pinned before stage 1, so the zero-movement check could not be run across this work. Later work pins a baseline from its own base commit and compares against it:
 
-       uv run python scripts/backtest_delta.py --compare scripts/backtest_delta_baseline.json.gz
+       uv run python scripts/backtest_delta.py --out /tmp/baseline.json
+       uv run python scripts/backtest_delta.py --compare /tmp/baseline.json
 
 ## Settled decisions
 
