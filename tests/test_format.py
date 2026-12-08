@@ -1,5 +1,3 @@
-"""Unit tests for the shared leaf formatters in screener.format."""
-
 from __future__ import annotations
 
 import math
@@ -44,7 +42,6 @@ def test_fmt_volume_tiers():
     assert fmt_volume(3.4e6) == "3.40M"
     assert fmt_volume(7.8e3) == "7.8K"
     assert fmt_volume(950) == "950"
-    # exact tier boundaries
     assert fmt_volume(1e9) == "1.00B"
     assert fmt_volume(1e6) == "1.00M"
     assert fmt_volume(1e3) == "1.0K"
@@ -55,7 +52,6 @@ def test_fmt_mcap_tiers():
     assert fmt_mcap(3.4e9) == "3.40B"
     assert fmt_mcap(7.8e6) == "7.8M"
     assert fmt_mcap(950_000) == "950,000"
-    # exact tier boundaries
     assert fmt_mcap(1e12) == "1.00T"
     assert fmt_mcap(1e9) == "1.00B"
     assert fmt_mcap(1e6) == "1.0M"
@@ -78,5 +74,4 @@ def test_fmt_mcap_for_market_picks_india_or_us():
 
 
 def test_infinity_is_not_treated_as_missing():
-    # only None / NaN are missing; inf flows through the tier logic
     assert fmt_volume(math.inf) == "infB"

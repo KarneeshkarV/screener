@@ -1,5 +1,3 @@
-"""CLI command backing up (or restoring) screen-run history via Turso/libSQL."""
-
 from __future__ import annotations
 
 import sys
@@ -48,7 +46,7 @@ def history_backup(restore: bool, batch_size: int) -> None:
                 f"to Turso; remote now holds {backup.remote_runs} runs / "
                 f"{backup.remote_rows} rows."
             )
-    except Exception as exc:  # noqa: BLE001 - degrade gracefully, no traceback
+    except Exception as exc:
         click.echo(f"history-backup failed: {exc}", err=True)
         sys.exit(1)
     finally:

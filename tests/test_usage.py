@@ -49,7 +49,6 @@ def test_record_feature_usage_inserts_success(monkeypatch):
     monkeypatch.setattr(usage.platform, "node", lambda: "workstation")
 
     usage.record_feature_usage("screen", command_path="screener screen", duration_ms=42)
-    # Usage alone is staged; flush ships it (CLI normally pairs with invocation).
     usage.flush_usage(timeout_s=1.0)
 
     insert = [
@@ -122,7 +121,6 @@ def test_connect_uses_libsql_client_when_configured(monkeypatch):
 
 
 def test_record_pair_reuses_one_connect(monkeypatch):
-    """Usage + invocation for one command must not open two clients."""
     client = FakeClient()
     creates = {"n": 0}
 
@@ -153,13 +151,10 @@ def test_record_pair_reuses_one_connect(monkeypatch):
     )
     usage.flush_usage(timeout_s=2.0)
 
-    # One connect for the whole pair; the writer does not close the shared
-    # client under other callers (the atexit handler owns it).
     assert creates["n"] == 1
     assert client.closed is False
     inserts = [s for s in client.statements if "INSERT INTO" in s[0]]
     assert len(inserts) == 2
-    # DDL runs once on the shared client; a second pair must not re-run it.
     create_stmts_before = sum(1 for s in client.statements if "CREATE TABLE" in s[0])
     usage.record_feature_usage("screen", command_path="screener screen", duration_ms=1)
     usage.record_feature_invocation(
@@ -177,7 +172,6 @@ def test_record_pair_reuses_one_connect(monkeypatch):
 
 
 def test_second_pair_is_not_dropped_while_flush_is_running(monkeypatch):
-    """A second usage/invocation pair must not overwrite the first."""
     import time as time_mod
 
     class SlowClient(FakeClient):
@@ -284,7 +278,6 @@ def test_record_feature_invocation_flattens_params(monkeypatch):
 
 
 def test_record_pair_is_non_blocking_for_slow_client(monkeypatch):
-    """Flush join budget must not wait for the full remote RTT."""
     import time as time_mod
 
     class SlowClient(FakeClient):
@@ -309,7 +302,6 @@ def test_record_pair_is_non_blocking_for_slow_client(monkeypatch):
         params={},
     )
     elapsed = time_mod.perf_counter() - t0
-    # Default flush budget is ~50 ms; slow client takes 400 ms+ per execute.
     assert elapsed < 0.25
     leftover = usage._flush_thread
     if leftover is not None and leftover.is_alive():
@@ -317,7 +309,6 @@ def test_record_pair_is_non_blocking_for_slow_client(monkeypatch):
 
 
 def test_rows_staged_while_worker_mid_flush_are_written(monkeypatch):
-    """Rows staged while a flush worker is mid-write must not be stranded."""
     import threading as threading_mod
     import time as time_mod
 
@@ -341,7 +332,6 @@ def test_rows_staged_while_worker_mid_flush_are_written(monkeypatch):
     usage.record_feature_usage("screen", command_path="c0", duration_ms=1)
     usage.record_feature_invocation("screen", command_path="c0", duration_ms=1)
     try:
-        # Wait until the worker is mid-flush (blocked on pair 0's invocation).
         deadline = time_mod.perf_counter() + 5.0
         while (
             not any("feature_usage_invocations" in s for s in inserts)
@@ -352,19 +342,16 @@ def test_rows_staged_while_worker_mid_flush_are_written(monkeypatch):
             "worker did not start flushing"
         )
 
-        # Stage a second pair while the worker is still busy with the first.
         usage.record_feature_usage("screen", command_path="c1", duration_ms=1)
         usage.record_feature_invocation("screen", command_path="c1", duration_ms=1)
     finally:
         release.set()
     usage.flush_usage(timeout_s=5.0)
 
-    # Both pairs written: 2 usage + 2 invocation inserts.
     assert len(inserts) == 4
 
 
 def test_flush_usage_respects_zero_budget(monkeypatch):
-    """flush_usage must not block past its budget on a stuck worker."""
     import threading as threading_mod
     import time as time_mod
 
@@ -393,7 +380,6 @@ def test_flush_usage_respects_zero_budget(monkeypatch):
 
 
 def test_flush_pending_on_exit_writes_pending_rows(monkeypatch):
-    """The atexit handler must write staged rows instead of dropping them."""
     client = FakeClient()
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr(usage, "_connect", lambda: client)
@@ -411,7 +397,6 @@ def test_flush_pending_on_exit_writes_pending_rows(monkeypatch):
 
 
 def test_atexit_handler_writes_pending_rows_on_process_exit(tmp_path):
-    """Registered atexit handler writes pending rows at interpreter exit."""
     import subprocess
 
     log = tmp_path / "written.jsonl"

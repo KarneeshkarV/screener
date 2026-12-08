@@ -1,5 +1,3 @@
-"""Parameter optimization tools for the backtester."""
-
 from screener.backtester.optimization.cache import (
     FrozenInputIdentity,
     build_frozen_input_identity,

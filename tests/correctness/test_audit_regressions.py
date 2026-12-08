@@ -1,9 +1,3 @@
-"""Regressions from the backtest correctness audit.
-
-Each test pins one defect that produced a wrong number on a synthetic panel
-small enough to check by hand.
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -132,8 +126,6 @@ def test_mid_month_start_holds_the_membership_of_the_months_first_session() -> N
     idx = pd.bdate_range("2023-12-01", "2024-01-31")
     leader = _bars(idx, volume=1000.0)
     laggard = _bars(idx, volume=100.0)
-    # The ranking flips on 8 January. A monthly universe does not see that
-    # until February, whatever day the run starts on.
     leader.loc["2024-01-08":, "volume"] = 10.0
     laggard.loc["2024-01-08":, "volume"] = 2000.0
     config = _cfg(
@@ -152,9 +144,6 @@ def test_mid_month_start_holds_the_membership_of_the_months_first_session() -> N
 
 
 def test_intraday_flat_does_not_read_a_halted_tickers_next_bar() -> None:
-    # 14:30-20:30 UTC is the US session. AAA prints three bars, halts, and
-    # reopens the next day at 1. At 16:30 nobody knows the halt is coming, so
-    # the position cannot be flattened there at 100.
     stamps = pd.DatetimeIndex(
         [f"2024-01-02 {hour}:30" for hour in range(14, 21)]
         + ["2024-01-03 14:30", "2024-01-03 15:30"]
@@ -220,7 +209,6 @@ def test_partial_exit_tranches_count_as_one_position() -> None:
 
 
 def test_trade_return_stats_agree_with_pnl_when_a_dividend_makes_the_win() -> None:
-    # Capital return is -1% but the dividend makes the trade a 3% winner.
     stats = _trade_return_stats([_trade(30.0)])
 
     assert stats["winning_trades"] == 1
@@ -278,7 +266,6 @@ def test_fundamental_value_expires_when_the_feed_stops() -> None:
 
     assert merged.loc["2021-06-30", "pe"] == 12.0
     assert np.isnan(merged.loc["2021-08-02", "pe"])
-    # ``roe`` was last reported a year before ``pe``: it expires a year sooner.
     assert merged.loc["2020-06-30", "roe"] == 0.2
     assert np.isnan(merged.loc["2020-08-03", "roe"])
 
@@ -339,8 +326,6 @@ def test_overdue_session_flat_sells_the_whole_position_before_a_gap_target() -> 
         + ["2024-01-03 14:30", "2024-01-03 15:30"]
     )
     halted = _bars(stamps[:3].append(stamps[7:]), volume=200.0)
-    # AAA reopens above the 5% partial target. The flat was due a session
-    # ago, so the whole position goes at the open as one "session" exit.
     halted.loc["2024-01-03":, ["open", "high", "low", "close"]] = 120.0
     config = _cfg(
         tickers=("AAA", "BBB"),
@@ -356,8 +341,6 @@ def test_overdue_session_flat_sells_the_whole_position_before_a_gap_target() -> 
 
 
 def test_short_intraday_warmup_does_not_anchor_the_universe_on_its_first_bar() -> None:
-    # The fetch reaches back about two weeks, not to 1 January, so the first
-    # held bar is not the month's first session and has no lagged ADV.
     days = pd.bdate_range("2024-01-01", "2024-01-31")
     stamps = pd.DatetimeIndex(
         [

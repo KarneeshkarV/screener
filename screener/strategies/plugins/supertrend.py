@@ -1,5 +1,3 @@
-"""Supertrend long-only flip strategy."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -25,9 +23,6 @@ def strat_supertrend(df: pd.DataFrame) -> list[ResearchTrade]:
     return _walk(entries, exits, close, df["date"].values)
 
 
-# One definition: the backtester evaluates this expression and the pine_runner
-# gets a callable synthesised from it. The function above stays unregistered as
-# the reference body tests/test_bucket_b_parity.py compares against.
 register_expression_strategy(
     "supertrend",
     entry="crossunder(st_dir, 0)",

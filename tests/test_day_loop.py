@@ -1,16 +1,3 @@
-"""Characterization / regression tests for the unified backtest day-loop.
-
-These scenarios pin the numerical output (trades + equity curve) of both the
-historical (event-driven) and rolling backtest flows on deterministic synthetic
-data. They were written BEFORE the day-loop refactor as a safety net: identical
-results must hold before and after extracting the shared per-day orchestration.
-
-Each scenario exercises a distinct mechanic: partial exits, gap fills, trailing
-stops, reserve promotion (historical), daily refill (rolling), dividends, and
-slippage. The assertions are exact (entry/exit prices, reasons, dates, equity
-points), so any behavioural drift surfaces immediately.
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -46,7 +33,6 @@ def _cfg(**overrides) -> BacktestConfig:
 
 
 def _trade_tuples(result) -> list[tuple]:
-    """Canonical, comparable representation of a result's trades."""
     return [
         (
             t.ticker,
@@ -69,7 +55,6 @@ def _trade_tuples(result) -> list[tuple]:
 
 
 def _as_tuples(rows) -> list[tuple]:
-    """Normalize golden literal lists to tuples for comparison."""
     return [tuple(row) for row in rows]
 
 
@@ -80,15 +65,10 @@ def _equity_tuples(result) -> list[tuple]:
     ]
 
 
-# ── Scenario builders ────────────────────────────────────────────────
-
-
 def _scn_partial_exits():
-    """Historical: a partial-exit tier fires, then a time exit closes the rest."""
     bars = make_bars(n=30, seed=21, open_base=100.0)
     bars["entry_signal"] = 0.0
     bars.iat[5, bars.columns.get_loc("entry_signal")] = 1.0
-    # entry on bar 6 ~ open. Make bar 8 spike to trigger the +5% partial tier.
     bars.iat[8, bars.columns.get_loc("high")] = 130.0
     spy = make_bars(n=30, seed=22, open_base=400.0)
     fetcher = StubPriceFetcher({"AAA": bars, "SPY": spy})
@@ -103,12 +83,10 @@ def _scn_partial_exits():
 
 
 def _scn_gap_fills():
-    """Historical: a gap-down through the stop fills at the (worse) open."""
     bars = make_bars(n=20, seed=31, open_base=100.0)
     bars["entry_signal"] = 0.0
     bars.iat[5, bars.columns.get_loc("entry_signal")] = 1.0
     bars.iat[6, bars.columns.get_loc("open")] = 100.0
-    # bar 8 gaps down hard through the 5% stop (ref 95): open 90 < 95.
     bars.iat[8, bars.columns.get_loc("open")] = 90.0
     bars.iat[8, bars.columns.get_loc("high")] = 91.0
     bars.iat[8, bars.columns.get_loc("low")] = 85.0
@@ -127,7 +105,6 @@ def _scn_gap_fills():
 
 
 def _scn_trailing_stop():
-    """Historical: peak lifts then price falls back through the trail."""
     bars = make_bars(n=20, seed=41, open_base=100.0)
     bars["entry_signal"] = 0.0
     bars.iat[5, bars.columns.get_loc("entry_signal")] = 1.0
@@ -150,7 +127,6 @@ def _scn_trailing_stop():
 
 
 def _scn_slippage_commission():
-    """Historical: non-trivial slippage + commission on entry and exit."""
     bars = make_bars(n=20, seed=51, open_base=100.0, drift=0.2)
     bars["entry_signal"] = 0.0
     bars.iat[4, bars.columns.get_loc("entry_signal")] = 1.0
@@ -168,7 +144,6 @@ def _scn_slippage_commission():
 
 
 def _scn_reserve_promotion():
-    """Historical-only: a stop-out frees a slot and a reserve is promoted."""
     bars_active = make_bars(n=60, seed=1, open_base=100.0)
     bars_reserve = make_bars(n=60, seed=2, open_base=100.0)
     for i in range(30, 60):
@@ -205,7 +180,6 @@ def _scn_reserve_promotion():
 
 
 def _scn_dividends():
-    """Historical: splits_only regime credits a cash dividend mid-hold."""
     bars = make_bars(n=20, seed=61, open_base=100.0)
     bars["entry_signal"] = 0.0
     bars.iat[4, bars.columns.get_loc("entry_signal")] = 1.0
@@ -223,9 +197,6 @@ def _scn_dividends():
     return cfg, fetcher, bars
 
 
-# ── Historical characterization ──────────────────────────────────────
-
-
 HISTORICAL_SCENARIOS = {
     "partial_exits": _scn_partial_exits,
     "gap_fills": _scn_gap_fills,
@@ -236,9 +207,6 @@ HISTORICAL_SCENARIOS = {
 }
 
 
-# Golden values captured from the pre-refactor implementation. These pin exact
-# numerical output; regenerate intentionally (and review the diff) only if a
-# behaviour change is deliberate.
 HISTORICAL_GOLDEN: dict[str, dict] = {
     "dividends": {
         "trades": [
@@ -455,16 +423,11 @@ def test_historical_scenarios_are_stable(name):
     result = run_backtest(cfg, fetcher)
     trades = _trade_tuples(result)
     equity = _equity_tuples(result)
-    # Sanity: every scenario must actually produce at least one trade so the
-    # characterization is meaningful.
     assert trades, f"scenario {name} produced no trades"
     golden = HISTORICAL_GOLDEN.get(name)
     if golden is not None:
         assert trades == _as_tuples(golden["trades"]), f"{name}: trade drift"
         assert equity == _as_tuples(golden["equity"]), f"{name}: equity drift"
-
-
-# ── Rolling characterization ─────────────────────────────────────────
 
 
 def _scn_rolling_partial_exits():
@@ -478,12 +441,6 @@ def _scn_rolling_trailing_stop():
 
 
 def _scn_rolling_daily_refill(*, compounding: bool = True):
-    """Rolling-only: a freed slot is refilled from the same-day candidate scan.
-
-    The only scenario here whose numbers depend on the compounding mode: the
-    refill is the moment the slot ceiling is recomputed. Both modes are pinned
-    (see ``daily_refill_frozen``) so a change to either is visible.
-    """
     active = make_bars(n=30, seed=6, open_base=100.0)
     reserve = make_bars(n=30, seed=7, open_base=50.0)
     spy = make_bars(n=30, seed=8, open_base=400.0)
@@ -505,7 +462,6 @@ def _scn_rolling_daily_refill(*, compounding: bool = True):
 
 
 def _scn_rolling_daily_refill_frozen():
-    """The same refill with --no-compounding, pinning the frozen-slot budget."""
     return _scn_rolling_daily_refill(compounding=False)
 
 
@@ -524,9 +480,6 @@ ROLLING_SCENARIOS = {
 
 
 ROLLING_GOLDEN: dict[str, dict] = {
-    # The default (compounding) refill: the freed slot is re-sized from the
-    # realized equity the first trade produced, so RESERVE enters on 101_062
-    # rather than the day-one 100_000 that "daily_refill_frozen" pins below.
     "daily_refill": {
         "trades": [
             [

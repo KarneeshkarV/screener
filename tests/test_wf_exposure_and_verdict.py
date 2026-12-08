@@ -1,12 +1,3 @@
-"""Regressions for walk-forward exposure and non-positive OOS verdicts.
-
-B1: a stitched walk-forward ledger concatenates folds whose portfolios each
-number lots from 1, so ``(ticker, open_seq)`` alone collides across folds and
-merged disjoint OOS positions into one year-long interval. B6a: a strategy with
-a non-positive OOS metric could still be reported as PASS when the raw return
-kept the Monte Carlo 5th percentile above zero.
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -47,11 +38,6 @@ def _trade(
 
 
 def test_exposure_separates_cross_fold_lot_collisions():
-    """Two disjoint 4-session positions from different folds, both lot 1.
-
-    They must stay two short intervals, not one Jan-to-Dec span. The buggy
-    ``(ticker, open_seq)`` key collapsed them into roughly the whole year.
-    """
     trades = [
         _trade(entry="2024-01-02", exit_="2024-01-05"),
         _trade(entry="2024-12-02", exit_="2024-12-05"),
@@ -59,15 +45,12 @@ def test_exposure_separates_cross_fold_lot_collisions():
 
     exposure = _exposure(_INDEX, trades, slot_count=1)
 
-    # 4 inclusive sessions each, 8 of ~261 business days.
     assert exposure == pytest.approx(8 / len(_INDEX))
     assert exposure < 0.05
-    # The merged-interval bug would have occupied most of the year.
     assert exposure != pytest.approx((len(_INDEX) - 8) / len(_INDEX), abs=0.05)
 
 
 def test_exposure_still_merges_partial_exit_tranches_of_one_lot():
-    """Tranches share ``(ticker, open_seq, entry_date)`` and collapse to one."""
     tranches = [
         _trade(entry="2024-01-02", exit_="2024-01-04"),
         _trade(entry="2024-01-02", exit_="2024-01-10"),
@@ -77,7 +60,6 @@ def test_exposure_still_merges_partial_exit_tranches_of_one_lot():
     merged = _exposure(_INDEX, tranches, slot_count=1)
 
     assert merged == _exposure(_INDEX, [whole_position], slot_count=1)
-    # Jan 2..Jan 10 inclusive is 7 business sessions.
     assert merged == pytest.approx(7 / len(_INDEX))
 
 

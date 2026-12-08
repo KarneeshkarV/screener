@@ -1,11 +1,3 @@
-"""Click sub-command for unusual-volume detection.
-
-The command is registered on the main ``cli`` group in ``main.py`` via:
-
-    from screener.unusual_volume.cli import unusual_volume
-    cli.add_command(unusual_volume)
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -47,7 +39,6 @@ def _resolve_universe(
     )
 
     def _tv_loader() -> list[str]:
-        # Lazy import; pulls TradingView. Kept module-local so it stays patchable.
         from screener.research.pine_runner import load_universe
 
         return load_universe(market)
@@ -265,7 +256,6 @@ def run_unusual_volume(
     no_output_files: bool = False,
     console: Console | None = None,
 ) -> bool:
-    """Run a prepared scan request and render it (no Click context required)."""
     console = console or Console()
     market = request.market
     as_of = request.as_of

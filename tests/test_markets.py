@@ -54,7 +54,7 @@ def test_resolve_as_of_normalizes_datetime_date_and_default() -> None:
 def test_get_price_fetcher_prefers_injected_fetcher() -> None:
     injected = DummyFetcher()
 
-    def builder(**_kwargs: object) -> PriceFetcher:  # pragma: no cover
+    def builder(**_kwargs: object) -> PriceFetcher:
         raise AssertionError("builder should not be called")
 
     assert get_price_fetcher(injected, builder=builder) is injected

@@ -1,20 +1,3 @@
-"""Slippage models for fill-price adjustment.
-
-Each model exposes
-``adverse_fraction(side, shares, adv, sigma_daily, half_spread=0) -> float``
-returning a non-negative fraction by which the reference price is widened
-against the trader. ``apply_slippage`` multiplies that through a reference
-price, with direction handled for buys vs sells.
-
-Models:
-  * ``FixedBpsSlippage`` — constant basis-point adverse fill (legacy behaviour).
-  * ``HalfSpreadSlippage`` — quoted half-spread charged on every fill.
-  * ``EstimatedHalfSpreadSlippage`` — per-fill half-spread fraction (e.g. CS).
-  * ``VolumeImpactSlippage`` — Almgren-Chriss sqrt-law impact:
-    ``k * sigma_daily * sqrt(shares / adv_shares)``.
-  * ``CompositeSlippage`` — sums adverse fractions from component models.
-"""
-
 from __future__ import annotations
 
 import math
@@ -36,17 +19,10 @@ class SlippageModel(Protocol):
         adv: float,
         sigma_daily: float,
         half_spread: float = 0.0,
-    ) -> float:
-        """Return the adverse price adjustment as a non-negative fraction."""
+    ) -> float: ...
 
 
 def needs_liquidity_inputs(model: SlippageModel) -> bool:
-    """Return whether ``model`` may depend on shares, ADV, or volatility.
-
-    Built-in constant-cost models declare that liquidity preparation can be
-    skipped. Unknown third-party implementations conservatively return true so
-    their existing access to the full slippage protocol is preserved.
-    """
     if isinstance(model, (FixedBpsSlippage, HalfSpreadSlippage)):
         return False
     if isinstance(model, VolumeImpactSlippage):
@@ -71,12 +47,10 @@ def apply_slippage(
     frac = max(frac, 0.0)
     if side == "buy":
         return reference_price * (1.0 + frac)
-    # A sale cannot pay the buyer to take the shares: impact floors at zero.
     return reference_price * (1.0 - min(frac, 1.0))
 
 
 def fixed_bps_fill(reference_price: float, side: Side, bps: float) -> float:
-    """Apply the canonical fixed-bps slippage model to one reference price."""
     return apply_slippage(FixedBpsSlippage(bps=bps), reference_price, side)
 
 
@@ -85,7 +59,6 @@ def fixed_bps_round_trip(
     exit_reference: float,
     slippage_bps: float,
 ) -> tuple[float, float]:
-    """Return adverse buy and sell fills for a fixed-bps round trip."""
     return (
         fixed_bps_fill(entry_reference, "buy", slippage_bps),
         fixed_bps_fill(exit_reference, "sell", slippage_bps),
@@ -125,12 +98,6 @@ class HalfSpreadSlippage(FixedBpsSlippage):
 
 
 class EstimatedHalfSpreadSlippage(BaseModel):
-    """Charge a precomputed per-fill half-spread fraction on every fill.
-
-    The fraction is supplied at fill time via ``half_spread`` (same path as
-    ``sigma_daily`` / ``adv``). Missing estimates should pass 0.0.
-    """
-
     model_config = ConfigDict(frozen=True)
 
     def adverse_fraction(
@@ -147,13 +114,6 @@ class EstimatedHalfSpreadSlippage(BaseModel):
 
 
 class VolumeImpactSlippage(BaseModel):
-    """Almgren-Chriss square-root-law market impact.
-
-    ``adv`` is expected in shares (not dollars). When ADV is unknown or zero
-    the model returns 0 rather than raising, so the caller can fall through
-    to other components in a composite.
-    """
-
     model_config = ConfigDict(frozen=True)
 
     k: float = 0.1

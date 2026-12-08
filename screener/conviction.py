@@ -1,34 +1,3 @@
-"""Single-ticker conviction card.
-
-Fuses the existing screen modules into one composite scored card. Each
-pillar reuses the signal math already shipped elsewhere in the package
-(no duplication):
-
-* ``trend``        — EMA20/50/200 alignment, RSI(14) and 63-day relative
-                     strength vs the market benchmark (SPY / ^NSEI), on
-                     bars from a :class:`PriceFetcher`.
-* ``breakout``     — proximity to a valid breakout using the
-                     :mod:`screener.rs_breakout` helpers (distance to the
-                     52-week high, previous-week pivot, SuperTrend, RS55,
-                     base length).
-* ``volume``       — :func:`screener.unusual_volume.detector.detect_ticker`
-                     RVOL/z-score/direction for the single ticker; India
-                     additionally folds in NSE delivery when available.
-* ``smart_money``  — :mod:`screener.insiders`: FMP Form 4 net buying (US,
-                     when an API key is configured) or screener.in promoter
-                     holding changes (India).
-* ``fundamentals`` — GARP criteria from :mod:`screener.garp` evaluated for
-                     the single ticker against the market thresholds.
-* ``risk``         — India-only penalty pillar from promoter share pledge
-                     (:mod:`screener.pledge`).
-
-Every pillar returns a 0-100 score, one evidence line and an
-``ok`` / ``skipped(reason)`` status. Missing keys, providers or data yield
-clearly-labelled skipped pillars — nothing is fabricated. The composite is
-the weighted average over the *available* (non-skipped) pillars with the
-weights renormalized, so the card always reflects only real evidence.
-"""
-
 from __future__ import annotations
 
 import math
@@ -75,10 +44,6 @@ from screener.symbols import tv_to_yf
 from screener.unusual_volume.delivery import load_delivery_panel
 from screener.unusual_volume.detector import EXTREME_RVOL, EXTREME_Z, detect_ticker
 
-# Composite weights per pillar. Skipped pillars are dropped and the
-# remaining weights renormalized, so e.g. a US run without an FMP key
-# averages trend/breakout/volume/fundamentals only. ``risk`` is an
-# India-only penalty pillar (high promoter pledge drags the composite).
 PILLAR_WEIGHTS: dict[str, float] = {
     "trend": 0.25,
     "breakout": 0.20,
@@ -88,23 +53,11 @@ PILLAR_WEIGHTS: dict[str, float] = {
     "risk": 0.10,
 }
 
-# Calendar days of history fetched: ~280 trading bars so EMA200 / the
-# 252-bar high / the 90-bar volume z-score all have a full window.
 HISTORY_DAYS = 420
-# Trend needs the 63-day relative-strength lookback plus RSI(14) warm-up.
 TREND_MIN_BARS = RS_SPREAD_WINDOW + 1
 
-# Indian quarterly results are published ~45 days after the fiscal period-end,
-# so a shareholding/result row dated "Mar 2024" is not public until ~mid-May.
-# When selecting the point-in-time record for an ``as_of`` we treat a quarter
-# as known only once period-end + this lag has passed.
 PROMOTER_FILING_LAG_DAYS = 45
 
-# Pillars whose loaders return only *latest* aggregates with no per-record
-# date (fundamentals TTM/5yr metrics, the single latest pledge filing) cannot
-# be reconstructed point-in-time. When the requested ``as_of`` is more than
-# this many days before today we skip those pillars rather than silently
-# scoring stale-but-future data into a historical card.
 PIT_STALE_TOLERANCE_DAYS = 7
 
 
@@ -166,9 +119,6 @@ def _clamp(value: float, lo: float = 0.0, hi: float = 100.0) -> float:
 
 
 def _quarter_public_date(label: Any) -> date | None:
-    """Date an Indian quarterly result keyed on *label* (e.g. ``"Mar 2024"``)
-    became public: fiscal period-end + the typical filing lag, or ``None`` if
-    the label is unparseable."""
     if not label:
         return None
     try:
@@ -179,13 +129,10 @@ def _quarter_public_date(label: Any) -> date | None:
 
 
 def _is_pit_stale(as_of: date) -> bool:
-    """True when *as_of* is materially before today, so loaders that can only
-    return *latest* (undated) data would leak future information."""
     return (date.today() - as_of).days > PIT_STALE_TOLERANCE_DAYS
 
 
 def compose(pillars: list[PillarResult]) -> float | None:
-    """Weighted average over available pillars, weights renormalized."""
     weighted = [
         (PILLAR_WEIGHTS.get(p.name, 0.0), p.score)
         for p in pillars
@@ -197,11 +144,7 @@ def compose(pillars: list[PillarResult]) -> float | None:
     return round(sum(w * s for w, s in weighted) / total, 1)
 
 
-# ── trend / momentum ─────────────────────────────────────────────────────────
-
-
 def _rsi_points(value: float) -> float:
-    """0-30 points: rewards a healthy 55-75 zone, penalizes overheated."""
     if value >= 85:
         return 5.0
     if value >= 75:
@@ -216,7 +159,6 @@ def _rsi_points(value: float) -> float:
 
 
 def score_trend(bars: pd.DataFrame, benchmark_close: pd.Series) -> PillarResult:
-    """EMA stack (40) + RSI14 (30) + 63d relative strength (30)."""
     name = "trend"
     if bars is None or bars.empty or len(bars) < TREND_MIN_BARS:
         return _skipped(name, f"insufficient price history (<{TREND_MIN_BARS} bars)")
@@ -237,31 +179,18 @@ def score_trend(bars: pd.DataFrame, benchmark_close: pd.Series) -> PillarResult:
 
     stack_count = int(stack // 10)
     if rel is None:
-        # No benchmark data: renormalize the 70 EMA+RSI points to 100
-        # instead of silently treating missing RS as RS == 0.
         score = (stack + rsi_pts) / 70.0 * 100.0
         rs_note = "RS63 n/a"
     else:
-        # -10pp underperformance → 0, +20pp outperformance → full 30.
         score = stack + rsi_pts + _clamp((rel + 10.0) / 30.0, 0.0, 1.0) * 30.0
         rs_note = f"RS63 {rel:+.1f}pp vs benchmark"
     evidence = f"EMA stack {stack_count}/4, RSI14 {rsi_value:.0f}, {rs_note}"
     return _ok(name, _clamp(score), evidence)
 
 
-# ── breakout setup ───────────────────────────────────────────────────────────
-
-
 def score_breakout(
     bars: pd.DataFrame, benchmark_close: pd.Series, as_of: date
 ) -> PillarResult:
-    """Proximity to a valid breakout, reusing the rs_breakout signal math.
-
-    40 pts proximity to the 52-week high (full at the high, 0 at 25% below),
-    20 pts previous-completed-week pivot cleared (10 within 3% below),
-    20 pts price above SuperTrend, 20 pts RS55 > 0 (renormalized away when
-    no benchmark data is available).
-    """
     name = "breakout"
     df = normalize_bars(bars, as_of)
     min_bars = required_history_bars()
@@ -310,8 +239,6 @@ def score_breakout(
     return _ok(name, _clamp(score), evidence)
 
 
-# ── volume confirmation ──────────────────────────────────────────────────────
-
 _DIRECTION_BONUS: dict[str, float] = {
     "BUYING": 20.0,
     "QUIET_ACCUMULATION": 20.0,
@@ -328,12 +255,6 @@ def score_volume(
     as_of: date,
     delivery: tuple[float | None, float | None] | None = None,
 ) -> PillarResult:
-    """RVOL/z-score/direction from the unusual-volume detector.
-
-    Thresholds are bypassed (``min_rvol=0``) so the detector always emits the
-    metrics for a scoring read instead of acting as a pass/fail filter.
-    India delivery (latest vs previous DELIV_PER) adds/removes 10 points.
-    """
     name = "volume"
     event = detect_ticker(symbol, bars, as_of, min_rvol=0.0, min_z=-1e9)
     if event is None:
@@ -356,9 +277,6 @@ def score_volume(
     return _ok(name, _clamp(pts), evidence)
 
 
-# ── smart money ──────────────────────────────────────────────────────────────
-
-
 def _score_smart_money_us(payload: dict[str, Any]) -> PillarResult:
     bought = float(payload.get("fmp_buy_shares_6m") or 0.0)
     sold = float(payload.get("fmp_sell_shares_6m") or 0.0)
@@ -378,7 +296,6 @@ def _score_smart_money_india(payload: dict[str, Any]) -> PillarResult:
     latest = to_number(payload.get("promoter_pct_latest"))
     prev = to_number(payload.get("promoter_pct_prev"))
     quarter = payload.get("latest_quarter")
-    # ±2pp promoter-holding change maps to the 0-100 extremes; 0pp → 50.
     score = _clamp(50.0 + 25.0 * change)
     evidence = f"promoter {change:+.2f}pp"
     if latest is not None and prev is not None:
@@ -399,9 +316,6 @@ def _load_smart_money_us(
 def _promoter_pair_as_of(
     rows: list[dict[str, Any]], as_of: date
 ) -> dict[str, Any] | None:
-    """Select the most recent promoter-holding quarter pair whose latest
-    quarter was public by *as_of*, mirroring the latest/prev delta that
-    :func:`screener.insiders._fetch_openscreener_one` returns for *today*."""
     public = [
         r
         for r in rows
@@ -427,8 +341,6 @@ def _promoter_pair_as_of(
 def _load_smart_money_india(
     symbol: str, as_of: date, *, cache_ttl: float | None, refresh: bool
 ) -> dict[str, Any] | None:
-    """Point-in-time promoter holding: fetch the full quarterly history and
-    select the most recent pair public by *as_of* (not today's latest)."""
     from screener.insiders import _HttpScraper
 
     try:
@@ -456,9 +368,6 @@ def _smart_money_pillar(
 ) -> PillarResult:
     name = "smart_money"
     if market == "us":
-        # FMP Form 4 aggregates a fixed window relative to *today* with no
-        # point-in-time slicing, so a historical card would leak future
-        # filings. Skip rather than fabricate a back-dated signal.
         if _is_pit_stale(as_of):
             return _skipped(name, f"no point-in-time Form 4 data for {as_of}")
         api_key = resolve_api_key()
@@ -468,7 +377,7 @@ def _smart_money_pillar(
             payload = _load_smart_money_us(
                 tv_to_yf(symbol, market), api_key, cache_ttl=cache_ttl, refresh=refresh
             )
-        except Exception as exc:  # provider failure must not sink the card
+        except Exception as exc:
             return _skipped(name, f"FMP error: {exc}")
         if not payload:
             return _skipped(name, "no Form 4 buy/sell activity in window")
@@ -484,17 +393,10 @@ def _smart_money_pillar(
     return _score_smart_money_india(payload)
 
 
-# ── fundamentals (GARP) ──────────────────────────────────────────────────────
-
-# The same criteria the GARP screen gates on, minus the absolute size floors
-# (size is not conviction), and read under the opposite missing-value policy:
-# a metric the provider did not return leaves the denominator instead of
-# failing the name outright.
 _GARP_MIN_METRICS = 3
 
 
 def score_fundamentals(row: dict[str, Any], thresholds: GarpThresholds) -> PillarResult:
-    """Fraction of evaluable GARP criteria passed, scaled to 0-100."""
     name = "fundamentals"
     evaluation = evaluate_garp(
         row,
@@ -519,18 +421,12 @@ def score_fundamentals(row: dict[str, Any], thresholds: GarpThresholds) -> Pilla
 def _load_fundamentals(
     symbol: str, market: str, *, cache_ttl: float | None, refresh: bool
 ) -> dict[str, Any] | None:
-    # Per-symbol GARP row via the public loader; the fetch+map composition
-    # (India openscreener sections / US FMP payload with yfinance fallback)
-    # lives in :mod:`screener.garp` and is shared with the market screens.
     return load_garp_row(symbol, market, cache_ttl=cache_ttl, refresh=refresh)
 
 
 def _fundamentals_pillar(
     symbol: str, market: str, as_of: date, *, cache_ttl: float | None, refresh: bool
 ) -> PillarResult:
-    # The GARP loaders return only the latest TTM/5yr aggregates with no
-    # per-report date, so they cannot be reconstructed point-in-time. For a
-    # back-dated card that would inject post-as_of fundamentals; skip instead.
     if _is_pit_stale(as_of):
         return _skipped("fundamentals", f"no point-in-time fundamentals for {as_of}")
     try:
@@ -543,11 +439,7 @@ def _fundamentals_pillar(
     return score_fundamentals(row, thresholds)
 
 
-# ── risk flags (India promoter pledge) ───────────────────────────────────────
-
-
 def score_pledge(pledge_pct: float) -> PillarResult:
-    """Penalty pillar: 0% pledge → 100; 40%+ promoter pledge → 0."""
     score = _clamp(100.0 - 2.5 * pledge_pct)
     return _ok("risk", score, f"promoter pledge {pledge_pct:.1f}%")
 
@@ -558,9 +450,6 @@ def _load_pledge(symbol: str, *, refresh: bool) -> float | None:
 
 
 def _risk_pillar(symbol: str, as_of: date, *, refresh: bool) -> PillarResult:
-    # NSE/openscreener pledge resolvers expose only the *latest* filing with no
-    # historical date to slice on, so a past as_of would use today's pledge.
-    # Skip rather than back-date a future disclosure.
     if _is_pit_stale(as_of):
         return _skipped("risk", f"no point-in-time pledge data for {as_of}")
     try:
@@ -572,9 +461,6 @@ def _risk_pillar(symbol: str, as_of: date, *, refresh: bool) -> PillarResult:
     return score_pledge(float(pledge))
 
 
-# ── delivery helper (India volume overlay) ───────────────────────────────────
-
-
 def _load_delivery(
     symbol: str, as_of: date
 ) -> tuple[float | None, float | None] | None:
@@ -584,9 +470,6 @@ def _load_delivery(
     except Exception:
         return None
     return delivery_lookup(panel).get(sym)
-
-
-# ── card assembly ────────────────────────────────────────────────────────────
 
 
 def build_conviction_card(

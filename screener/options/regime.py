@@ -1,5 +1,3 @@
-"""Free market-level options/volatility series for US and India regimes."""
-
 from __future__ import annotations
 
 import re
@@ -181,7 +179,7 @@ def build_india_vix_panel(
         if cursor.weekday() < 5:
             try:
                 frame = fetcher(cursor, refresh=refresh)
-            except Exception:  # noqa: BLE001 - holidays/archive gaps are normal
+            except Exception:
                 frame = pd.DataFrame()
             if frame is not None and not frame.empty:
                 frames.append(frame)
@@ -191,7 +189,6 @@ def build_india_vix_panel(
 
 
 def parse_cboe_market_stats_html(html: str, *, as_of: date) -> dict[str, object]:
-    """Extract the official page's embedded JSON ratio name/value records."""
     decoded = html.replace('\\"', '"')
     pairs = re.findall(
         r'"name":"([^"]*PUT/CALL RATIO)","value":"([^"]*)"',
@@ -311,7 +308,7 @@ def build_us_regime_panel(
         if cursor.weekday() < 5:
             try:
                 frame = pcr_fetcher(cursor, refresh=refresh)
-            except Exception:  # noqa: BLE001 - market holiday/page gap
+            except Exception:
                 frame = pd.DataFrame()
             if frame is not None and not frame.empty:
                 pcr_frames.append(frame)

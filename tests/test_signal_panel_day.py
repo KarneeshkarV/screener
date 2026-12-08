@@ -1,12 +1,3 @@
-"""The one-day candidate entry point reads the rolling engine's own matrices.
-
-Stage 2 of ``docs/plans/unify-screen-backtest.md``: a screen must not own a
-second implementation of "who is a candidate today". These tests pin that
-:func:`day_candidates_from_panel` is a reshape of
-:func:`~screener.backtester.rolling_candidates._candidate_rows_for_day` over
-the same matrices, not a parallel path that happens to agree.
-"""
-
 from __future__ import annotations
 
 from dataclasses import fields
@@ -33,7 +24,6 @@ _TICKERS = ("NSE:AAA", "NSE:BBB", "NSE:CCC", "NSE:DDD")
 
 
 def _bars(seed: int, dates: pd.DatetimeIndex) -> pd.DataFrame:
-    """Deterministic OHLCV bars with enough movement to fire the entry."""
     rng = np.random.default_rng(seed)
     steps = rng.normal(0.0, 1.0, size=len(dates)).cumsum()
     close = 100.0 + steps * 3.0
@@ -94,7 +84,6 @@ def _panel(window):
 
 
 def test_every_day_matches_the_rolling_engine_row_for_row(window) -> None:
-    """The one-day path returns the rolling engine's rows, every day, in order."""
     signals = _panel(window)
     matrices = signals.candidate_matrices
     assert matrices is not None
@@ -117,12 +106,10 @@ def test_every_day_matches_the_rolling_engine_row_for_row(window) -> None:
             assert got.as_of_dollar_vol == want["as_of_dollar_vol"]
         seen_any = seen_any or bool(expected)
 
-    # A window where nothing ever fires would make the assertions vacuous.
     assert seen_any, "fixture produced no candidates on any day"
 
 
 def test_build_day_candidates_matches_the_prebuilt_panel_path(window) -> None:
-    """Building the panel internally gives the same answer as reusing one."""
     inputs, price_panel, program = window
     signals = _panel(window)
     as_of = price_panel.master_dates[40]
@@ -140,7 +127,6 @@ def test_build_day_candidates_matches_the_prebuilt_panel_path(window) -> None:
 
 
 def test_as_of_snaps_back_to_the_last_bar_on_or_before(window) -> None:
-    """A non-trading date resolves to the previous master-calendar bar."""
     signals = _panel(window)
     last_bar = list(signals.candidate_matrices.signal_mat.index)[-1]
     weekend = (last_bar + pd.Timedelta(days=1)).date()
@@ -159,7 +145,6 @@ def test_date_before_the_window_has_no_candidates(window) -> None:
 
 
 def test_exclude_and_limit_reach_the_rolling_scan(window) -> None:
-    """``exclude`` and ``limit`` are the rolling engine's own, not reimplemented."""
     signals = _panel(window)
     matrices = signals.candidate_matrices
     day = next(
@@ -177,14 +162,12 @@ def test_exclude_and_limit_reach_the_rolling_scan(window) -> None:
         signals, day, exclude=[full.candidates[0].ticker]
     )
     assert full.candidates[0].ticker not in {c.ticker for c in dropped.candidates}
-    # Ranks are recomputed by the rolling scan, so the survivor is now rank 1.
     assert [c.rank for c in dropped.candidates] == list(
         range(1, len(dropped.candidates) + 1)
     )
 
 
 def test_rank_basis_reports_dollar_volume_without_a_factor_score(window) -> None:
-    """No ``rank_score`` column means the legacy dollar-volume ordering."""
     signals = _panel(window)
     day = next(
         d
@@ -197,17 +180,10 @@ def test_rank_basis_reports_dollar_volume_without_a_factor_score(window) -> None
 
 
 def test_factor_ranking_reports_the_as_of_score_for_each_name(window) -> None:
-    """With a ``rank_score`` column the reported score is that day's own value.
-
-    The dollar-volume branch leaves ``rank_score`` at ``None``, so without this
-    the ``[row_position, col_by_ticker[ticker]]`` lookup in the one-day reshape
-    is never exercised and a transposed or stale index would go unnoticed.
-    """
     inputs, price_panel, program = window
     scored_bars = {}
     for offset, (tv, bars) in enumerate(price_panel.bars_by_tv.items()):
         frame = bars.copy()
-        # Distinct per ticker and per bar, so a wrong row or column shows up.
         frame["rank_score"] = np.arange(len(frame), dtype=float) + offset * 1000.0
         scored_bars[tv] = frame
     scored_panel = PricePanel(
@@ -243,13 +219,11 @@ def test_factor_ranking_reports_the_as_of_score_for_each_name(window) -> None:
         expected = scored_bars[candidate.ticker]["rank_score"].iloc[bar_position]
         assert candidate.rank_score == pytest.approx(expected)
 
-    # Ranking is by score descending, which is the whole point of the branch.
     scores = [c.rank_score for c in result.candidates]
     assert scores == sorted(scores, reverse=True)
 
 
 def _intraday_panel(window) -> tuple[SignalPanelInputs, PricePanel, SignalProgram]:
-    """The same fixture on a calendar whose stamps carry a time of day."""
     inputs, price_panel, program = window
     stamps = pd.date_range("2024-01-02 09:15", periods=60, freq="75min")
     bars_by_tv = {
@@ -267,12 +241,6 @@ def _intraday_panel(window) -> tuple[SignalPanelInputs, PricePanel, SignalProgra
 
 
 def test_a_datetime_as_of_is_an_instant_not_a_whole_session(window) -> None:
-    """A ``datetime`` resolves to the bar at or before it, never the session close.
-
-    ``datetime`` is a subclass of ``date``, so the whole-session branch would
-    swallow it and answer a 10:30 request with the last bar of that day - a
-    look-ahead of several hours on an intraday calendar.
-    """
     inputs, intraday, program = _intraday_panel(window)
     signals = build_signal_panel(
         inputs,
@@ -292,12 +260,10 @@ def test_a_datetime_as_of_is_an_instant_not_a_whole_session(window) -> None:
     assert resolved.as_of == same_day[1]
     assert resolved.as_of != same_day[-1]
 
-    # A bare date still covers its whole session.
     assert day_candidates_from_panel(signals, stamps[0].date()).as_of == same_day[-1]
 
 
 def test_as_of_past_the_window_end_has_no_candidates(window) -> None:
-    """A mis-sized window answers with nothing, not with stale candidates."""
     inputs, price_panel, program = window
     end_ts = price_panel.master_dates[30]
     past = price_panel.master_dates[45]
@@ -327,7 +293,6 @@ def test_as_of_past_the_window_end_has_no_candidates(window) -> None:
 
 
 def test_a_holiday_after_the_last_bar_still_snaps_back(window) -> None:
-    """Only *past the window* is rejected; a non-trading day inside it is not."""
     inputs, price_panel, program = window
     last_bar = price_panel.master_dates[-1]
     weekend = (last_bar + pd.Timedelta(days=1)).date()
@@ -346,15 +311,7 @@ def test_a_holiday_after_the_last_bar_still_snaps_back(window) -> None:
 def test_the_last_bar_is_a_candidate_only_when_no_next_bar_is_required(
     window,
 ) -> None:
-    """A screen asks about the newest bar; the backtester cannot fill on it.
-
-    The rolling engine drops a signal on the final bar because no later bar
-    exists to enter at. A screen's as-of bar is *always* the final bar, so
-    applying that rule there returns nothing, however many names fired.
-    """
     inputs, price_panel, program = window
-    # Strictly rising closes, so ``close > sma(close, 5)`` is true on every bar
-    # past warmup for every ticker -- the last bar included.
     dates = pd.DatetimeIndex(price_panel.master_dates)
     for offset, tv in enumerate(_TICKERS):
         closes = 100.0 + offset + np.arange(len(dates), dtype=float)
@@ -387,7 +344,6 @@ def test_the_last_bar_is_a_candidate_only_when_no_next_bar_is_required(
 
 
 def test_require_next_bar_changes_nothing_inside_the_window(window) -> None:
-    """The gate only ever touches the final bar."""
     inputs, price_panel, program = window
     inner = price_panel.master_dates[40]
 
@@ -409,13 +365,6 @@ def test_require_next_bar_changes_nothing_inside_the_window(window) -> None:
 def _panel_with_partial_session(
     window: tuple[SignalPanelInputs, PricePanel, SignalProgram],
 ) -> tuple[SignalPanel, pd.Timestamp, pd.Timestamp]:
-    """A window whose newest bar only one of four tickers carries.
-
-    This is the live-market shape: the vendor serves the open session's
-    in-progress bar to whichever names it happened to refresh, and the master
-    calendar is a union, so that one name puts the session on the calendar for
-    everybody.
-    """
     inputs, price_panel, program = window
     complete = price_panel.master_dates[-1]
     partial = complete + pd.Timedelta(days=1)
@@ -458,12 +407,6 @@ def _panel_with_partial_session(
 
 
 def test_min_coverage_refuses_a_session_the_field_has_not_filled(window) -> None:
-    """An as-of lands on the last session the field agrees on, not on a sliver.
-
-    Without the floor the snap takes the partial row and the run ranks the one
-    name that has it - which is how three consecutive live screens of the same
-    India field returned 1200, then 7, then 29 names.
-    """
     signals, complete, partial = _panel_with_partial_session(window)
 
     unguarded = day_candidates_from_panel(signals, partial.date())
@@ -482,7 +425,6 @@ def test_min_coverage_refuses_a_session_the_field_has_not_filled(window) -> None
 
 
 def test_min_coverage_leaves_a_complete_session_alone(window) -> None:
-    """The floor never moves an as-of the whole field carries, on any day."""
     signals = _panel(window)
     for day in signals.candidate_matrices.signal_mat.index:
         assert day_candidates_from_panel(
@@ -491,18 +433,11 @@ def test_min_coverage_leaves_a_complete_session_alone(window) -> None:
 
 
 def test_min_coverage_defaults_off_for_the_rolling_engine(window) -> None:
-    """Not passing the floor keeps the snap the rolling engine has always had."""
     signals, _complete, partial = _panel_with_partial_session(window)
     assert day_candidates_from_panel(signals, partial.date()).as_of == partial
 
 
 def test_one_day_read_does_not_evaluate_the_exit_expression(window, monkeypatch):
-    """Exits belong to held positions; a one-day read opens none, so it skips them.
-
-    The exit here references a column no bar carries. Evaluating it would
-    only record a per-ticker failure nobody reads; the candidates must be the
-    ones the entry rule alone produces, and the evaluator must never see it.
-    """
     import screener.backtester.signal_panel as signal_panel
 
     inputs, price_panel, program = window
@@ -548,12 +483,6 @@ def _panel_with_lagging_ticker(
     sessions: int,
     max_stale_sessions: int,
 ) -> tuple[SignalPanel, str, pd.Timestamp, pd.Timestamp]:
-    """A window whose newest ``sessions`` bars one candidate has not got yet.
-
-    The live shape behind a 132-of-185 India screen: the vendor has served the
-    previous session to most of the field but not to this name, so its own
-    last bar is ``sessions`` rows behind the as-of row.
-    """
     inputs, price_panel, program = window
     full = _panel(window)
     dates = price_panel.master_dates
@@ -588,11 +517,6 @@ def _panel_with_lagging_ticker(
 
 
 def test_a_name_one_session_behind_is_ranked_on_its_own_last_bar(window) -> None:
-    """The name stays in the run, on its previous close, and the run says so.
-
-    Without the carry it is dropped from the ranking, which a held-position
-    rank exit then reads as "fell out of the top N".
-    """
     _inputs, price_panel, _program = window
     signals, lagging, as_of, last_own = _panel_with_lagging_ticker(
         window, sessions=1, max_stale_sessions=1
@@ -610,7 +534,6 @@ def test_a_name_one_session_behind_is_ranked_on_its_own_last_bar(window) -> None
     assert lagging in stale[0]
     assert str(as_of.date()) in stale[0]
 
-    # Every carried name is listed, not a preview: each one's close is old.
     signals_many = _panel_with_many_lagging(window)
     many: list[str] = []
     day_many = day_candidates_from_panel(signals_many, as_of, warnings=many)
@@ -631,10 +554,6 @@ def test_a_name_one_session_behind_is_ranked_on_its_own_last_bar(window) -> None
 def _panel_with_many_lagging(
     window: tuple[SignalPanelInputs, PricePanel, SignalProgram],
 ) -> SignalPanel:
-    """Eight names, seven of them one session behind and one with the bar.
-
-    More than the five a preview warning would show.
-    """
     _inputs, price_panel, _program = window
     dates = pd.DatetimeIndex(price_panel.master_dates)
     tickers = [f"NSE:N{i}" for i in range(8)]
@@ -666,7 +585,6 @@ def _panel_with_many_lagging(
 
 
 def test_a_gap_longer_than_the_cap_is_not_carried(window) -> None:
-    """A name two sessions behind is a halt or a delisting, not a feed lag."""
     signals, lagging, as_of, _ = _panel_with_lagging_ticker(
         window, sessions=2, max_stale_sessions=1
     )
@@ -677,7 +595,6 @@ def test_a_gap_longer_than_the_cap_is_not_carried(window) -> None:
 
 
 def test_the_carry_leaves_a_complete_field_alone(window) -> None:
-    """With every name on every row, carry on and carry off rank the same."""
     inputs, price_panel, program = window
     carried = build_signal_panel(
         inputs,
@@ -698,11 +615,6 @@ def test_the_carry_leaves_a_complete_field_alone(window) -> None:
 
 
 def test_a_lagging_name_keeps_its_dynamic_universe_seat(window) -> None:
-    """On a rebalance day the carried name is still a member of the top-N field.
-
-    Without this the dynamic universe drops it as delisted - a name one session
-    behind is a feed lag, not an ended history - and no warning names it.
-    """
     inputs, price_panel, program = window
     dynamic = SignalPanelInputs(
         **{

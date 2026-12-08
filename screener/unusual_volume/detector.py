@@ -1,16 +1,3 @@
-"""Per-bar volume-anomaly detector.
-
-For a given as-of date, computes RVOL across multiple windows, a 90-day
-volume Z-score, and the 252-day percentile rank, then emits one ``Event``
-per ticker that crosses the configured thresholds. Direction (BUYING /
-SELLING / CHURN / REVERSAL) and strength (MODERATE / HIGH / EXTREME) are
-attached via ``classify``.
-
-The detector is deliberately decoupled from data loading and India delivery
-overlays — those live in ``cli`` / ``delivery``. This module only sees a
-``pd.DataFrame`` of OHLCV per ticker.
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -23,7 +10,6 @@ from screener.symbols import normalize_symbol
 
 from .classify import Direction, Strength, classify_direction, classify_strength
 
-# Threshold tiers — moderate is the entry filter; the others stamp strength.
 DEFAULT_MIN_RVOL = 2.0
 DEFAULT_MIN_Z = 2.0
 HIGH_RVOL = 3.0
@@ -47,7 +33,6 @@ class Event(BaseModel):
     pct_rank_252d: float
     direction: Direction
     strength: Strength
-    # India-only — populated by the delivery overlay, default None elsewhere.
     delivery_qty: float | None = None
     delivery_pct: float | None = None
     delivery_rvol: float | None = None
@@ -55,11 +40,8 @@ class Event(BaseModel):
     sector: str | None = None
     market_cap: float | None = None
     notes: str = ""
-    # Build-up overlay — populated by buildup.scan_buildups, default None.
     buildup_score: float | None = None
     buildup_flags: list[str] = Field(default_factory=list)
-    # India micro-structure overlays — populated by the delivery / option-chain
-    # / FII-DII / pledge overlays, default None elsewhere.
     delivery_pct_last: float | None = None
     delivery_trend: float | None = None
     delivery_spike: float | None = None
@@ -80,11 +62,6 @@ class Event(BaseModel):
 
 
 def bars_on_or_before_as_of(bars: pd.DataFrame | None, as_of: date) -> pd.DataFrame:
-    """Return a date-sorted copy of ``bars`` clipped to rows on/before ``as_of``.
-
-    Handles a missing/None frame and normalizes a ``date`` column into a
-    ``DatetimeIndex``; returns an empty frame when there is no usable index.
-    """
     if bars is None or bars.empty:
         return pd.DataFrame()
     df = bars.copy()
@@ -97,12 +74,6 @@ def bars_on_or_before_as_of(bars: pd.DataFrame | None, as_of: date) -> pd.DataFr
 
 
 def _rolling_pct_rank(series: pd.Series, window: int) -> pd.Series:
-    """For each row, return the percentile rank of the row's value within
-    its trailing ``window`` of observations (last value inclusive).
-
-    ``method="max"`` counts ties as at-or-below, the same ``<=`` share a
-    per-window Python callback computed about 90x slower.
-    """
     s = series.astype(float)
     return s.rolling(window, min_periods=window).rank(method="max", pct=True)
 
@@ -120,13 +91,6 @@ def detect_ticker(
     min_rvol: float = DEFAULT_MIN_RVOL,
     min_z: float = DEFAULT_MIN_Z,
 ) -> Event | None:
-    """Return an ``Event`` for ``symbol`` on ``as_of`` if it crosses thresholds.
-
-    ``bars`` must be a DataFrame with a DatetimeIndex (or a ``date`` column)
-    and lower-case OHLCV columns. Thresholds are evaluated on the bar at
-    ``as_of`` (or the last bar on/before it if ``as_of`` is a non-trading
-    day).
-    """
     df = bars_on_or_before_as_of(bars, as_of)
     if df.empty:
         return None
@@ -140,8 +104,6 @@ def detect_ticker(
     std_90 = vol.rolling(90, min_periods=90).std(ddof=0)
     pct_rank_252 = _rolling_pct_rank(vol, 252)
 
-    # Use prior-bar averages so the spike day isn't included in its own mean —
-    # this matches how RVOL is conventionally read.
     sma_5_prev = sma_5.shift(1)
     sma_20_prev = sma_20.shift(1)
     sma_50_prev = sma_50.shift(1)
@@ -152,7 +114,6 @@ def detect_ticker(
     last = df.iloc[-1]
     last_ts = df.index[-1]
     if last_ts != as_of_ts and (as_of_ts - last_ts).days > 7:
-        # No bar within the last week of the as-of date — skip.
         return None
 
     v = float(last["volume"])
@@ -177,9 +138,6 @@ def detect_ticker(
         else float("nan")
     )
 
-    # Threshold check: the strongest of (rvol_20, rvol_5, z) decides whether
-    # we emit. Strength is computed from the (rvol_20, z) pair so the
-    # short-term burst alone can't tag EXTREME.
     rvol_for_emit = max(
         rvol_20 if not np.isnan(rvol_20) else 0.0,
         rvol_5 if not np.isnan(rvol_5) else 0.0,
@@ -224,11 +182,6 @@ def detect_market(
     min_rvol: float = DEFAULT_MIN_RVOL,
     min_z: float = DEFAULT_MIN_Z,
 ) -> list[Event]:
-    """Run ``detect_ticker`` across every symbol and return the surviving events.
-
-    Caller is expected to have already applied universe filters; this function
-    just runs the math.
-    """
     out: list[Event] = []
     for sym, df in bars_by_symbol.items():
         if df is None or df.empty:

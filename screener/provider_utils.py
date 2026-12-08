@@ -1,5 +1,3 @@
-"""Shared utilities for fundamental data providers."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -17,7 +15,6 @@ def fmp_get(
     timeout: float = fmp.DEFAULT_TIMEOUT,
     headers: Mapping[str, str] | None = None,
 ) -> Any:
-    """Shared FMP client request."""
     resolved_headers = fmp.DEFAULT_HEADERS if headers is None else headers
     client = fmp.FmpClient(
         api_key,

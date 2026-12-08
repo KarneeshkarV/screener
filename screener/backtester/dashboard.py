@@ -1,5 +1,3 @@
-"""Static dashboard rendering for rolling backtest results."""
-
 from __future__ import annotations
 
 import html
@@ -38,13 +36,10 @@ def _normalise_curve(curve: pd.Series, name: str) -> pd.DataFrame:
 
 
 def dashboard_frames(result: BacktestResult) -> dict[str, pd.DataFrame]:
-    """Return the data frames used by the dashboard charts and tables."""
     equity = _normalise_curve(result.equity_curve, "equity")
     benchmark = _normalise_curve(result.benchmark_curve, "benchmark")
     curves = pd.merge(equity, benchmark, on="date", how="outer").sort_values("date")
     if not curves.empty:
-        # Guard against an all-NaN column or a zero/NaN first value: dividing
-        # by it would emit inf/NaN curves (or raise IndexError on dropna()).
         equity_valid = curves["equity"].dropna()
         benchmark_valid = curves["benchmark"].dropna()
         first_equity = float(equity_valid.iloc[0]) if not equity_valid.empty else 0.0
@@ -72,7 +67,6 @@ def dashboard_frames(result: BacktestResult) -> dict[str, pd.DataFrame]:
     if not equity.empty:
         daily_equity = equity.set_index("date")["equity"]
         monthly_equity = daily_equity.resample("ME").last()
-        # The first month's base is the starting equity, not a prior month-end.
         base = monthly_equity.shift(1)
         base.iloc[0] = daily_equity.iloc[0]
         monthly = (
@@ -105,7 +99,6 @@ def _chart_card(title: str, chart: str) -> str:
 
 
 def _count_axis(option: dict[str, Any]) -> dict[str, Any]:
-    """Whole-number value axis so small counts never get repeated fractional ticks."""
     option["yAxis"]["minInterval"] = 1
     return option
 
@@ -127,7 +120,6 @@ def table_html(df: pd.DataFrame, table_id: str, limit: int = 250) -> str:
 
 
 def metric_cards(result: BacktestResult) -> str:
-    """Render every shared result-view row as an HTML metric card."""
     return "".join(
         f'<article class="metric"><span>{html.escape(row.label)}</span>'
         f"<strong>{html.escape(row.formatted)}</strong></article>"
@@ -153,7 +145,6 @@ main {
 
 
 def render_dashboard(result: BacktestResult, output_dir: str | Path) -> Path:
-    """Render a self-contained HTML dashboard and return its path."""
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -362,7 +353,6 @@ def render_dashboard(result: BacktestResult, output_dir: str | Path) -> Path:
 
 
 def serve_dashboard(path: str | Path, port: int) -> None:
-    """Serve the dashboard directory until interrupted."""
     dashboard_path = Path(path).resolve()
 
     def handler(*args, **kwargs):

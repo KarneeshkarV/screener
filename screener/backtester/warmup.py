@@ -1,5 +1,3 @@
-"""Warmup-window arithmetic shared by backtest engines."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -8,7 +6,6 @@ from screener.backtester.metrics import periods_per_year_for_interval
 
 
 def _warmup_days_for_interval(lookback: int, interval: str) -> int:
-    """Return calendar days for the shared ``3 * lookback + 30`` warmup."""
     warmup_bars = lookback * 3 + 30
     if interval == "1d":
         return max(warmup_bars, 365)

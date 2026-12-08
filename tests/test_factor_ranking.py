@@ -1,13 +1,3 @@
-"""Core test: a ``rank_score`` column overrides dollar-volume candidate ranking.
-
-The rolling backtester historically ranks same-day entry candidates by signal-day
-dollar volume. Factor portfolios instead need cross-sectional factor ranking, so
-``screener.backtester.rolling`` now ranks by a ``rank_score`` column when one is
-present in the prepared bars. This test pins that override: the two tickers are
-built so dollar-volume ordering and ``rank_score`` ordering DISAGREE, and only one
-slot is available, so whichever ranks first is the only one that trades.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -44,9 +34,9 @@ def _cfg() -> BacktestConfig:
         market="us",
         as_of=_INDEX[-1].date(),
         hold=3,
-        top=1,  # single slot -> only the top-ranked candidate ever trades
+        top=1,
         strategy_name=None,
-        entry_expr="close > 0",  # always eligible
+        entry_expr="close > 0",
         exit_expr=None,
         stop_loss=None,
         take_profit=None,
@@ -62,8 +52,6 @@ def _cfg() -> BacktestConfig:
 
 
 def test_rank_score_overrides_dollar_volume(monkeypatch) -> None:
-    # HIVOL_LOSCORE has the larger dollar volume but the LOWER factor score, so
-    # the legacy ranker would pick it; the factor ranker must pick the other.
     data = {
         "LOWVOL_HISCORE": _frame(100.0, volume=10_000.0, score=9.0),
         "HIVOL_LOSCORE": _frame(100.0, volume=999_000.0, score=1.0),
@@ -77,7 +65,6 @@ def test_rank_score_overrides_dollar_volume(monkeypatch) -> None:
     )
     traded = {t.ticker for t in result.trades}
     assert traded == {"LOWVOL_HISCORE"}, traded
-    # Every recorded selection ranked the high-score name first.
     assert all(t.ticker == "LOWVOL_HISCORE" for t in result.trades)
 
     seen: list[tuple[tuple[str, ...], str]] = []
@@ -112,8 +99,6 @@ def test_all_nan_rank_scores_select_nothing() -> None:
 
 
 def test_no_rank_score_keeps_dollar_volume_ranking() -> None:
-    # Same prices, NO score column anywhere -> legacy dollar-volume ordering
-    # picks the high-volume name.
     data = {
         "LOWVOL": _frame(100.0, volume=10_000.0, score=None),
         "HIVOL": _frame(100.0, volume=999_000.0, score=None),
@@ -130,9 +115,6 @@ def test_no_rank_score_keeps_dollar_volume_ranking() -> None:
 
 
 def test_equal_rank_score_breaks_tie_by_dollar_volume() -> None:
-    # Two names share the SAME factor score, so the cross-sectional ordering is a
-    # tie; it must resolve by signal-day dollar volume (liquidity) rather than by
-    # arbitrary universe/column order. The high-volume name should win the slot.
     data = {
         "TIE_LOWVOL": _frame(100.0, volume=10_000.0, score=5.0),
         "TIE_HIVOL": _frame(100.0, volume=999_000.0, score=5.0),
@@ -149,10 +131,6 @@ def test_equal_rank_score_breaks_tie_by_dollar_volume() -> None:
 
 
 def test_mixed_universe_missing_rank_score_warns() -> None:
-    # Factor ranking is active (one name carries a score), but another candidate
-    # lacks the column entirely. That name is silently excluded from selection;
-    # the run must surface a warning naming it rather than dropping it without
-    # trace.
     data = {
         "HAS_SCORE": _frame(100.0, volume=10_000.0, score=9.0),
         "NO_SCORE": _frame(100.0, volume=999_000.0, score=None),
@@ -165,7 +143,6 @@ def test_mixed_universe_missing_rank_score_warns() -> None:
         start_date=_INDEX[0].date(),
         end_date=_INDEX[-1].date(),
     )
-    # Only the scored name is selectable.
     assert {t.ticker for t in result.trades} == {"HAS_SCORE"}
     assert any("rank_score" in w and "NO_SCORE" in w for w in result.warnings), (
         result.warnings

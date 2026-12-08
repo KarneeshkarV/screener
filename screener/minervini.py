@@ -1,5 +1,3 @@
-"""Mark Minervini Trend Template screening helpers."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -46,7 +44,6 @@ class MinerviniRow:
 
 
 def required_history_bars() -> int:
-    """Bars needed for 52-week range, 200-day SMA, and 1-month SMA trend."""
     return 253
 
 
@@ -55,7 +52,6 @@ def add_rs_rank_column(
     *,
     mask_rank_reference: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
 ) -> dict[str, pd.DataFrame]:
-    """Add 12-month relative-strength percentile, 0-100, across the universe."""
     usable = {
         symbol: bars
         for symbol, bars in bars_by_symbol.items()
@@ -63,9 +59,6 @@ def add_rs_rank_column(
     }
     ranks = relative_strength_rank(
         {symbol: bars["close"] for symbol, bars in usable.items()},
-        # Volume is what separates a dormant shell the vendor carries forward
-        # from a thinly traded real name, and rs_rank is a percentile, so a
-        # shell that scores also displaces. Pass it wherever the frame has it.
         volumes_by_symbol={
             symbol: bars["volume"]
             for symbol, bars in usable.items()
@@ -96,7 +89,6 @@ def prepare_backtest_frames(
     *,
     mask_rank_reference: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
 ) -> dict[str, pd.DataFrame]:
-    """Prepare Minervini indicators without ranking out-of-membership stocks."""
     return add_rs_rank_column(bars_by_symbol, mask_rank_reference=mask_rank_reference)
 
 

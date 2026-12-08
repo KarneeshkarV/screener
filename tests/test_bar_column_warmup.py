@@ -1,12 +1,3 @@
-"""A declared bar column carries its warm-up into the strategy's lookback.
-
-The entry/exit AST cannot reveal how much history a derived column needs: an
-expression naming ``bb_upper`` looks like a one-bar ``crossover`` while the
-column behind it is a 350-bar Bollinger band. These tests pin that each recipe
-declares its warm-up and that ``register_expression_strategy`` folds the
-largest declaration into ``required_lookback``.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -45,7 +36,6 @@ def _ast_lookback(spec: ExpressionStrategySpec) -> int:
 
 @pytest.fixture
 def scratch_registry(monkeypatch: pytest.MonkeyPatch) -> Registry:
-    """An empty registry, so a test registration cannot leak into the real one."""
     fresh: Registry = Registry("strategy")
     monkeypatch.setattr(spec_module, "registry", fresh)
     return fresh
@@ -53,12 +43,6 @@ def scratch_registry(monkeypatch: pytest.MonkeyPatch) -> Registry:
 
 @pytest.mark.parametrize("name", sorted(_expression_specs_with_columns()))
 def test_spec_lookback_covers_its_bar_columns(name: str) -> None:
-    """The declared floor covers the columns; the AST floor is added by callers.
-
-    ``prepare_strategy_bars`` hands its floor back for the caller to combine
-    with the expression's own (``max(lookback, strategy_lookback)``), so the
-    spec only owns what the AST cannot see.
-    """
     spec = _expression_specs_with_columns()[name]
     assert spec.required_lookback is not None, f"{name}: no required_lookback"
     assert spec.required_lookback() >= bar_columns_lookback(spec.bar_columns)
@@ -67,7 +51,6 @@ def test_spec_lookback_covers_its_bar_columns(name: str) -> None:
 
 
 def test_bb_breakout_lookback_reaches_the_bollinger_window() -> None:
-    """The regression this guards: a 350-bar column behind a 1-bar crossover."""
     spec = _expression_specs_with_columns()["bb_breakout"]
     assert _ast_lookback(spec) == 1
     assert spec.required_lookback() == 350
@@ -117,7 +100,6 @@ def test_declared_lookback_and_columns_take_the_larger(
 
 
 def test_bar_column_lookback_matches_when_the_column_turns_valid() -> None:
-    """The declared warm-up is not smaller than the recipe's real NaN run."""
     n = 800
     rng = np.random.default_rng(0)
     close = 100 + np.cumsum(rng.normal(0, 1, n))
@@ -151,7 +133,6 @@ def test_negative_lookback_is_rejected() -> None:
 
 
 def test_every_recipe_declares_a_warm_up() -> None:
-    """No public recipe ships undecorated - the failure mode is silent."""
     recipes = {
         name: value
         for name, value in vars(_cols).items()
@@ -166,7 +147,6 @@ def test_every_recipe_declares_a_warm_up() -> None:
 def test_bar_columns_and_prepare_bars_together_are_rejected(
     scratch_registry: Registry,
 ) -> None:
-    """The two consumers would disagree about which prep actually ran."""
 
     @bar_column(3)
     def mid(bars: pd.DataFrame) -> pd.Series:

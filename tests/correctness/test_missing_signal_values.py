@@ -1,5 +1,3 @@
-"""Unknown expression operands must never invent an entry or exit signal."""
-
 from __future__ import annotations
 
 import numpy as np

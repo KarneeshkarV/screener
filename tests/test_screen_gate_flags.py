@@ -1,12 +1,3 @@
-"""The screen's gate flags reach the candidate layer, or are refused.
-
-The flags themselves are pinned for parity with the backtest in
-``tests/correctness/test_screen_backtest_reconciliation.py``. What is pinned
-here is the wiring on the screen's own side: a flag typed on the command line
-has to arrive at the gates, and a flag that this run cannot honour has to be
-refused rather than ignored.
-"""
-
 from __future__ import annotations
 
 import pytest
@@ -41,9 +32,6 @@ class TestTypedFlagsReachTheGates:
         assert gates.min_score == 80.0
 
     def test_an_untyped_flag_leaves_the_market_floor_standing(self) -> None:
-        # Nothing typed means the venue minimum, which is what the backtest
-        # would have applied. A screen with no floor names penny stocks no
-        # backtest would have entered.
         gates = resolve_screen_gates(_strategy(), market="india")
 
         assert gates.min_price == 10.0
@@ -75,9 +63,6 @@ class TestRefusals:
     def test_a_gate_flag_is_refused_on_a_filters_only_criterion(
         self, flag: str, value: str
     ) -> None:
-        # ``dividend`` names TradingView filters and no strategy, so
-        # there is no bar rule for a gate to gate. Accepting the flag quietly
-        # would return a result that ignored it with nothing to say so.
         result = CliRunner().invoke(cli, ["screen", "-c", "dividend", flag, value])
 
         assert result.exit_code != 0
@@ -92,8 +77,6 @@ class TestRefusals:
         assert "--interval" in result.output
 
     def test_an_intraday_interval_is_refused_with_an_earnings_blackout(self) -> None:
-        # A blackout suppresses whole calendar days, which has no intraday
-        # meaning. Running anyway would apply it to the wrong bars.
         request = ScreenRequest(
             market="india",
             criteria_names=("breakout",),
@@ -118,8 +101,6 @@ class TestRefusals:
 
 
 def test_the_api_takes_a_profile_as_the_gates_outright() -> None:
-    # A caller holding the profile a backtest ran with can hand it straight
-    # over, which is the point: screen exactly what the backtest entered.
     from screener.strategies.spec import StrategyProfile
 
     request_gates = StrategyProfile(min_price=123.0, sector_neutral=True)
@@ -129,5 +110,4 @@ def test_the_api_takes_a_profile_as_the_gates_outright() -> None:
 
     assert resolved.min_price == 123.0
     assert resolved.sector_neutral is True
-    # Unset gates still pick up the venue floor, as they do for a declared one.
     assert resolved.min_avg_dollar_volume == 1_000.0

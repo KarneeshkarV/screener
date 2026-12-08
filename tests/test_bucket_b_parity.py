@@ -1,16 +1,3 @@
-"""The converted Bucket B expressions reproduce their original Python bodies.
-
-Stage 3b of ``docs/plans/unify-screen-backtest.md``. These eight strategies
-needed a derived column each, so they are declared with ``bar_columns`` and
-reference those columns by name in the expression. The Pine grammar does not
-grow (plan D10); the column does.
-
-As in Bucket A, each strategy keeps its original function unregistered and
-these tests compare the expression's trades to it. Where a strategy uses the
-numpy EMA, whose warm-up differs from Pine's, the comparison starts after
-warm-up and the direction of the difference is pinned separately.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -28,9 +15,6 @@ from screener.strategies.plugins.supertrend import strat_supertrend
 from screener.strategies.plugins.supertrend_rsi import strat_supertrend_rsi
 from screener.strategies.registry import STRATEGIES
 
-# name -> (reference body, bars before the two sides must agree, high/low band)
-# The band matters: a channel breakout has to clear the bar's own high, so a
-# wide band silently produces zero trades and a vacuous test.
 CASES = {
     "supertrend": (strat_supertrend, 20, 1.5),
     "parabolic_sar": (strat_parabolic_sar, 5, 1.5),
@@ -86,13 +70,11 @@ def test_expression_reproduces_the_original_body(name: str) -> None:
 
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_declared_columns_are_reachable_from_the_expression(name: str) -> None:
-    """The expression's identifiers resolve, so no name is a silent typo."""
     from screener.strategies.spec import resolve_strategy_spec
 
     spec = resolve_strategy_spec(name)
     assert spec is not None
     assert spec.bar_columns, f"{name}: declared no bar_columns"
-    # Evaluating without raising PineNameError is the real assertion.
     trades = STRATEGIES[name](_ohlcv(band=CASES[name][2]))
     assert isinstance(trades, list)
 

@@ -1,5 +1,3 @@
-"""Console, JSON, and HTML reports for optimization results."""
-
 from __future__ import annotations
 
 import html as html_lib
@@ -81,19 +79,10 @@ _REPORT_CSS = """
     .status-neutral td { background: var(--surface-2); }
 """
 
-# Metrics stored as fractions, shown as percentages on chart axes and labels.
 _PERCENT_METRICS = frozenset({"total_return", "cagr", "max_drawdown"})
 
 
 def _json_safe(value: Any) -> Any:
-    """Replace the float values JSON has no syntax for.
-
-    ``json.dumps`` writes ``NaN`` and ``Infinity`` as bare tokens by default,
-    which are not JSON and which strict parsers reject, so a report written
-    that way only loads back in Python. Non-finite floats become null, which
-    is what a missing metric means and what the terminal and HTML renderers
-    already show as "-".
-    """
     if isinstance(value, float):
         if not math.isfinite(value):
             return None
@@ -110,8 +99,6 @@ def _json_default(value: Any) -> Any:
         return value.isoformat()
     if isinstance(value, BaseModel):
         return _json_safe(value.model_dump())
-    # Reached by the numpy scalar types, which are not ``float`` subclasses and
-    # so slip past :func:`_json_safe`.
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -122,12 +109,6 @@ def _json_default(value: Any) -> Any:
 
 
 def write_json_report(data: Any, path: Path | str) -> None:
-    """Write a report payload as JSON that a strict parser will accept.
-
-    :func:`_json_safe` rewrites the non-finite floats first and ``allow_nan``
-    is off behind it, so anything it missed fails loudly here rather than
-    reaching the file as a bare ``NaN`` token no strict parser accepts.
-    """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
@@ -136,7 +117,6 @@ def write_json_report(data: Any, path: Path | str) -> None:
 
 
 def _print_table(table: Table, console: Console) -> None:
-    """Use the shared bounded table primitive when an agent drives the CLI."""
     if agentio.is_agent_mode():
         agentio.render_table(table, console)
     else:
@@ -144,7 +124,6 @@ def _print_table(table: Table, console: Console) -> None:
 
 
 def format_unsigned_pct(value: Any) -> str:
-    """Format a non-negative fraction (e.g. a probability) as ``80.00%``."""
     if is_missing(value):
         return "-"
     number = float(value)
@@ -254,7 +233,6 @@ def _callout(text: str) -> str:
 
 
 def _sign_status(value: Any) -> str | None:
-    """Good/critical/neutral by sign; None for missing or non-numeric values."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
     if not math.isfinite(value):
@@ -331,12 +309,6 @@ def _html_table(
 
 
 def write_research_html_report(data: Mapping[str, Any], path: Path | str) -> None:
-    """Combined single-page research report (config / grid / WF / MC).
-
-    Renders on the shared Slate theme: one ``.panel`` per section, status-tinted
-    rows via token classes, and ECharts charts for the top grid combos and the
-    per-window out-of-sample metric.
-    """
     title = "Research Report"
     config = data.get("config") or {}
     grid = data.get("grid") or {}
@@ -427,7 +399,6 @@ def write_research_html_report(data: Mapping[str, Any], path: Path | str) -> Non
         grid_rows,
     )
 
-    # Results arrive in rank order from the grid, so the top 20 are the first 20.
     top_combos = grid_results[:20]
     grid_chart = ""
     if top_combos:
@@ -449,8 +420,6 @@ def write_research_html_report(data: Mapping[str, Any], path: Path | str) -> Non
             colors=signed_colors(combo_scores),
             labels=True,
         )
-        # Leave room past the most negative bar so its value label does not
-        # run into the category labels on the left edge.
         scores = [float(v) for v in combo_scores if isinstance(v, int | float)]
         if scores and min(scores) < 0:
             grid_option["xAxis"]["min"] = round(min(scores) * 1.4, 3)

@@ -1,5 +1,3 @@
-"""Dependency-free Black-Scholes pricing, greeks, and IV inversion."""
-
 from __future__ import annotations
 
 from math import erf, exp, log, pi, sqrt
@@ -47,7 +45,6 @@ def black_scholes_price(
     *,
     dividend_yield: float = 0.0,
 ) -> float | None:
-    """Return a European option price, or ``None`` for invalid inputs."""
     ds = _d1_d2(spot, strike, time_years, rate, volatility, dividend_yield)
     if ds is None:
         return None
@@ -69,11 +66,6 @@ def black_scholes_greeks(
     *,
     dividend_yield: float = 0.0,
 ) -> dict[str, float] | None:
-    """Return delta/gamma/theta/vega/rho for a European option.
-
-    Theta is annualized; vega and rho are changes per one absolute unit of
-    volatility/rate. Callers can scale them for display if desired.
-    """
     ds = _d1_d2(spot, strike, time_years, rate, volatility, dividend_yield)
     if ds is None:
         return None
@@ -121,12 +113,6 @@ def implied_volatility(
     tolerance: float = 1e-6,
     max_iterations: int = 100,
 ) -> float | None:
-    """Invert Black-Scholes IV with a bracketed bisection search.
-
-    ``tolerance`` is measured in absolute volatility units. ``None`` is
-    returned when the price does not identify a finite volatility, a bracket
-    cannot be established, or the iteration budget is exhausted.
-    """
     if price <= 0 or spot <= 0 or strike <= 0 or time_years <= 0 or tolerance <= 0:
         return None
     discounted_spot = spot * exp(-dividend_yield * time_years)

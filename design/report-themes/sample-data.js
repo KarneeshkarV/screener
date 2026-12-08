@@ -1,4 +1,3 @@
-// Deterministic sample data shared by every theme mockup (seeded PRNG).
 (function () {
   let s = 42;
   const rnd = () => ((s = (s * 1664525 + 1013904223) % 4294967296) / 4294967296);
@@ -16,7 +15,7 @@
     equity.push(+e.toFixed(2)); benchmark.push(+b.toFixed(2));
     drawdown.push(+((e / peak - 1) * 100).toFixed(2)); i++;
   }
-  const monthly = {}; // {year: [12 monthly % returns or null]}
+  const monthly = {};
   let prev = equity[0], prevKey = dates[0].slice(0, 7);
   dates.forEach((dt, i) => {
     const key = dt.slice(0, 7);

@@ -1,10 +1,3 @@
-"""Public backtester models and engine entry points.
-
-Engine modules are imported only when their entry point is called. This keeps
-lightweight imports such as ``screener.backtester.data`` from initializing the
-CLI/market graph and avoids package-import cycles.
-"""
-
 from __future__ import annotations
 
 from datetime import date

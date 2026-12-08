@@ -1,15 +1,3 @@
-"""Backtest adapter for the shared price-only score layer.
-
-Turns a :class:`screener.factors.PriceScoreSpec` into the ``prepare_bars``
-hook the rolling backtester expects, writing ``rank_score`` (plus the recipe's
-``aux_column`` so entry expressions can gate on the raw value).
-
-This is deliberately the *only* place the backtest path turns a shared recipe
-into ``rank_score``; the screen's counterpart is
-:mod:`screener.scoring.bar_scores`. Both call the same
-:func:`screener.factors.score_bars`, so the two paths cannot drift.
-"""
-
 from __future__ import annotations
 
 import pandas as pd
@@ -19,7 +7,6 @@ from screener.strategies.spec import LookbackFn, PrepareBarsFn, PrepareCtx
 
 
 def make_rank_score_prepare(spec: PriceScoreSpec) -> PrepareBarsFn:
-    """Build a ``prepare_bars`` hook that writes ``rank_score`` from ``spec``."""
 
     def _prepare(ctx: PrepareCtx) -> dict[str, pd.DataFrame]:
         out: dict[str, pd.DataFrame] = {}
@@ -31,8 +18,6 @@ def make_rank_score_prepare(spec: PriceScoreSpec) -> PrepareBarsFn:
             score = score_bars(spec, frame)
             if spec.aux_column:
                 frame[spec.aux_column] = score
-            # NaN stays NaN: rolling_candidates drops NaN rank_score names,
-            # which is exactly the "not enough history -> ineligible" policy.
             frame["rank_score"] = score
             out[tv] = frame
         return out
@@ -41,7 +26,6 @@ def make_rank_score_prepare(spec: PriceScoreSpec) -> PrepareBarsFn:
 
 
 def make_rank_score_lookback(spec: PriceScoreSpec) -> LookbackFn:
-    """Build the ``required_lookback`` callback for ``spec``."""
 
     def _lookback() -> int:
         return spec.required_lookback

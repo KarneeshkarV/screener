@@ -277,7 +277,6 @@ def expression_strategy_names() -> list[str]:
 
 
 def run_one(payload: dict[str, Any]) -> dict[str, Any]:
-    """One market + strategy: rolling backtest, then equity-curve Monte Carlo."""
     configure_fmp_sources()
     market = str(payload["market"])
     strategy = str(payload["strategy"])
@@ -329,7 +328,7 @@ def run_one(payload: dict[str, Any]) -> dict[str, Any]:
                 ruin_threshold=MC_RUIN,
             )
             metrics.update(equity_monte_carlo_metrics(mc))
-        except Exception as exc:  # noqa: BLE001 - keep the realized run
+        except Exception as exc:
             mc_error = f"{type(exc).__name__}: {exc}"
         compact = compact_metrics(metrics)
         record = {
@@ -360,7 +359,7 @@ def run_one(payload: dict[str, Any]) -> dict[str, Any]:
         del prepared
         del result
         gc.collect()
-    except Exception as exc:  # noqa: BLE001 - batch must continue
+    except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
         record = {
             "run_id": run_id,
@@ -592,7 +591,7 @@ def main(argv: list[str] | None = None) -> int:
                 job = futures[future]
                 try:
                     result = future.result()
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     result = {
                         "run_id": run_id_for(job["market"], job["strategy"]),
                         "market": job["market"],

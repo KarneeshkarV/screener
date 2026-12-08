@@ -1,5 +1,3 @@
-"""Offline contracts for market catalogues, source URLs and provider fetch symbols."""
-
 from __future__ import annotations
 
 import json
@@ -288,7 +286,6 @@ def test_us_symbols_use_existing_provider_conversion(member, expected):
 def test_us_fetch_requests_provider_symbols_and_price_benchmark_once():
     members = ["NASDAQ:AAPL", "NYSE:JPM", "AMEX:XYZ", "NYSE:BRK-B", "NYSE:BF-B"]
     data = _legacy_catalogue_data("us", members)
-    # Overlapping groups must not duplicate network requests.
     data["groups"].append(dict(data["groups"][0], id="overlap"))
     catalogue = SectorCatalogue.model_validate(data)
 

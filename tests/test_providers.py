@@ -1,5 +1,3 @@
-"""Unit tests for the CachedProvider seam — offline, no network."""
-
 from __future__ import annotations
 
 import pandas as pd
@@ -41,7 +39,7 @@ def test_fetch_caches_json_on_miss_then_reuses(tmp_path, monkeypatch):
     second = provider.fetch(("k",), fetch)
 
     assert first == {"value": 1}
-    assert second == {"value": 1}  # served from cache, fetch not re-run
+    assert second == {"value": 1}
     assert calls["n"] == 1
 
 
@@ -65,7 +63,6 @@ def test_resilience_failure_is_not_cached_and_second_call_refetches(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
-    # One attempt, no sleep: a raising fetch trips straight to the fallback.
     provider = _json_provider()
     retry = resilience.RetryConfig(attempts=1, base_delay=0.0, jitter=0.0)
 
@@ -103,7 +100,6 @@ def test_stale_json_cache_is_served_on_failure(tmp_path, monkeypatch, caplog):
 
 
 def test_strict_mode_raises_instead_of_serving_stale(tmp_path, monkeypatch):
-    """strict=True trades the availability-first default for fresh-or-error."""
     monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
     provider = _json_provider(ttl=None)
     retry = resilience.RetryConfig(attempts=1, base_delay=0.0, jitter=0.0)
@@ -124,7 +120,6 @@ def test_strict_mode_raises_instead_of_serving_stale(tmp_path, monkeypatch):
 
 
 def test_strict_mode_raises_without_a_cache_entry(tmp_path, monkeypatch):
-    """No stale entry must not quietly degrade strict mode into fallback."""
     monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
     provider = _json_provider()
     retry = resilience.RetryConfig(attempts=1, base_delay=0.0, jitter=0.0)
@@ -132,15 +127,12 @@ def test_strict_mode_raises_without_a_cache_entry(tmp_path, monkeypatch):
     def boom() -> dict:
         raise RuntimeError("provider down")
 
-    # Non-strict keeps the documented fallback behaviour...
     assert provider.fetch(("k",), boom, fallback=None, retry=retry) is None
-    # ...while strict raises even when there is nothing stale to refuse.
     with pytest.raises(StaleDataError):
         provider.fetch(("k",), boom, fallback=None, retry=retry, strict=True)
 
 
 def test_strict_frame_meta_raises_instead_of_serving_stale(tmp_path, monkeypatch):
-    """The scanner's frame_meta kind honours strict like every other kind."""
     monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
     provider = _frame_meta_provider(ttl=None)
     retry = resilience.RetryConfig(attempts=1, base_delay=0.0, jitter=0.0)
@@ -180,19 +172,19 @@ def test_ttl_none_disables_cache(tmp_path, monkeypatch):
 
     provider.fetch(("k",), fetch)
     provider.fetch(("k",), fetch)
-    assert calls["n"] == 2  # ttl=None means never fresh -> always refetch
+    assert calls["n"] == 2
 
 
 def test_per_call_ttl_override(tmp_path, monkeypatch):
     monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
-    provider = _json_provider(ttl=60)  # default would cache
+    provider = _json_provider(ttl=60)
     calls = {"n": 0}
 
     def fetch() -> dict:
         calls["n"] += 1
         return {"value": calls["n"]}
 
-    provider.fetch(("k",), fetch, ttl_seconds=None)  # override: disable cache
+    provider.fetch(("k",), fetch, ttl_seconds=None)
     provider.fetch(("k",), fetch, ttl_seconds=None)
     assert calls["n"] == 2
 
@@ -209,7 +201,7 @@ def test_frame_kind_round_trips_dataframe(tmp_path, monkeypatch):
     first = provider.fetch(("k",), fetch)
     second = provider.fetch(("k",), fetch)
 
-    assert calls["n"] == 1  # second served from parquet cache
+    assert calls["n"] == 1
     assert first.equals(second)
     assert list(first.columns) == ["a", "b"]
 
@@ -237,7 +229,7 @@ def test_frame_meta_kind_round_trips_frame_and_metadata(tmp_path, monkeypatch):
     first_frame, first_meta = provider.fetch(("k",), fetch)
     second_frame, second_meta = provider.fetch(("k",), fetch)
 
-    assert calls["n"] == 1  # second served from the parquet + sidecar pair
+    assert calls["n"] == 1
     assert first_frame.equals(second_frame)
     assert first_meta == second_meta == {"count": 7}
 
@@ -261,9 +253,6 @@ def test_frame_meta_missing_sidecar_forces_a_refetch(tmp_path, monkeypatch):
 
 
 def test_frame_meta_pair_from_two_writes_forces_a_refetch(tmp_path, monkeypatch):
-    # A crash between the two file writes (or two writers that interleave)
-    # leaves the parquet of one fetch next to the sidecar of another. That is
-    # not one entry, so it must be a miss, not a frame with the wrong metadata.
     monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
     provider = _frame_meta_provider()
     calls = {"n": 0}
@@ -276,7 +265,7 @@ def test_frame_meta_pair_from_two_writes_forces_a_refetch(tmp_path, monkeypatch)
     (meta_file,) = (tmp_path / "provider_frame_meta").glob("*.json")
     first_meta = meta_file.read_bytes()
     provider.fetch(("k",), fetch, refresh=True)
-    meta_file.write_bytes(first_meta)  # frame of fetch 2, sidecar of fetch 1
+    meta_file.write_bytes(first_meta)
 
     frame, meta = provider.fetch(("k",), fetch)
     assert calls["n"] == 3
@@ -311,7 +300,7 @@ def test_fake_provider_runs_fetch_without_cache():
         return {"value": calls["n"]}
 
     assert fake.fetch(("k",), fetch) == {"value": 1}
-    assert fake.fetch(("k",), fetch) == {"value": 2}  # no caching
+    assert fake.fetch(("k",), fetch) == {"value": 2}
     assert fake.calls == [(("k",), False), (("k",), False)]
 
 

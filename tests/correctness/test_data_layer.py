@@ -1,17 +1,3 @@
-"""Offline correctness tests for the data-layer transforms.
-
-Covers:
-- tv_to_yf symbol mapping
-- _normalize_frame: split_factor derivation, NaN-OHLCV drop, dedupe-by-date
-  keep-last, tz-naive index, column renaming, dividend handling
-- _naive_normalized_index: tz-stripping and midnight normalisation
-- _load_cached: re-drops NaN-OHLCV rows on cache hit
-- NSE fetch.py: _parse_bhavcopy_date dayfirst, fetch_cash_bhavcopy EQ filter,
-  fetch_fo_bhavcopy STF filter, near_month_oi aggregation
-
-No network calls are made anywhere in this file.
-"""
-
 from __future__ import annotations
 
 import io
@@ -41,8 +27,6 @@ from screener.operator.fetch import (
     near_month_oi,
 )
 
-# ─── helpers ────────────────────────────────────────────────────────────────
-
 
 def _make_raw_df(
     dates: list[str],
@@ -50,7 +34,6 @@ def _make_raw_df(
     splits: list[float] | None = None,
     dividends: list[float] | None = None,
 ) -> pd.DataFrame:
-    """Build a raw (pre-normalise) DataFrame mimicking yfinance output."""
     idx = pd.DatetimeIndex(dates)
     opens, highs, lows, closes, vols = zip(*ohlcv)
     data: dict = {
@@ -67,12 +50,7 @@ def _make_raw_df(
     return pd.DataFrame(data, index=idx)
 
 
-# ─── tv_to_yf ───────────────────────────────────────────────────────────────
-
-
 class TestTvToYf:
-    """Test the TradingView → yfinance symbol translation table."""
-
     def test_nse_prefix_india(self):
         assert tv_to_yf("NSE:RELIANCE", "india") == "RELIANCE.NS"
 
@@ -83,44 +61,31 @@ class TestTvToYf:
         assert tv_to_yf("NASDAQ:AAPL", "us") == "AAPL"
 
     def test_bare_symbol_us(self):
-        # No ":" and no ".", market=us → returned as-is (uppercased).
         assert tv_to_yf("AAPL", "us") == "AAPL"
 
     def test_bare_symbol_india_gets_ns_suffix(self):
-        # No ":" and no "." with india market → appends .NS
         assert tv_to_yf("RELIANCE", "india") == "RELIANCE.NS"
 
     def test_already_ns_suffix_unchanged(self):
-        # Has a "." → market suffix branch skipped → returned uppercased
         assert tv_to_yf("RELIANCE.NS", "india") == "RELIANCE.NS"
 
     def test_strip_and_upper(self):
-        # Leading/trailing whitespace + lowercase → normalised
         assert tv_to_yf(" aapl ", "us") == "AAPL"
 
     def test_unknown_exchange_strips_prefix(self):
-        # Exchange not NSE/BSE → just returns the part after ":"
         assert tv_to_yf("NASDAQ:TSLA", "india") == "TSLA"
 
     def test_bse_prefix_us_market(self):
-        # BSE is always .BO regardless of market parameter
         assert tv_to_yf("BSE:WIPRO", "us") == "WIPRO.BO"
 
     def test_nse_prefix_us_market(self):
-        # NSE is always .NS regardless of market parameter
         assert tv_to_yf("NSE:INFY", "us") == "INFY.NS"
 
     def test_bare_with_dot_india_unchanged(self):
-        # Has a "." already (e.g. "RELIANCE.BO") → market branch not entered
         assert tv_to_yf("RELIANCE.BO", "india") == "RELIANCE.BO"
 
 
-# ─── _normalize_frame: column rename / keep ──────────────────────────────────
-
-
 class TestNormalizeFrameColumns:
-    """Column rename, keep subset, and empty-input handling."""
-
     def test_lowercase_rename(self):
         df = _make_raw_df(
             ["2024-01-02", "2024-01-03"],
@@ -194,7 +159,6 @@ class TestNormalizeFrameColumns:
         assert list(out.columns) == OHLCV_COLUMNS
 
     def test_multiindex_columns_droplevel(self):
-        """yfinance multi-ticker download returns MultiIndex; normalize drops level."""
         dates = pd.DatetimeIndex(["2024-01-02", "2024-01-03"])
         arrays = [
             ["Open", "High", "Low", "Close", "Volume"],
@@ -211,21 +175,7 @@ class TestNormalizeFrameColumns:
         assert "open" in out.columns
 
 
-# ─── _normalize_frame: split_factor derivation ───────────────────────────────
-
-
 class TestNormalizeFrameSplitFactor:
-    """Verify the reverse-cumulative split_factor column logic.
-
-    The formula in _normalize_frame (line ~219):
-        factor = splits.replace(0,1)[::-1].cumprod()[::-1].shift(-1).fillna(1)
-
-    This gives the *back-adjustment multiplier* that would need to be applied
-    to historical bars to make them split-adjusted relative to the present.
-    Bars BEFORE a 2:1 split get factor 2; the bar ON which the split occurs
-    and bars after get factor 1 (they are already in post-split units).
-    """
-
     def _make_split_df(self, splits: list[float]) -> pd.DataFrame:
         n = len(splits)
         dates = pd.bdate_range("2024-01-02", periods=n)
@@ -250,57 +200,36 @@ class TestNormalizeFrameSplitFactor:
         )
 
     def test_single_split_2_at_index_2(self):
-        """2:1 split on bar 2 → bars 0 and 1 get factor 2, bars 2,3,4 get factor 1."""
-        # splits[2]=2.0, rest 0
         df = self._make_split_df([0.0, 0.0, 2.0, 0.0, 0.0])
         out = _normalize_frame(df, source_adjustment="unadjusted")
         expected = [2.0, 2.0, 1.0, 1.0, 1.0]
         np.testing.assert_array_equal(out["split_factor"].values, expected)
 
     def test_double_split_compounds(self):
-        """Two splits: 2:1 at bar 1, 3:1 at bar 3.
-
-        Working (reversed cumprod then shift(-1)):
-          splits       = [0, 2, 0, 3, 0]
-          replace 0→1  = [1, 2, 1, 3, 1]
-          reversed     = [1, 3, 1, 2, 1]
-          cumprod      = [1, 3, 3, 6, 6]
-          un-reverse   = [6, 6, 3, 3, 1]
-          shift(-1)    = [6, 3, 3, 1, NaN]
-          fillna(1)    = [6, 3, 3, 1, 1]
-        """
         df = self._make_split_df([0.0, 2.0, 0.0, 3.0, 0.0])
         out = _normalize_frame(df, source_adjustment="unadjusted")
         expected = [6.0, 3.0, 3.0, 1.0, 1.0]
         np.testing.assert_array_equal(out["split_factor"].values, expected)
 
     def test_split_at_first_bar(self):
-        """Split on bar 0 → shift(-1) moves it, bar 0 itself gets factor 1."""
         df = self._make_split_df([2.0, 0.0, 0.0])
         out = _normalize_frame(df, source_adjustment="unadjusted")
-        # replace 0→1: [2,1,1]; reversed: [1,1,2]; cumprod: [1,1,2];
-        # un-reverse: [2,1,1]; shift(-1): [1,1,NaN]; fillna: [1,1,1]
         expected = [1.0, 1.0, 1.0]
         np.testing.assert_array_equal(out["split_factor"].values, expected)
 
     def test_split_at_last_bar(self):
-        """Split on last bar → the shift makes all pre-bars adjusted."""
         df = self._make_split_df([0.0, 0.0, 2.0])
         out = _normalize_frame(df, source_adjustment="unadjusted")
-        # replace: [1,1,2]; rev: [2,1,1]; cumprod: [2,2,2];
-        # un-rev: [2,2,2]; shift(-1): [2,2,NaN]; fillna: [2,2,1]
         expected = [2.0, 2.0, 1.0]
         np.testing.assert_array_equal(out["split_factor"].values, expected)
 
     def test_stock_splits_column_preserved(self):
-        """The raw stock_splits column is also kept in the output."""
         df = self._make_split_df([0.0, 2.0, 0.0])
         out = _normalize_frame(df)
         assert "stock_splits" in out.columns
         np.testing.assert_array_equal(out["stock_splits"].values, [0.0, 2.0, 0.0])
 
     def test_no_stock_splits_column_no_split_factor(self):
-        """Without a Stock Splits column, split_factor is absent."""
         df = _make_raw_df(
             ["2024-01-02", "2024-01-03"],
             [(100, 102, 99, 101, 1000), (101, 103, 100, 102, 1100)],
@@ -309,22 +238,13 @@ class TestNormalizeFrameSplitFactor:
         assert "split_factor" not in out.columns
 
     def test_normalize_does_not_apply_split_to_ohlc(self):
-        """_normalize_frame stores split_factor but does NOT back-adjust OHLC.
-
-        The close values in the output should be exactly the input close values
-        — adjustment happens elsewhere (auto_adjust in yfinance or downstream).
-        """
         df = self._make_split_df([0.0, 0.0, 2.0, 0.0, 0.0])
         out = _normalize_frame(df)
         np.testing.assert_array_equal(out["close"].values, [101.0] * 5)
 
 
-# ─── _normalize_frame: dividend handling ────────────────────────────────────
-
-
 class TestNormalizeFrameDividend:
     def test_dividends_column_renamed_fillna(self):
-        """'Dividends' (yfinance spelling) → 'dividend', NaN → 0."""
         dates = pd.bdate_range("2024-01-02", periods=3)
         df = pd.DataFrame(
             {
@@ -339,11 +259,10 @@ class TestNormalizeFrameDividend:
         )
         out = _normalize_frame(df)
         assert "dividend" in out.columns
-        assert out["dividend"].iloc[1] == 0.0  # NaN was filled
+        assert out["dividend"].iloc[1] == 0.0
         assert out["dividend"].iloc[2] == 1.5
 
     def test_dividend_column_lowercase_preserved(self):
-        """If input already has lowercase 'dividend', it is still kept."""
         dates = pd.bdate_range("2024-01-02", periods=2)
         df = pd.DataFrame(
             {
@@ -361,12 +280,7 @@ class TestNormalizeFrameDividend:
         assert out["dividend"].iloc[1] == 0.0
 
 
-# ─── _normalize_frame: NaN-OHLCV drop ───────────────────────────────────────
-
-
 class TestNormalizeFrameNanDrop:
-    """Bars where any OHLCV column is NaN must be dropped."""
-
     def test_nan_close_dropped(self):
         dates = pd.bdate_range("2024-01-02", periods=4)
         df = pd.DataFrame(
@@ -407,14 +321,8 @@ class TestNormalizeFrameNanDrop:
         assert len(out) == 3
 
 
-# ─── _normalize_frame: dedupe by date, keep last ────────────────────────────
-
-
 class TestNormalizeFrameDedupe:
-    """Duplicate index dates: last row wins."""
-
     def test_duplicate_date_keeps_last(self):
-        # Two rows for 2024-01-02; second row has close=999 — that must survive
         idx = pd.DatetimeIndex(["2024-01-02", "2024-01-02", "2024-01-03"])
         df = pd.DataFrame(
             {
@@ -439,12 +347,7 @@ class TestNormalizeFrameDedupe:
         assert len(out) == 3
 
 
-# ─── _normalize_frame: tz-naive index ───────────────────────────────────────
-
-
 class TestNormalizeFrameIndex:
-    """Output index must always be tz-naive."""
-
     def test_tz_aware_index_stripped(self):
         tz_idx = pd.DatetimeIndex(["2024-01-02", "2024-01-03"]).tz_localize("UTC")
         df = pd.DataFrame(
@@ -477,7 +380,6 @@ class TestNormalizeFrameIndex:
         assert isinstance(out.index, pd.DatetimeIndex)
 
     def test_index_normalised_to_midnight(self):
-        """Even non-midnight timestamps are rounded down to 00:00."""
         idx = pd.DatetimeIndex(["2024-01-02T10:30:00", "2024-01-03T15:00:00"])
         df = pd.DataFrame(
             {
@@ -492,9 +394,6 @@ class TestNormalizeFrameIndex:
         out = _normalize_frame(df)
         for ts in out.index:
             assert ts.hour == 0 and ts.minute == 0 and ts.second == 0
-
-
-# ─── _naive_normalized_index ────────────────────────────────────────────────
 
 
 class TestNaiveNormalizedIndex:
@@ -520,9 +419,6 @@ class TestNaiveNormalizedIndex:
         assert result[0].hour == 0
 
 
-# ─── _empty_ohlcv_frame ─────────────────────────────────────────────────────
-
-
 class TestEmptyOhlcvFrame:
     def test_columns(self):
         f = _empty_ohlcv_frame()
@@ -537,15 +433,8 @@ class TestEmptyOhlcvFrame:
         assert isinstance(f.index, pd.DatetimeIndex)
 
 
-# ─── _load_cached: re-drops NaN rows ────────────────────────────────────────
-
-
 class TestLoadCached:
-    """_load_cached must drop NaN-OHLCV rows that might have been written by
-    an older cache version, ensuring a cache hit never re-introduces bad bars."""
-
     def test_nan_rows_dropped_on_cache_hit(self, tmp_path):
-        """Write a parquet with a NaN close row; _load_cached must drop it."""
         ticker = "TEST"
         dates = pd.bdate_range("2024-01-02", periods=3)
         df = pd.DataFrame(
@@ -591,17 +480,11 @@ class TestLoadCached:
         assert result.index.tz is None
 
 
-# ─── NSE: _parse_bhavcopy_date ───────────────────────────────────────────────
-
-
 class TestParseBhavcopDate:
-    """_parse_bhavcopy_date uses dayfirst=True so '01-Mar-2024' → 2024-03-01."""
-
     def _df_with_date1(self, raw: str) -> pd.DataFrame:
         return pd.DataFrame({"DATE1": [raw], "SYMBOL": ["RELIANCE"]})
 
     def test_ddmmmyyyy_dayfirst(self):
-        # NSE real format: "01-Mar-2024" — day first, not month first
         df = self._df_with_date1("01-Mar-2024")
         result = _parse_bhavcopy_date(df)
         assert result == date(2024, 3, 1)
@@ -632,12 +515,7 @@ class TestParseBhavcopDate:
         assert result is None
 
 
-# ─── NSE: fetch_cash_bhavcopy EQ filter ─────────────────────────────────────
-
-
 class TestFetchCashBhavcopy:
-    """fetch_cash_bhavcopy should keep only SERIES=='EQ' rows."""
-
     RAW_CSV = (
         "SYMBOL,SERIES,PREV_CLOSE,CLOSE_PRICE,AVG_PRICE,TTL_TRD_QNTY,DELIV_QTY,DELIV_PER,DATE1\n"
         "RELIANCE,EQ,2900.00,2950.00,2925.00,1000000,600000,60.0,01-Mar-2024\n"
@@ -647,7 +525,6 @@ class TestFetchCashBhavcopy:
     )
 
     def _mock_read(self, d):
-        """Return a parsed DataFrame as _read_cash_bhavcopy_raw would."""
         df = pd.read_csv(io.StringIO(self.RAW_CSV))
         df.columns = [c.strip() for c in df.columns]
         for c in df.columns:
@@ -664,7 +541,7 @@ class TestFetchCashBhavcopy:
         symbols = result["SYMBOL"].tolist()
         assert "RELIANCE" in symbols
         assert "TCS" in symbols
-        assert len(result) == 2  # BE and N1 rows excluded
+        assert len(result) == 2
 
     def test_numeric_columns_coerced(self):
         from screener.operator.fetch import fetch_cash_bhavcopy
@@ -694,12 +571,7 @@ class TestFetchCashBhavcopy:
             assert col in result.columns
 
 
-# ─── NSE: fetch_fo_bhavcopy STF filter ──────────────────────────────────────
-
-
 class TestFetchFoBhavcopy:
-    """fetch_fo_bhavcopy should keep only FinInstrmTp=='STF' rows (stock futures)."""
-
     RAW_CSV = (
         "TckrSymb,FinInstrmTp,XpryDt,OpnIntrst,SttlmPric\n"
         "RELIANCE,STF,2024-03-28,50000,2950.00\n"
@@ -710,7 +582,6 @@ class TestFetchFoBhavcopy:
     )
 
     def _patch_fo(self, tmp_path):
-        """Write the raw CSV to tmp_path so _fo_cache_path finds it."""
         d = date(2024, 3, 1)
         day_dir = tmp_path / d.isoformat()
         day_dir.mkdir(parents=True, exist_ok=True)
@@ -730,7 +601,7 @@ class TestFetchFoBhavcopy:
             fetch_mod.CACHE_ROOT = orig_cache_root
 
         assert set(result["SYMBOL"].unique()) == {"RELIANCE", "TCS"}
-        assert len(result) == 3  # 2 RELIANCE expiries + 1 TCS
+        assert len(result) == 3
 
     def test_columns_renamed(self, tmp_path):
         from screener.operator import fetch as fetch_mod
@@ -761,13 +632,7 @@ class TestFetchFoBhavcopy:
         assert pd.api.types.is_datetime64_any_dtype(result["EXPIRY"])
 
 
-# ─── near_month_oi aggregation ───────────────────────────────────────────────
-
-
 class TestNearMonthOi:
-    """near_month_oi: first two expiries per symbol → Current_OI, Next_OI,
-    Cumulative_OI."""
-
     def _make_fo_df(self, rows: list[dict]) -> pd.DataFrame:
         df = pd.DataFrame(rows)
         df["EXPIRY"] = pd.to_datetime(df["EXPIRY"])
@@ -796,10 +661,9 @@ class TestNearMonthOi:
         row = result[result["SYMBOL"] == "TCS"].iloc[0]
         assert row["Current_OI"] == 40000
         assert pd.isna(row["Next_OI"])
-        assert row["Cumulative_OI"] == 40000  # NaN treated as 0
+        assert row["Cumulative_OI"] == 40000
 
     def test_three_expiries_only_first_two_used(self):
-        """Third expiry is ignored; only current and next."""
         fo = self._make_fo_df(
             [
                 {"SYMBOL": "INFY", "EXPIRY": "2024-03-28", "OI": 10000},
@@ -829,14 +693,13 @@ class TestNearMonthOi:
         assert b["Cumulative_OI"] == 200
 
     def test_sorted_by_expiry_not_insertion_order(self):
-        """Expiries are sorted ascending, so near-month is always smallest."""
         fo = self._make_fo_df(
             [
-                {"SYMBOL": "X", "EXPIRY": "2024-04-25", "OI": 999},  # far month first
-                {"SYMBOL": "X", "EXPIRY": "2024-03-28", "OI": 100},  # near month second
+                {"SYMBOL": "X", "EXPIRY": "2024-04-25", "OI": 999},
+                {"SYMBOL": "X", "EXPIRY": "2024-03-28", "OI": 100},
             ]
         )
         result = near_month_oi(fo)
         row = result[result["SYMBOL"] == "X"].iloc[0]
-        assert row["Current_OI"] == 100  # near month
-        assert row["Next_OI"] == 999  # far month
+        assert row["Current_OI"] == 100
+        assert row["Next_OI"] == 999

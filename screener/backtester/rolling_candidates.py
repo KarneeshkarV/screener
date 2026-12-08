@@ -1,5 +1,3 @@
-"""Rolling backtest candidate selection."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -11,7 +9,6 @@ import pandas as pd
 
 
 def _preview_warning(symbols: list[str], template: str) -> str:
-    """Format a count plus a stable five-symbol preview for warning messages."""
     preview = ", ".join(sorted(symbols)[:5])
     more = "" if len(symbols) <= 5 else f" (+{len(symbols) - 5} more)"
     return template.format(count=len(symbols), preview=f"{preview}{more}")
@@ -19,14 +16,6 @@ def _preview_warning(symbols: list[str], template: str) -> str:
 
 @dataclass(frozen=True)
 class _RollingCandidateMatrices:
-    """Precomputed per-day matrices for vectorized candidate selection.
-
-    The numpy mirrors (``*_np``, ``row_by_day``, ``col_by_ticker``, ``tickers``)
-    are derived once from the DataFrames so the per-day scan in
-    :func:`_candidate_rows_for_day` runs on raw arrays and integer positions
-    instead of pandas label lookups (``.loc[day]`` / ``.at[day, ticker]``).
-    """
-
     signal_mat: pd.DataFrame
     lookback_ok_mat: pd.DataFrame
     filter_mat: pd.DataFrame | None
@@ -34,12 +23,6 @@ class _RollingCandidateMatrices:
     close_mat: pd.DataFrame
     volume_mat: pd.DataFrame
     bar_idx_mat: pd.DataFrame
-    # Optional cross-sectional factor score. When a strategy's ``prepare_bars``
-    # hook writes a ``rank_score`` column into its bars, candidates on each day
-    # are ranked by this score (descending) instead of by signal-day dollar
-    # volume — turning the backtester into a real factor-portfolio selector.
-    # ``None`` when no ticker carries the column, which preserves the legacy
-    # dollar-volume ranking byte-for-byte.
     rank_score_mat: pd.DataFrame | None
     tickers: tuple[str, ...]
     row_by_day: dict[pd.Timestamp, int]
@@ -51,29 +34,13 @@ class _RollingCandidateMatrices:
     close_np: np.ndarray
     volume_np: np.ndarray
     bar_idx_np: np.ndarray
-    # Numpy mirror of ``rank_score_mat`` (``None`` when no factor scores), kept
-    # aligned column-for-column with the other ``*_np`` arrays.
     rank_score_np: np.ndarray | None
-    # Percentile floor a candidate's ``setup_score`` must clear, on the 0-100
-    # scale. ``None`` disables the gate. It rides on the matrices rather than
-    # on the per-day call so every caller of :func:`_candidate_rows_for_day`
-    # gets the run's gate without having to remember to pass it.
     min_score: float | None = None
-    # Master rows since each ticker's own last bar: 0 on a row the ticker
-    # traded. Built only when ``max_stale_sessions`` is on, so the rolling
-    # engine carries no extra block. See :func:`_bar_age_block`.
     bar_age_np: np.ndarray | None = None
     max_stale_sessions: int = 0
 
 
 def _bar_age_block(bar_idx: np.ndarray) -> np.ndarray:
-    """Master rows since each ticker's own last bar; 0 on a row it has a bar.
-
-    ``bar_idx`` holds each ticker's last bar position at or before the row, so
-    the ticker traded on a row exactly when that position advanced - the same
-    reading :func:`screener.backtester.signal_panel._row_coverage` uses. A
-    column with no bar yet has no age; it gets ``n_days``, older than any cap.
-    """
     n_days = bar_idx.shape[0]
     rows = np.arange(n_days)[:, None]
     fresh = np.empty(bar_idx.shape, dtype=bool)
@@ -87,12 +54,6 @@ def _bar_age_block(bar_idx: np.ndarray) -> np.ndarray:
 def _carry_stale_rows(
     block: np.ndarray, bar_age: np.ndarray, max_stale_sessions: int
 ) -> np.ndarray:
-    """``block`` with each row a ticker missed read off its own last bar.
-
-    Only rows at most ``max_stale_sessions`` past that bar are filled; an older
-    gap keeps what the exact-date alignment gave it (no signal), so a halted or
-    delisted name is not ranked on a price it no longer has.
-    """
     carry = (bar_age > 0) & (bar_age <= max_stale_sessions)
     if not carry.any():
         return block
@@ -104,48 +65,24 @@ def _sector_neutralize_scores(
     rank_score_mat: pd.DataFrame,
     sector_by_tv: dict[str, str],
 ) -> pd.DataFrame:
-    """Z-score ``rank_score`` within each (day, sector) group.
-
-    Vectorized: group the transposed (ticker x day) frame by sector, transform,
-    then transpose back. Working with one grouper over whole ticker rows avoids
-    stacking to a (date, ticker) MultiIndex and grouping on two keys.
-    Population std (ddof=0); sectors with std 0 or a single non-NaN name get
-    neutralized score 0. NaN input scores stay NaN (still ineligible at
-    selection time).
-    """
     if rank_score_mat.empty:
         return rank_score_mat
-    # Map each column to its sector; missing or blank entries fall into UNKNOWN.
     sectors = {
         col: sector_by_tv.get(col) or "UNKNOWN" for col in rank_score_mat.columns
     }
     transposed = rank_score_mat.T
     sector_codes = transposed.index.map(sectors)
-    # The same mean / population-variance / z-score arithmetic as the stacked
-    # frame, but each date column reduces within its own sector group in
-    # ticker order -- the order the stacked groupby summed in.
     mu = transposed.groupby(sector_codes, sort=False).transform("mean")
     centered = transposed - mu
     var = centered.pow(2).groupby(sector_codes, sort=False).transform("mean")
     sigma = var.pow(0.5)
     zscore = centered / sigma
-    # std 0 / single-name / all-equal → 0; preserve NaN inputs.
     zscore = zscore.mask(~(sigma > 0), 0.0)
     zscore = zscore.mask(transposed.isna(), np.nan)
     return zscore.T.reindex(index=rank_score_mat.index, columns=rank_score_mat.columns)
 
 
 def _comparable_ticks(index: pd.Index, like: pd.DatetimeIndex) -> np.ndarray | None:
-    """``index`` as int64 ticks directly comparable with ``like``'s, else None.
-
-    Only a sorted, tz-naive numpy-datetime index of exactly ``like``'s dtype
-    qualifies: then the ticks of both share one unit and one clock, and a
-    plain ``np.searchsorted`` answers what ``Index.get_indexer`` and
-    ``Index.searchsorted`` answer. Those two pay pandas' per-call validation
-    and casting, about 0.1 ms a ticker, which on a 3,000-name screen was a
-    third of the whole candidate build. Anything else (tz-aware, mixed units,
-    unsorted) returns None and the caller keeps the pandas call.
-    """
     if (
         isinstance(index, pd.DatetimeIndex)
         and isinstance(index.dtype, np.dtype)
@@ -157,7 +94,6 @@ def _comparable_ticks(index: pd.Index, like: pd.DatetimeIndex) -> np.ndarray | N
 
 
 def _master_ticks(master_ix: pd.DatetimeIndex) -> np.ndarray | None:
-    """The master calendar's int64 ticks, or None when it has no numpy dtype."""
     if isinstance(master_ix.dtype, np.dtype):
         return master_ix.to_numpy().view("i8")
     return None
@@ -168,7 +104,6 @@ def _exact_positions(
     master_ix: pd.DatetimeIndex,
     master_ticks: np.ndarray | None,
 ) -> np.ndarray:
-    """``index.get_indexer(master_ix)`` for a unique ``index``: -1 where absent."""
     ticks = _comparable_ticks(index, master_ix) if master_ticks is not None else None
     if ticks is None or master_ticks is None:
         return index.get_indexer(master_ix)
@@ -183,7 +118,6 @@ def _last_positions(
     master_ix: pd.DatetimeIndex,
     master_ticks: np.ndarray | None,
 ) -> np.ndarray:
-    """Position of the last bar at or before each master day; -1 before any."""
     ticks = _comparable_ticks(index, master_ix) if master_ticks is not None else None
     if ticks is None or master_ticks is None:
         return index.searchsorted(master_ix, side="right") - 1
@@ -191,13 +125,6 @@ def _last_positions(
 
 
 def _lagged_rolling_means(values: list[np.ndarray], window: int) -> list[np.ndarray]:
-    """``Series(v).shift(1).rolling(window, min_periods=window).mean()`` per array.
-
-    One rolling call over the arrays stacked as columns rather than one per
-    array: the per-call overhead was most of the cost on a wide universe.
-    Columns roll independently and the padding sits after each array's end, so
-    every value, NaN included, is bit-identical to the per-array call.
-    """
     if not values:
         return []
     padded = np.full((max(len(v) for v in values), len(values)), np.nan)
@@ -214,13 +141,6 @@ def _lagged_rolling_means(values: list[np.ndarray], window: int) -> list[np.ndar
 
 
 def _float_values(column: pd.Series) -> np.ndarray:
-    """``column.astype(float).to_numpy()`` without the intermediate Series.
-
-    A numpy-backed column converts straight to an array (a view when it is
-    already float64); the ``astype`` round trip built and discarded a Series
-    per column per ticker. Extension dtypes keep ``astype``, which is what
-    turns a nullable ``<NA>`` into NaN.
-    """
     if isinstance(column.dtype, np.dtype):
         return column.to_numpy(dtype=float)
     return column.astype(float).to_numpy()
@@ -232,11 +152,6 @@ def _signal_mask_matrix(
     master_ix: pd.DatetimeIndex,
     valid_tickers: list[str],
 ) -> pd.DataFrame:
-    """Assemble a master-calendar bool matrix from per-ticker Series or arrays.
-
-    The DataFrame spelling of :func:`_signal_mask_block`, which documents the
-    alignment rules.
-    """
     return pd.DataFrame(
         _signal_mask_block(signals_by_tv, bars_by_tv, master_ix, valid_tickers),
         index=master_ix,
@@ -251,29 +166,6 @@ def _signal_mask_block(
     master_ix: pd.DatetimeIndex,
     valid_tickers: list[str],
 ) -> np.ndarray:
-    """Assemble a master-calendar bool block from per-ticker Series or arrays.
-
-    Bool ndarrays are assumed aligned to ``bars_by_tv[tv].index`` (the panel
-    evaluator contract). Series carry their own index.
-
-    Both spellings agree on what an unknown value means: a missing or NaN
-    entry is "no signal". That has to be stated because the two branches are
-    easy to make disagree - ``np.asarray([np.nan], dtype=bool)`` is ``True``,
-    so a plain cast on the array branch would invent an entry the caller never
-    signalled, while the Series branch reads the same input as ``False``.
-
-    Alignment is by exact label. ``Index.get_indexer`` returns -1 for a master
-    date the ticker has no bar on, and those columns keep the ``False`` the
-    zeroed block already holds, which is what ``reindex(...).fillna(False)``
-    used to produce one Series at a time. Doing it positionally is about 4.5x
-    faster across a 5,000-name field, where the per-ticker Series round trip
-    cost 0.83s.
-
-    Resist the temptation to use ``searchsorted(side="right")`` here, which is
-    what the close and volume matrices below do. Those want the last known
-    bar; a signal must not carry into a session the ticker did not trade, and
-    searchsorted would do exactly that.
-    """
     n_days = len(master_ix)
     n_tickers = len(valid_tickers)
     block = np.zeros((n_days, n_tickers), dtype=bool)
@@ -293,10 +185,6 @@ def _signal_mask_block(
                 values = (
                     pd.Series(signal).fillna(False).astype(bool).to_numpy(dtype=bool)
                 )
-            # An array carries no labels, so a length that disagrees with the
-            # ticker's bars means the caller aligned it to something else.
-            # ``get_indexer`` would not raise, it would silently build the mask
-            # from the first ``len(index)`` entries.
             if len(values) != len(index):
                 raise ValueError(
                     f"signal array for {tv} has {len(values)} values against "
@@ -305,9 +193,6 @@ def _signal_mask_block(
         else:
             index = signal.index
             if signal.dtype == np.dtype(bool):
-                # A numpy-bool Series cannot hold NaN, so there is nothing for
-                # ``fillna`` to fill; the filter panel hands every ticker over
-                # in this form, and the round trip cost ~50 us a name.
                 values = signal.to_numpy(dtype=bool)
             else:
                 values = signal.fillna(False).astype(bool).to_numpy(dtype=bool)
@@ -315,10 +200,6 @@ def _signal_mask_block(
             block[:, column] = values
             continue
         if not index.is_unique:
-            # A duplicated label is a caller bug, and the pandas path raises a
-            # message that names it. ``get_indexer`` raises something less
-            # useful. A Series cannot reach the length check above, because its
-            # values are built from its own index.
             block[:, column] = (
                 pd.Series(values, index=index, copy=False)
                 .reindex(master_ix)
@@ -354,31 +235,10 @@ def _build_rolling_candidate_matrices(
     min_score: float | None = None,
     max_stale_sessions: int = 0,
 ) -> _RollingCandidateMatrices:
-    """Build once-per-run matrices for daily candidate scans.
-
-    ``require_next_bar`` is the backtester's rule that a signal is only a
-    candidate if a later bar exists to fill the entry on. A screen asks the
-    opposite question - "who fires on the newest bar I have?" - and for it the
-    signal bar is always the last one, so the rule would reject every answer.
-    Screens pass ``False``; every backtest path keeps the default.
-
-    ``max_stale_sessions`` lets a ticker with no bar on a row take its entry
-    and filter signals from its own last bar, when that bar is at most this
-    many master rows old. The vendor serves the previous session to only part
-    of the field for a while after the open; without the carry, every name it
-    has not reached yet drops out of that day's ranking and out of the
-    sector-neutral field the others are scored against. Screens turn it on;
-    every backtest path keeps ``0``, the exact-date alignment, because a
-    backtest walks completed history where a missing bar is a real no-trade.
-    """
     master_ix = pd.DatetimeIndex(master_dates)
     valid_tickers = [
         tv for tv, bars in bars_by_tv.items() if bars is not None and not bars.empty
     ]
-    # Every gate below edits this raw block and the DataFrame is built once at
-    # the end. Gating through ``signal_mat.loc[mask, tv] = False`` paid a
-    # pandas setitem per ticker (per membership window, for a point-in-time
-    # universe), which on a 500-name history is thousands of them.
     signal_np = _signal_mask_block(
         entry_signals_by_tv, bars_by_tv, master_ix, valid_tickers
     )
@@ -389,17 +249,11 @@ def _build_rolling_candidate_matrices(
     for j, tv in enumerate(valid_tickers):
         pos = _last_positions(bars_by_tv[tv].index, master_ix, master_ticks)
         bar_idx_np[:, j] = np.where(pos < 0, -1, pos)
-    # Before every gate, so the gates still judge the row itself: a carried
-    # signal is the name's own last-bar answer, and the regime, membership and
-    # blackout of the as-of day still apply to it.
     bar_age_np: np.ndarray | None = None
     if max_stale_sessions > 0:
         bar_age_np = _bar_age_block(bar_idx_np)
         signal_np = _carry_stale_rows(signal_np, bar_age_np, max_stale_sessions)
     col_by_ticker = {tv: j for j, tv in enumerate(valid_tickers)}
-    # Point-in-time eligibility: suppress entry signals before a symbol's
-    # index "date added" so today's constituents are not backtested through
-    # history they were never selectable in.
     if membership_added:
         for tv, added in membership_added.items():
             column = col_by_ticker.get(tv)
@@ -416,17 +270,11 @@ def _build_rolling_candidate_matrices(
                 eligible &= np.asarray(master_ix < pd.Timestamp(effective_to))
             membership_mask[eligible, column] = True
         signal_np &= membership_mask
-    # Benchmark-regime gate: suppress every entry signal on days whose
-    # benchmark regime is not allowed (days missing from the benchmark
-    # calendar inherit the most recent prior regime; warmup days are blocked).
     if regime_allowed is not None:
         allowed = (
             regime_allowed.reindex(master_ix, method="ffill").fillna(False).astype(bool)
         )
         signal_np[~allowed.to_numpy(dtype=bool), :] = False
-    # Earnings blackout gate: suppress entries on calendar days within N days
-    # before (and including) a known earnings date for that ticker. Tickers with
-    # no known earnings dates are left untouched (and warned about below).
     if (
         earnings_blackout is not None
         and earnings_blackout_days is not None
@@ -445,7 +293,6 @@ def _build_rolling_candidate_matrices(
                 dtype=np.int64,
                 count=len(edates),
             )
-            # In blackout when some earnings date E satisfies 0 <= E - day <= N.
             diffs = ed_ord[None, :] - day_ord[:, None]
             in_blackout = ((diffs >= 0) & (diffs <= earnings_blackout_days)).any(axis=1)
             signal_np[in_blackout, col_by_ticker[tv]] = False
@@ -457,19 +304,6 @@ def _build_rolling_candidate_matrices(
                     "dates; not gated: {preview}",
                 )
             )
-    # Empty dict sentinel: no min-price / ADV filters configured.
-    #
-    # Same assembly as the entry mask above, and for the same reason. This was
-    # the untouched twin of that mask: on a 5,000-name field over 1,500 master
-    # days with mixed listing dates, the ``.eq(True)`` round trip measured
-    # 0.726s against 0.405s here. Every run that sets --min-price or
-    # --min-avg-dollar-volume was handing part of the entry mask's saving back
-    # four lines later.
-    #
-    # ``_precompute_filter_signals`` emits bool Series with no NaN, so this is
-    # value-for-value what ``.eq(True)`` produced. The two disagree only on a
-    # float signal, where ``eq(True)`` means "== 1.0" and the mask means
-    # "!= 0"; that shape cannot reach here.
     filter_mat: pd.DataFrame | None
     if filter_signals_by_tv:
         filter_block = _signal_mask_block(
@@ -489,8 +323,6 @@ def _build_rolling_candidate_matrices(
     close_np = np.empty((n_days, n_tickers), dtype=float)
     volume_np = np.empty((n_days, n_tickers), dtype=float)
     dollar_vol_np = np.empty((n_days, n_tickers), dtype=float)
-    # Cross-sectional factor scores (as-of the signal bar), only populated for
-    # tickers whose prepared bars carry a ``rank_score`` column.
     rank_score_np = np.full((n_days, n_tickers), np.nan, dtype=float)
     dynamic_score_np = (
         np.full((n_days, n_tickers), np.nan, dtype=float)
@@ -499,10 +331,6 @@ def _build_rolling_candidate_matrices(
     )
     any_score = False
     missing_score: list[str] = []
-    # A later session on the master calendar is known on the signal day; a
-    # later bar for this one ticker is not. Gating on the ticker's own history
-    # length dropped a name on its last recorded bar (a delisting, a feed
-    # gap) and let a lower-ranked name take the seat that day.
     later_session = np.arange(n_days) + 1 < n_days
     dollar_volumes = [
         _float_values(bars["dollar_volume"])
@@ -515,9 +343,6 @@ def _build_rolling_candidate_matrices(
         if dynamic_universe_size is not None
         else None
     )
-    # The window can open in the middle of a rebalance period. Membership for
-    # that first part-period is the one a longer run would still be holding:
-    # the ranking on the period's first session, read from the warm-up bars.
     anchor_ts = (
         _period_first_session(
             [bars_by_tv[tv].index for tv in valid_tickers],
@@ -550,15 +375,8 @@ def _build_rolling_candidate_matrices(
         if lagged_advs is not None:
             lagged_adv = lagged_advs[column]
             assert dynamic_score_np is not None
-            # ``pos`` carries the last bar forward, which is right for a price
-            # and wrong for membership: a name whose history has ended (a
-            # delisting, or a feed that stopped) kept its final lagged ADV
-            # forever and held a top-N seat no candidate could ever use. It
-            # is in the dynamic universe only while it still has bars.
             still_listed = has_bar & np.asarray(master_ix <= bars.index.max())
             if bar_age_np is not None:
-                # A screen's one-session feed lag is not an ended history: the
-                # name keeps its seat while its signals are carried.
                 age = bar_age_np[:, column]
                 still_listed |= has_bar & (age <= max_stale_sessions)
             dynamic_score_np[:, column] = np.where(
@@ -579,10 +397,6 @@ def _build_rolling_candidate_matrices(
         else:
             missing_score.append(tv)
 
-    # Mixed universe: a factor strategy is ranking by ``rank_score`` but some
-    # tickers never received the column (e.g. a partial/heterogeneous prepare).
-    # Those names get an all-NaN score and are silently dropped at selection
-    # time, so surface them explicitly rather than excluding them without trace.
     if any_score and missing_score and warnings is not None:
         warnings.append(
             _preview_warning(
@@ -626,8 +440,6 @@ def _build_rolling_candidate_matrices(
         if any_score
         else None
     )
-    # Sector neutralization is a no-op when ranking is inactive (no rank_score)
-    # or the flag is off. When active, z-score within each sector per day.
     if sector_neutral and rank_score_mat is not None:
         sector_map = sector_by_tv or {}
         unknown = [
@@ -686,15 +498,6 @@ _REBALANCE_FREQ = {"weekly": "W-FRI", "monthly": "M", "quarterly": "Q"}
 def _period_first_session(
     indexes: list[pd.Index], window_start: pd.Timestamp, rebalance: str
 ) -> pd.Timestamp | None:
-    """First session of ``window_start``'s rebalance period, if before it.
-
-    ``None`` when the window opens on the period's first session (or the
-    rebalance is daily), so the window's own first row is the rebalance row.
-    Also ``None`` when the bars the run holds do not reach back past the
-    period start (a short intraday warm-up): the earliest held bar is then
-    not known to be the period's first session, and the window's first row
-    stays the rebalance row.
-    """
     freq = _REBALANCE_FREQ.get(rebalance)
     if freq is None:
         return None
@@ -716,17 +519,6 @@ def _dynamic_eligibility_mask(
     rebalance: str,
     anchor_scores: np.ndarray | None = None,
 ) -> pd.DataFrame:
-    """Select the top lagged scores on each rebalance date and hold membership.
-
-    ``anchor_scores`` are the scores on the first session of the period the
-    window opens in, when that session is before the window. They rank the
-    first part-period; without them row 0 was always a rebalance row, so a
-    run starting mid-month held a universe no longer run ever held.
-
-    Membership is written one rebalance period at a time into a raw block. The
-    old row-by-row ``mask.iloc[row] = selected`` assignment cost a pandas
-    setitem per master day, half a second on a ten-year daily-rebalanced run.
-    """
     mask = np.zeros(scores.shape, dtype=bool)
     if scores.empty:
         return pd.DataFrame(mask, index=scores.index, columns=scores.columns)
@@ -756,21 +548,10 @@ def _dynamic_eligibility_mask(
     return pd.DataFrame(mask, index=scores.index, columns=scores.columns)
 
 
-#: ``setup_score`` runs 0-100, like every other percentile the project reports.
 _PERCENTILE_SCALE = 100.0
 
 
 def _setup_scores(values: np.ndarray, eligible: np.ndarray) -> np.ndarray:
-    """Cross-sectional percentile of ``values``, over ``eligible`` only, 0-100.
-
-    The field a name is scored against is the eligible set *before* ``exclude``
-    and before ``limit``: a score says where a name stands among the names that
-    cleared the gates, not among the ones the caller had room for. Ties share
-    the average rank, so the score never depends on column order.
-
-    Names outside ``eligible`` score 0. They are dropped anyway, and 0 is what
-    :func:`screener.scoring.components.percentile` gives a missing value.
-    """
     scores = np.zeros(values.shape, dtype=float)
     cols = np.nonzero(eligible)[0]
     if cols.size == 0:
@@ -780,14 +561,6 @@ def _setup_scores(values: np.ndarray, eligible: np.ndarray) -> np.ndarray:
 
 
 def _average_rank_pct(values: np.ndarray) -> np.ndarray:
-    """``pd.Series(values).rank(pct=True)`` for NaN-free ``values``, in NumPy.
-
-    Runs once per scanned day, where the pandas call's fixed cost (Series
-    construction, dispatch into the rank kernel) was most of the scan. Same
-    numbers bit for bit: a tie group spanning sorted positions ``[s, e)``
-    takes the average 1-based rank ``(s + 1 + e) / 2``, which is exact in
-    float, and is then divided by the count exactly as pandas divides it.
-    """
     count = values.size
     order = np.argsort(values, kind="mergesort")
     ordered = values[order]
@@ -801,7 +574,6 @@ def _average_rank_pct(values: np.ndarray) -> np.ndarray:
 def _apply_min_score(
     eligible: np.ndarray, setup_score: np.ndarray, min_score: float | None
 ) -> np.ndarray:
-    """``eligible`` with the names below ``min_score`` removed."""
     if min_score is None:
         return eligible
     return eligible & (setup_score >= min_score)
@@ -810,11 +582,6 @@ def _apply_min_score(
 def _drop_excluded(
     eligible: np.ndarray, col_by_ticker: dict[str, int], exclude: set[str]
 ) -> None:
-    """Clear ``eligible`` in place for every name in ``exclude``.
-
-    Applied after the percentile so a name the caller already holds still
-    counts towards the field the others are ranked against.
-    """
     for ticker in exclude:
         col = col_by_ticker.get(ticker)
         if col is not None:
@@ -823,14 +590,6 @@ def _drop_excluded(
 
 @dataclass(frozen=True)
 class _DayRanking:
-    """One scanned day's eligible columns and their full ranked order.
-
-    Ranking (eligibility masks, percentiles, the sort) is the expensive half of
-    the daily candidate scan. A caller that consumes several batches on the
-    same day can compute this once and materialise only the rows it needs,
-    instead of repeating the whole scan for every batch.
-    """
-
     row: int
     eligible_cols: np.ndarray
     order: np.ndarray
@@ -844,11 +603,6 @@ def _ranked_candidates_for_day(
     *,
     exclude: set[str],
 ) -> tuple[_DayRanking | None, list[str]]:
-    """Rank the eligible universe on ``day``; return the ranking, or None.
-
-    None means no name passed every gate. The caller still gets the warnings
-    the scan produced, so it can surface them even on an empty day.
-    """
     warnings: list[str] = []
     row = matrices.row_by_day[day]
     eligible = matrices.signal_np[row] & matrices.lookback_ok_np[row]
@@ -856,9 +610,6 @@ def _ranked_candidates_for_day(
         eligible = eligible & matrices.filter_np[row]
     dollar_vol = matrices.dollar_vol_np[row]
     eligible = eligible & ~np.isnan(dollar_vol)
-    # Factor portfolios rank by cross-sectional score; everything else keeps the
-    # legacy signal-day dollar-volume ordering. The dollar-volume value is still
-    # surfaced as ``as_of_dollar_vol`` either way for reporting/liquidity audit.
     if matrices.rank_score_np is not None:
         rank_score = matrices.rank_score_np[row]
         eligible = eligible & ~np.isnan(rank_score)
@@ -868,13 +619,6 @@ def _ranked_candidates_for_day(
         eligible_cols = np.nonzero(eligible)[0]
         if eligible_cols.size == 0:
             return None, warnings
-        # Rank by cross-sectional factor score (descending), breaking ties by
-        # signal-day dollar volume so equal-score names resolve by liquidity -
-        # a principled deterministic fallback - rather than by arbitrary
-        # universe/column insertion order. ``np.lexsort`` is stable, so names
-        # tied on both keys keep ascending column order, which is what the
-        # multi-key pandas ``sort_values(ascending=False)`` this replaces
-        # produced; it skips building a DataFrame on every scanned day.
         order = np.lexsort((-dollar_vol[eligible_cols], -rank_score[eligible_cols]))
     else:
         setup_score = _setup_scores(dollar_vol, eligible)
@@ -883,10 +627,6 @@ def _ranked_candidates_for_day(
         eligible_cols = np.nonzero(eligible)[0]
         if eligible_cols.size == 0:
             return None, warnings
-        # Stable descending sort: names tied on dollar volume keep ascending
-        # column order, the same order ``historical._rank_candidates`` keeps.
-        # Reversing a stable ascending argsort would flip ties and let the two
-        # engines buy different names on the same day.
         order = np.argsort(-dollar_vol[eligible_cols], kind="stable")
     return (
         _DayRanking(
@@ -907,7 +647,6 @@ def _materialize_candidate_rows(
     limit: int | None = None,
     offset: int = 0,
 ) -> list[dict]:
-    """Build the ``dict`` rows for one batch of ``ranking``'s ranked order."""
     rank_start = max(offset, 0)
     rank_end = None if limit is None or limit < 0 else rank_start + limit
     order = ranking.order[rank_start:rank_end]
@@ -937,14 +676,6 @@ def _candidate_rows_for_day(
     limit: int | None = None,
     offset: int = 0,
 ) -> tuple[list[dict], list[str]]:
-    """Evaluate entry signals for the full universe on one trading day.
-
-    ``limit`` caps how many ranked candidates are materialised into ``list[dict]``.
-    ``offset`` skips that many ranked candidates first, so a caller can consume
-    stable batches without building the full eligible set as dictionaries.
-    Ranking and setup scores still consider the whole eligible set. Pass
-    ``None`` and offset 0 to materialise every eligible name.
-    """
     ranking, warnings = _ranked_candidates_for_day(day, matrices, exclude=exclude)
     if ranking is None:
         return [], warnings

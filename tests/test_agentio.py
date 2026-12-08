@@ -1,5 +1,3 @@
-"""Agent-mode resolution, spill paths, and the bounded backtest digest."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -13,7 +11,6 @@ from screener import agentio
 
 @pytest.fixture(autouse=True)
 def _clean_agent_state(monkeypatch):
-    """Every test starts from no explicit override and no agent env vars."""
     agentio.reset()
     for name in agentio._AGENT_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
@@ -44,11 +41,6 @@ def test_autodetect_from_each_harness_var(monkeypatch, name):
 
 
 def test_pytest_guard_blocks_autodetect(monkeypatch):
-    """A suite run *from* an agent harness must not inherit agent mode.
-
-    Without this guard `just test` behaves differently locally than in CI,
-    because CLAUDECODE=1 leaks into all 121 CliRunner invocations.
-    """
     monkeypatch.setenv("CLAUDECODE", "1")
     monkeypatch.setenv("PYTEST_CURRENT_TEST", "test_x")
     assert agentio.is_agent_mode() is False
@@ -65,7 +57,6 @@ def test_agent_mode_off_by_default():
 
 
 def test_detail_defaults_to_head():
-    """`head` beat both alternatives on graded backtest questions."""
     assert agentio.detail_level() == "head"
     assert agentio.DEFAULT_DETAIL == "head"
 
@@ -91,7 +82,6 @@ def test_spill_dir_env_override(monkeypatch, tmp_path):
 
 
 def test_run_key_ignores_presentation_flags(monkeypatch):
-    """Detail level changes the digest, never the spilled data."""
     base = ["backtest-rolling", "-m", "us"]
     monkeypatch.setattr("sys.argv", ["screener", *base])
     plain = agentio.run_key()
@@ -124,7 +114,6 @@ def test_kv_line_packs_pairs():
 
 
 def _attribution_output(trades: pd.DataFrame) -> str:
-    """Render the per-ticker attribution block into a capturable console."""
     from rich.console import Console
 
     from screener.backtester.display import _print_ticker_attribution
@@ -162,7 +151,6 @@ def test_agent_digest_includes_every_shared_metric(monkeypatch):
 
 
 def test_attribution_ranks_worst_ticker_first():
-    """The measured failure was naming the wrong ticker as the biggest loser."""
     trades = pd.DataFrame(
         {
             "ticker": ["NVDA", "NVDA", "MSFT", "AAPL"],
@@ -189,7 +177,6 @@ def test_attribution_reports_win_rate_per_ticker():
 
 
 def test_attribution_stays_bounded_for_large_universes():
-    """A 500-name universe must not turn the digest into 500 lines."""
     size = 60
     trades = pd.DataFrame(
         {

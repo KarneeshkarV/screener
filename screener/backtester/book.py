@@ -1,16 +1,3 @@
-"""Book knowledge: the mutable half of a run - capital, slots and fills.
-
-Everything here is rebuilt from scratch for every simulation, which is exactly
-why a :class:`~screener.backtester.rolling_simulation.PreparedRollingBacktest`
-can be reused across a parameter sweep: changing a book field changes no bar
-and no signal.
-
-:data:`BOOK_CONFIG_FIELDS` is that claim written down. The reuse fingerprint
-subtracts it, and treats every config field that no module claims as
-panel-affecting, so forgetting to classify a new field costs a rebuild rather
-than silently reusing stale panels.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -53,15 +40,6 @@ def fill_pending_entries(
     warnings: list[str],
     is_final_bar: bool = False,
 ) -> list[PendingEntryOrder]:
-    """Fill only current-bar orders, sharing cash among fillable orders.
-
-    Market-on-close orders run after exits; open and limit orders run before.
-    Market-on-close fills are skipped on the final simulation bar and on a
-    ticker's own final bar because there is no subsequent session to hold the
-    position (entering at that close would immediately force-close at the same
-    bar's close).
-    Untouched limits reserve slots, but do not reduce this batch's cash share.
-    """
     if at_close != (cfg.entry_order_type == "moc"):
         return []
     if at_close and is_final_bar:
@@ -91,8 +69,6 @@ def fill_pending_entries(
         elif index is not None or cfg.entry_order_type != "limit":
             del pending_orders[slot_id]
     if not fillable:
-        # Nothing to fill, so skip the equity marks (a full mark-to-market pass)
-        # and the sizing loop entirely.
         return []
     grows_slots = sizing_allows_slot_growth(cfg.sizing_rule)
     current_equity = (
@@ -149,33 +125,25 @@ def fill_pending_entries(
 
 BOOK_CONFIG_FIELDS = frozenset(
     {
-        # Where the bar timestamps and session boundaries come from. Shared
-        # with the price panel, which is what pins their values in the
-        # fingerprint.
         "market",
         "interval",
         "price_adjustment",
-        # Capital and slots.
         "top",
         "initial_capital",
-        # Metrics-only input; changing it does not rebuild price/signal panels.
         "risk_free_rate",
         "reserve_multiple",
         "reinvest",
         "allow_reentry",
         "max_reentries",
         "max_concurrent_per_ticker",
-        # Holding rules.
         "hold",
         "stop_loss",
         "take_profit",
         "trailing_stop",
         "partial_exits",
         "intraday_only",
-        # Rank-based exit rebalance.
         "rank_exit_every",
         "rank_universe_size",
-        # Fills and costs.
         "slippage_bps",
         "commission_bps",
         "slippage_model",
@@ -184,7 +152,6 @@ BOOK_CONFIG_FIELDS = frozenset(
         "gap_fills",
         "entry_order_type",
         "entry_limit_bps",
-        # Per-entry sizing.
         "sizing_rule",
         "compounding",
         "sizing_risk_pct",
@@ -198,8 +165,6 @@ BOOK_CONFIG_FIELDS = frozenset(
 
 @dataclass(frozen=True)
 class Book:
-    """Fresh portfolio, slot state and fill machinery for one simulation."""
-
     portfolio: Portfolio
     slot_states: dict[int, _SlotState | None]
     slot_bars: dict[int, pd.DataFrame]
@@ -209,7 +174,6 @@ class Book:
 
 
 def open_book(cfg: BacktestConfig) -> Book:
-    """Build the per-simulation portfolio, slots, fill model and day loop."""
     portfolio = Portfolio(
         cfg.initial_capital,
         max(cfg.top, 1),

@@ -1,12 +1,3 @@
-"""Event study of post-addition price drift for S&P 500 index additions.
-
-Anchors each event to the effective "date added" from the current S&P 500
-constituents table (see ``screener.universes.load_sp500_membership``) and
-measures cumulative returns from ``PRE_EVENT_TRADING_DAYS`` trading days
-before the addition to each horizon after it, minus the benchmark's return
-over the same window (excess return).
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -29,8 +20,6 @@ LIMITATION_NOTE = (
 
 @dataclass(frozen=True)
 class InclusionEvent:
-    """Per-event excess returns keyed by horizon (trading days after addition)."""
-
     symbol: str
     date_added: date
     excess: dict[int, float]
@@ -59,11 +48,6 @@ def _event_excess(
     pre_days: int,
     horizons: tuple[int, ...],
 ) -> dict[int, float] | None:
-    """Excess return per horizon, or ``None`` when price data is insufficient.
-
-    Trading days are counted on the intersection of the symbol's and the
-    benchmark's calendars so both legs span the exact same sessions.
-    """
     joint = symbol_close.index.intersection(benchmark_close.index)
     if joint.empty:
         return None
@@ -95,12 +79,6 @@ def run_inclusion_study(
     pre_days: int = PRE_EVENT_TRADING_DAYS,
     benchmark: str = BENCHMARK_SYMBOL,
 ) -> InclusionStudy:
-    """Run the post-addition drift event study over the trailing ``years``.
-
-    Events without enough price data to cover the full window (``pre_days``
-    trading days before the addition through ``max(horizons)`` after it) are
-    skipped and counted in ``InclusionStudy.skipped``.
-    """
     as_of = as_of or date.today()
     cutoff = as_of - timedelta(days=round(365.25 * years))
     additions = sorted(
@@ -111,8 +89,6 @@ def run_inclusion_study(
     if not additions:
         return InclusionStudy(events=[], skipped=0, horizons=horizons, summaries=[])
 
-    # Calendar buffer wide enough to cover pre_days trading days before the
-    # earliest addition (holidays included).
     start = additions[0][0] - timedelta(days=pre_days * 3 + 15)
     frames = fetcher.fetch(
         [symbol for _, symbol in additions] + [benchmark], start, as_of

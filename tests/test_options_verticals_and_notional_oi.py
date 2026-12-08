@@ -1,5 +1,3 @@
-"""Regressions for anchored vertical wings and NSE notional-OI units."""
-
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
@@ -73,7 +71,6 @@ def _chain(*contracts: OptionContract, spot: float = SPOT) -> OptionChain:
 
 
 def _ladder_chain() -> OptionChain:
-    """Both rights at every strike, priced OTM so every leg has a quote."""
     contracts: list[OptionContract] = []
     for strike in STRIKES:
         call_last = max(SPOT - strike, 0.0) + 3.0
@@ -118,13 +115,11 @@ def _open(
 @pytest.mark.parametrize(
     ("name", "strike_rule", "near", "far"),
     [
-        # Puts: the long wing must sit strictly below the short near leg.
         ("bull_put_credit", "moneyness:-0.05", 95.0, 90.0),
         ("bull_put_credit", "moneyness:-0.10", 90.0, 85.0),
         ("bull_put_credit", "delta:0.25", 90.0, 85.0),
         ("bear_put_spread", "moneyness:-0.05", 95.0, 90.0),
         ("bear_put_spread", "delta:0.25", 90.0, 85.0),
-        # Calls: the short wing must sit strictly above the long near leg.
         ("bull_call_spread", "moneyness:0.05", 105.0, 110.0),
         ("bull_call_spread", "moneyness:0.10", 110.0, 115.0),
         ("bull_call_spread", "delta:0.25", 110.0, 115.0),
@@ -149,7 +144,6 @@ def test_vertical_wing_is_anchored_beyond_the_near_strike(
 
 
 def test_atm_vertical_wing_still_targets_width_off_the_near_strike() -> None:
-    # ATM keeps behaving as before: near at spot, wing ~width_pct away.
     call_fills, call_warnings = _open("bull_call_spread", "atm")
     assert call_fills is not None, call_warnings
     assert [leg.strike for leg in call_fills] == [100.0, 105.0]
@@ -160,7 +154,6 @@ def test_atm_vertical_wing_still_targets_width_off_the_near_strike() -> None:
 
 
 def test_vertical_fails_cleanly_when_no_wing_strike_exists() -> None:
-    # Near leg at the chain's highest strike: a call wing has nowhere to go.
     chain = _chain(
         *[c for c in _ladder_chain().contracts if c.strike in {95.0, 100.0, 105.0}]
     )
@@ -169,7 +162,6 @@ def test_vertical_fails_cleanly_when_no_wing_strike_exists() -> None:
     assert any("anchor:0.05" in warning for warning in warnings)
     assert any("no strike" in warning for warning in warnings)
 
-    # Same for a put wing below the chain's lowest strike.
     low_chain = _chain(
         *[c for c in _ladder_chain().contracts if c.strike in {90.0, 95.0, 100.0}]
     )
@@ -186,7 +178,6 @@ def test_select_strike_anchor_rule_requires_an_existing_wing() -> None:
     assert (
         select_strike(chain, EXPIRY, "put", "anchor:-0.05", anchor_strike=85.0) is None
     )
-    # No anchor strike, or a zero-width anchor, cannot form a spread.
     assert select_strike(chain, EXPIRY, "call", "anchor:0.05") is None
     assert select_strike(chain, EXPIRY, "call", "anchor:0", anchor_strike=100.0) is None
     picked = select_strike(chain, EXPIRY, "call", "anchor:0.05", anchor_strike=100.0)
@@ -194,7 +185,6 @@ def test_select_strike_anchor_rule_requires_an_existing_wing() -> None:
 
 
 def _udiff_frame() -> pd.DataFrame:
-    """A minimal UDiff-shaped frame: OI in shares, volume in contracts."""
     return pd.DataFrame(
         [
             {
@@ -241,7 +231,6 @@ def test_bhavcopy_notional_oi_does_not_multiply_lot_size_twice() -> None:
     chain = normalize_bhavcopy_options(_udiff_frame(), as_of=AS_OF, derive_iv=False)[
         "ABC"
     ]
-    # Raw OI stays in underlying units for PCR / OI-change math.
     assert [contract.oi for contract in chain.contracts] == [5000.0, 2500.0]
     assert all(contract.oi_unit == "units" for contract in chain.contracts)
     assert all(contract.lot_size == 500 for contract in chain.contracts)

@@ -1,5 +1,3 @@
-"""Mark Minervini Trend Template screen command."""
-
 from __future__ import annotations
 
 from datetime import datetime

@@ -1,5 +1,3 @@
-"""Valuation, quality, and dividend screening criteria."""
-
 from __future__ import annotations
 
 from tradingview_screener import col
@@ -10,7 +8,6 @@ from screener.vendor_columns import DIVIDEND_YIELD_COLUMN
 
 @criterion("cheap_quality")
 def cheap_quality() -> list:
-    """Value + Quality: P/E <20, ROE >15%, low debt, bullish trend."""
     return [
         col("price_earnings_ttm") > 0,
         col("price_earnings_ttm") <= 20,
@@ -22,7 +19,6 @@ def cheap_quality() -> list:
 
 @criterion("dividend")
 def dividend() -> list:
-    """Dividend yield >3% with positive earnings and low debt."""
     return [
         col(DIVIDEND_YIELD_COLUMN) > 3,
         col("price_earnings_ttm") > 0,
@@ -33,7 +29,6 @@ def dividend() -> list:
 
 @criterion("quality")
 def quality() -> list:
-    """High ROE (>15%) with low debt."""
     return [
         col("return_on_equity") > 15,
         col("debt_to_equity") < 1,
@@ -42,7 +37,6 @@ def quality() -> list:
 
 @criterion("undervalued")
 def undervalued() -> list:
-    """Deep value: P/E <12, positive earnings, above-average volume."""
     return [
         col("price_earnings_ttm") > 0,
         col("price_earnings_ttm") <= 12,
@@ -52,7 +46,6 @@ def undervalued() -> list:
 
 @criterion("value")
 def value() -> list:
-    """Low P/E (<20) with positive earnings."""
     return [
         col("price_earnings_ttm") > 0,
         col("price_earnings_ttm") <= 20,

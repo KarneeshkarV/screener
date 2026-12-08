@@ -1,29 +1,5 @@
 #!/usr/bin/env python
-"""Filter-by-filter ablation of a 12-month Indian momentum model, plus allocations.
-
-The model (from a retail momentum video): stage-2 trend (close above the 30,
-50 and 100-day SMA), within 20% of the 52-week high, rank by 12-month rate of
-change divided by 12-month volatility, skip names stuck in price-band locks,
-blend in distance to the 52-week high, top 20 equal weight, monthly rank exit
-with a top-50 hold buffer. Each stage adds one rule to the one before it.
-The stages are strategies in ``screener.strategies.plugins.india_momentum``;
-this script runs them with the rank exit, hold buffer and costs they need.
-
-    uv run python -m scripts.india_pit_bhavcopy ...   # build data first
-    uv run python -m scripts.run_india_momentum_ablation stages \
-        --universe india_turnover750_pit --bhavcopy-prices
-    uv run python -m scripts.run_india_momentum_ablation allocate s4_volpen
-
-``stages`` writes ``<out>/<stage>.json`` (metrics and equity curve) and
-``<stage>_trades.csv``. ``allocate`` blends one stage's equity curve with gold,
-REITs and a flat 6% debt proxy.
-
-``--stop-loss 0.4`` sells a name when its low touches 40% under the entry fill
-(the open if it gaps through). ``--lower-circuit-exit`` sells at the next open
-after a close locked at the lower band, and blocks a new buy of a name that
-had a lower lock in the last month. Each option adds a suffix to the output
-name, for example ``s1_roc__sl40_lc``.
-"""
+"""Filter-by-filter ablation of a 12-month Indian momentum model, plus allocations."""
 
 from __future__ import annotations
 
@@ -46,7 +22,6 @@ DEBT_YIELD = 0.06
 
 
 def output_name(stage: str, args: argparse.Namespace) -> str:
-    """Stage name plus a suffix for each exit option, ``s1_roc__sl40_lc``."""
     parts = []
     if args.stop_loss:
         parts.append(f"sl{round(args.stop_loss * 100)}")
@@ -175,9 +150,6 @@ def run_stage(stage: str, args: argparse.Namespace) -> None:
     )
 
 
-# -- allocations ---------------------------------------------------------------
-
-
 def curve_stats(equity: pd.Series) -> dict[str, float]:
     equity = equity.dropna()
     years = (equity.index[-1] - equity.index[0]).days / 365.25
@@ -189,7 +161,6 @@ def curve_stats(equity: pd.Series) -> dict[str, float]:
 
 
 def fixed_mix(returns: pd.DataFrame, weights: Mapping[str, float]) -> pd.Series:
-    """Rebalance to ``weights`` on each month's first session; drift between."""
     target = pd.Series(weights, dtype=float)
     holding = target.copy()
     values = []
@@ -210,13 +181,6 @@ def dry_powder(
     core: float,
     triggers: tuple[float, ...] = DRAWDOWN_TRIGGERS,
 ) -> pd.Series:
-    """Move the sleeve into momentum in steps as momentum's drawdown deepens.
-
-    ``core`` starts in momentum (column ``mom``) and the rest in ``sleeve``.
-    Each trigger the drawdown crosses moves one equal step of the sleeve in
-    at that close. A new momentum high resets to the start split. Monthly
-    rebalance to the current target.
-    """
     drawdown = momentum_equity / momentum_equity.cummax() - 1
     columns = ["mom", *sleeve]
 
@@ -268,10 +232,8 @@ def allocate(stage: str, args: argparse.Namespace) -> None:
     )
     prices = prices.reindex(momentum.index).ffill()
     returns = prices.pct_change()
-    # GOLDBEES has a one-day bad print (2019-12-19, -99% then back). No real
-    # one-day move above 50% exists in these ETFs and REITs.
+    # yfinance GOLDBEES.NS has a bad print on 2019-12-19 and 2019-12-20 (close 0.34, -99% then back).
     returns = returns.mask(returns.abs() > 0.5, 0.0)
-    # LIQUIDBEES pays its yield as units, so its yfinance price misses it.
     returns["debt"] = (1 + DEBT_YIELD) ** (1 / 252) - 1
     returns["mom"] = momentum.pct_change()
     returns["reit"] = returns[["EMBASSY.NS", "MINDSPACE.NS"]].mean(axis=1, skipna=True)

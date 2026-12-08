@@ -1,5 +1,3 @@
-"""Long-trend EMA strategy: ride EMA20 above EMA200, exit on close cross-under."""
-
 from __future__ import annotations
 
 from screener.strategies.spec import (

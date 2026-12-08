@@ -1,5 +1,3 @@
-"""Click command for calendar seasonality statistics."""
-
 from __future__ import annotations
 
 from datetime import date, timedelta
@@ -11,8 +9,6 @@ from screener.backtester.data import build_price_fetcher, tv_to_yf
 from screener.markets import get_price_fetcher, market_option
 from screener.seasonality import compute_seasonality, render_report, report_to_csv
 
-# Tolerance before warning that the available history is shorter than
-# requested — avoids noise from weekends/holidays at the window edge.
 _SPAN_TOLERANCE_DAYS = 45
 
 

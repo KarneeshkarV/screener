@@ -1,19 +1,3 @@
-"""Price-panel knowledge: what bars does a run actually see?
-
-This module owns one question and every input to it: universe resolution, the
-warmup window, fetching, split adjustment, strategy bar preparation, and the
-fundamental/option columns merged onto those bars. It never sees a
-:class:`~screener.backtester.models.BacktestConfig`; it is handed a
-:class:`PricePanelInputs`, which is the complete, explicit list of config
-values a panel's contents depend on.
-
-That is what makes the reuse fingerprint in
-``screener.backtester.rolling_simulation`` derivable rather than
-hand-maintained: the fingerprint reads :data:`PRICE_PANEL_CONFIG_FIELDS`,
-which is computed from :class:`PricePanelInputs` itself, so a value this
-module consumes cannot be missing from the key.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
@@ -45,13 +29,6 @@ from screener.options.backtest import merge_referenced_options
 
 @dataclass(frozen=True)
 class PricePanelInputs:
-    """Every config value the fetched/prepared bars depend on.
-
-    Field names match :class:`~screener.backtester.models.BacktestConfig`
-    field names so :data:`PRICE_PANEL_CONFIG_FIELDS` can be derived from this
-    class instead of restated by hand.
-    """
-
     market: str
     benchmark: str
     tickers: tuple[str, ...] | None
@@ -93,10 +70,6 @@ class PricePanelInputs:
         )
 
 
-# Values the panel does not read itself but whose bars still depend on them:
-# the caller derives the simulation window from ``as_of``, and the two
-# ``fundamental_*`` knobs shape the injected ``FundamentalFetcher`` whose
-# values are merged into the bars below.
 _INDIRECT_PRICE_PANEL_FIELDS = frozenset(
     {"as_of", "fundamental_fields", "fundamental_lag_days"}
 )
@@ -108,8 +81,6 @@ PRICE_PANEL_CONFIG_FIELDS = (
 
 @dataclass(frozen=True)
 class PricePanel:
-    """Bars, benchmark and trading calendar for one simulation window."""
-
     tv_symbols: list[str]
     yf_by_tv: dict[str, str]
     bars_by_tv: dict[str, pd.DataFrame]
@@ -123,7 +94,6 @@ def _master_dates(
     start_ts: pd.Timestamp,
     end_ts: pd.Timestamp,
 ) -> list[pd.Timestamp]:
-    """Sorted union of every ticker's bar stamps inside the window."""
     day_arrays: list[np.ndarray] = []
     for bars in bars_by_tv.values():
         if bars is None or bars.empty:
@@ -135,8 +105,6 @@ def _master_dates(
             and not pd.isna(end_ts)
             and idx.is_monotonic_increasing
         ):
-            # A sorted index holds the window as one contiguous slice; two
-            # binary searches replace a full-length boolean mask per ticker.
             # pandas refuses a bound it cannot convert to the index unit
             # exactly (finer unit, out of range, other timezone); the mask
             # below then gives the same answer as before.
@@ -161,12 +129,6 @@ def _warn_missing_price_history(
     bars_by_tv: dict[str, pd.DataFrame],
     warnings: list[str],
 ) -> None:
-    """Record symbols the price provider returned with no bars at all.
-
-    Only fully empty series are listed. A mid-window IPO that has any bars is
-    kept quietly; rejecting every short history would discard legitimate
-    listings. This does not fetch replacement prices.
-    """
     missing = [tv for tv, bars in bars_by_tv.items() if bars is None or bars.empty]
     if not missing:
         return
@@ -195,15 +157,6 @@ def build_price_panel(
     warnings: list[str],
     fundamental_fetcher: FundamentalFetcher | None = None,
 ) -> PricePanel:
-    """Resolve the universe, fetch its bars and merge every bar-shaping source.
-
-    ``entry_ast``/``exit_ast``/``lookback`` come from the signal side: the panel
-    does not parse expressions, it is told how much warmup history to buy and
-    which option legs the expressions reference. The strategy's own
-    ``required_lookback`` still has to raise that floor *before* the fetch:
-    a prepared column such as ``low_volatility``'s 253-bar ``vol_252`` is
-    invisible to the AST.
-    """
     from screener.backtester.data import tv_to_yf
 
     tv_symbols, univ_warnings = _resolve_universe(inputs)
@@ -211,16 +164,7 @@ def build_price_panel(
     yf_by_tv = {tv: tv_to_yf(tv, inputs.market) for tv in tv_symbols}
     yf_symbols = list(dict.fromkeys(list(yf_by_tv.values()) + [inputs.benchmark]))
 
-    # Warmup is measured in BARS (enough history for the longest indicator).
-    # For daily bars one bar ~ one calendar day, so the legacy day-based padding
-    # stands. For intraday, convert the required warmup bars into calendar days
-    # via bars-per-session (with slack for weekends/holidays) so we don't request
-    # ~365 days of minute data - which both blows past yfinance's intraday cap
-    # and is unnecessary. Chunking longer intraday windows is Phase 2.
-    # Buy enough history for prepared columns, not just the entry/exit AST.
     lookback = max(lookback, strategy_required_lookback(inputs.strategy_name, warnings))
-    # Fetch history for every causal consumer without turning a sizing or
-    # liquidity window into an entry-eligibility gate for a new listing.
     from screener.regime import TREND_SLOW_WINDOW
 
     fetch_lookback = max(
@@ -247,9 +191,6 @@ def build_price_panel(
         warn_unadjustable_fmp_frames(price_panel)
         price_panel = apply_splits_only_adjustment(price_panel)
 
-    # dict.get's default is eager, so the dict-comprehension form built one
-    # throwaway DataFrame per symbol. Only materialise the empty frame for
-    # symbols the panel is actually missing.
     bars_by_tv = {}
     for tv in tv_symbols:
         panel_bars = price_panel.get(yf_by_tv[tv])
@@ -296,10 +237,6 @@ def build_price_panel(
         warnings=warnings,
     )
 
-    # Reuse the benchmark already fetched into ``price_panel`` (it is included in
-    # ``yf_symbols`` above and split-adjusted alongside the portfolio symbols in
-    # ``splits_only`` mode). Fetching it raw here would reintroduce the phantom
-    # split jump into the regime gate, the aligned curve, and regime metrics.
     benchmark = _benchmark_series_from_panel(price_panel, inputs.benchmark)
     dividend_warning = _benchmark_dividend_warning(
         price_panel, inputs.benchmark, inputs.price_adjustment

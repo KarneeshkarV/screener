@@ -1,31 +1,3 @@
-"""The screen's half of the unified candidate layer.
-
-A criterion name used to mean two things at once: a set of TradingView filters
-and a ranking recipe over the row those filters returned. For criterion names
-that also exist as a strategy, such as ``breakout``, ``momentum_12_1`` and
-``mark_minervini``, that meant two implementations of one rule. This module
-removes that duplication.
-
-Those names are now *aliases* onto ``screener.strategies.spec.registry``. The
-rule is the strategy's entry expression, evaluated over local bars through
-:func:`screener.backtester.signal_panel.build_day_candidates` - the same
-function, over the same matrices, that the rolling backtester ranks with. The
-strategy's declared ``profile.tv_prefilter`` is retained as metadata, but live
-snapshot filters cannot safely cut a completed-bar screen or its rank reference.
-
-Two universe modes, and the mode is recorded in the run label:
-
-* **default** - TradingView supplies the unfiltered ticker field and display
-  columns, then the local bar rule decides which names are candidates.
-* **``--universe``** - the exact path. The universe comes from
-  ``screener.universes`` and no prefilter runs, so the answer depends on no
-  vendor field at all. Slower, because every name in the universe is fetched.
-
-A criterion with no strategy behind it keeps its old snapshot behaviour
-untouched; this module returns ``None`` for it and the workflow takes the path
-it always took.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -50,7 +22,7 @@ from screener.strategies.spec import (
 )
 from screener.strategies.spec import registry as strategy_registry
 
-if TYPE_CHECKING:  # pragma: no cover - typing only
+if TYPE_CHECKING:
     from screener.backtester.fundamentals import FundamentalFetcher
     from screener.backtester.signal_panel import Candidate
 
@@ -58,20 +30,10 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 #: only ones the dated inputs (fundamentals, earnings) have a meaning for.
 DEFAULT_INTERVAL = "1d"
 
-#: Calendar days of window handed to the candidate layer. The screen asks for
-#: one date, but that date can be a weekend or a holiday, so the window has to
-#: hold at least one bar for the as-of snap-back to land on.
 _WINDOW_SLACK_DAYS = 15
 
-#: Window used instead when the strategy reads fundamentals. A provider frame
-#: is clipped to the fetch window before it is merged, so a window shorter than
-#: a reporting cycle can contain no filing at all and forward-fill nothing -
-#: which reads downstream as "the fundamental gate failed", not as "no data".
-#: Five quarters always contains at least one filing.
 _FUNDAMENTAL_WINDOW_DAYS = 460
 
-#: Names a bar-path screen must produce for display. History keys on the
-#: canonical ``ticker`` column; ``name`` remains the plain display symbol.
 _DISPLAY_COLUMNS = (
     "name",
     "description",
@@ -98,39 +60,25 @@ class UnscreenableStrategyError(ValueError):
 
 @dataclass(frozen=True)
 class ScreenStrategy:
-    """A criterion name resolved onto the strategy it aliases."""
-
     criterion: str
     spec: ExpressionStrategySpec
 
     @property
     def tv_prefilter(self) -> str | None:
-        """The criterion whose filters cut the field, or ``None``."""
         profile = self.spec.profile or DEFAULT_STRATEGY_PROFILE
         return profile.tv_prefilter
 
 
-#: Criteria whose strategy is registered under a different name. Most aliases
-#: are implicit - ``breakout`` the criterion and ``breakout`` the strategy share
-#: a name, so the registry lookup finds them. This table covers the ones where
-#: the strategy earned a more descriptive name than the criterion it implements,
-#: and without it the criterion silently keeps the vendor-snapshot path while a
-#: bar rule for the very same question sits unused in the registry.
 _STRATEGY_ALIASES = {
-    # EMA5 > EMA20 > EMA100 > EMA200, the default screen. `ema` is that stack
-    # as TradingView columns; `ema_stack` is the same stack as an entry
-    # expression, and is what backtest-rolling measures.
     "ema": "ema_stack",
 }
 
 
 def aliased_strategy(criterion: str) -> StrategySpec | None:
-    """The strategy a criterion name aliases, or ``None`` for a filters-only name."""
     return strategy_registry.get_optional(_STRATEGY_ALIASES.get(criterion, criterion))
 
 
 def ensure_screenable(spec: StrategySpec) -> ExpressionStrategySpec:
-    """Narrow ``spec`` to the expression shape the candidate layer needs."""
     if isinstance(spec, ExpressionStrategySpec):
         return spec
     raise UnscreenableStrategyError(
@@ -142,21 +90,12 @@ def ensure_screenable(spec: StrategySpec) -> ExpressionStrategySpec:
 
 
 def resolve_screen_strategy(names: Sequence[str]) -> ScreenStrategy | None:
-    """Resolve criterion names onto one strategy, or ``None`` for the old path.
-
-    Combining names with ``-c a -c b`` means "intersect these filter sets",
-    which has no meaning once a name carries a whole entry expression: two
-    expressions do not compose into one rule. So a strategy alias may only be
-    screened on its own.
-    """
     selected = tuple(names)
     aliased = [name for name in selected if aliased_strategy(name) is not None]
     if not aliased:
         return None
     if len(selected) > 1:
         others = sorted(set(selected) - set(aliased))
-        # With two strategy aliases the difference is empty, and "cannot be
-        # combined with []" reads as a bug rather than as the refusal it is.
         combined = f"with {others}" if others else "with each other"
         raise UnscreenableStrategyError(
             f"criteria {sorted(aliased)} name strategies, which carry a whole "
@@ -165,19 +104,12 @@ def resolve_screen_strategy(names: Sequence[str]) -> ScreenStrategy | None:
         )
     name = aliased[0]
     spec = aliased_strategy(name)
-    assert spec is not None  # aliased was built from a non-None lookup
+    assert spec is not None
     return ScreenStrategy(criterion=name, spec=ensure_screenable(spec))
 
 
-#: Hex digits of the settings fingerprint carried in a bar-rule label. Eight
-#: is short enough to read in a terminal and wide enough that two settings a
-#: user would actually type will not collide.
 _FINGERPRINT_WIDTH = 8
 
-#: Profile fields the fingerprint ignores. ``tv_prefilter`` narrows the field
-#: before bars are fetched and may only ever remove names the bar rule would
-#: have removed anyway, so it cannot change who is a candidate - and a run with
-#: a prefilter must stay diffable against one without.
 _UNFINGERPRINTED_GATES = frozenset({"tv_prefilter"})
 
 
@@ -188,17 +120,6 @@ def settings_fingerprint(
     interval: str = DEFAULT_INTERVAL,
     universe_policy: Mapping[str, Any] | None = None,
 ) -> str:
-    """A short stable digest of everything that decides who is a candidate.
-
-    Two runs sharing a fingerprint asked the same question, so their
-    added/removed diff is meaningful. Two runs that do not share one did not,
-    and history must not diff across them - which is the whole reason a label
-    carries it.
-
-    Derived from the field list rather than from a hand-written tuple, so a
-    gate added to :class:`~screener.strategies.spec.StrategyProfile` is
-    fingerprinted without anyone remembering to add it here.
-    """
     import hashlib
     import json
 
@@ -224,21 +145,6 @@ def screen_label(
     universe: str | None,
     fingerprint: str | None = None,
 ) -> str:
-    """The ``runs.criteria`` label, which records the semantics of the run.
-
-    A filters-only run keeps the label it always had, so its history is
-    continuous. A bar-rule run gets a new one, because the same name now
-    answers a different question and a diff must never cross that change (D17
-    in docs/plans/unify-screen-backtest.md). The universe mode is part of the
-    label for the same reason: the two modes see different fields, so their
-    added/removed diffs are not comparable (D9).
-
-    ``fingerprint`` extends that rule to the gates. A screen run with
-    ``--min-price 50`` is not the same question as one without, so it must not
-    diff against it; the digest from :func:`settings_fingerprint` says so in
-    the label. The universe stays spelled out rather than folded into the
-    digest: it is the part a reader needs to see.
-    """
     joined = "+".join(names)
     if strategy is None:
         return joined
@@ -247,25 +153,11 @@ def screen_label(
 
 
 def prefilter_filters(strategy: ScreenStrategy) -> list:
-    """Return no live field cuts for a completed-bar strategy screen.
-
-    Vendor snapshots have no completed-session timestamp contract.
-    Even a locally wider filter can drop yesterday's valid candidate today,
-    and cross-sectional strategies must retain their full rank reference.
-    Keep profile declarations for compatibility, but do not apply them here.
-    """
     return []
 
 
 @dataclass(frozen=True)
 class UniverseField:
-    """The names ``--universe`` will screen, and how they were chosen.
-
-    ``note`` is empty for a plain index or file, where the name says everything
-    there is to say. A membership-window universe fills it in, because there
-    the field is a dated answer and the reader has to be told which date.
-    """
-
     tickers: list[str]
     note: str = ""
     benchmark: str | None = None
@@ -278,15 +170,6 @@ class UniverseField:
 def _members_open_on(
     windows: Sequence[tuple[str, date, date | None]], as_of: date
 ) -> list[str]:
-    """Symbols whose half-open ``[start, end)`` window contains ``as_of``.
-
-    A screen is a statement about today, so today's open windows are the whole
-    of the correct field: a name added last month belongs in it, and one
-    dropped last month does not, even though both appear in the snapshot file.
-    Taking the union of every snapshot instead - which is what
-    ``UniverseSelection.symbols`` is - would screen names that have left the
-    index.
-    """
     return list(
         dict.fromkeys(
             symbol
@@ -307,15 +190,6 @@ def resolve_universe_field(
     dynamic_lookback: int = 60,
     dynamic_rebalance: str = "monthly",
 ) -> UniverseField:
-    """Resolve a named universe, a config-defined universe, or a file.
-
-    Built-ins win, then the ``--universe-config`` definitions, then the name is
-    read as a path. That is the same order :func:`load_universe_selection` uses
-    for ``backtest-rolling``, so one name cannot mean two different books
-    depending on which command asked. The built-in ``dynamic`` universe goes
-    through that loader too, with the same ``dynamic_*`` policy arguments, so
-    the screen selects its lagged-ADV membership the way the backtest does.
-    """
     from screener.universes import (
         UniverseRequest,
         UniverseSource,
@@ -356,8 +230,6 @@ def resolve_universe_field(
                 )
                 definition_policy: Mapping[str, Any] = {"base": base}
             else:
-                # Hash the selected definition, not the file digest or today's
-                # selected members. Other books and index churn are irrelevant.
                 from screener.universes import _config_entry
 
                 assert config_path is not None
@@ -404,20 +276,12 @@ def resolve_universe_field(
 def resolve_universe_tickers(
     universe: str, market: str, *, config_path: str | Path | None = None
 ) -> list[str]:
-    """Resolve a named universe or a universe file into TradingView symbols."""
     return resolve_universe_field(universe, market, config_path=config_path).tickers
 
 
 def _bar_display_row(
     bars: pd.DataFrame, ticker: str, as_of: pd.Timestamp | None = None
 ) -> dict[str, object]:
-    """Display columns for a ticker the TradingView scan never returned.
-
-    ``--universe`` mode runs no scan, so there is no snapshot row to show. The
-    values come from the same bars the rule was evaluated on, which is the
-    honest source: ``market_cap_basic`` has no bar equivalent and stays NaN
-    rather than being invented.
-    """
     if as_of is not None:
         bars = bars.loc[bars.index <= as_of]
     close = float(bars["close"].iloc[-1])
@@ -425,7 +289,6 @@ def _bar_display_row(
     change = (close / previous - 1.0) * 100.0 if previous else float("nan")
     return {
         "ticker": ticker,
-        # Enrichment uses the plain symbol; persistence uses canonical ticker.
         "name": ticker.split(":", 1)[-1],
         "description": "",
         "close": close,
@@ -435,13 +298,6 @@ def _bar_display_row(
     }
 
 
-#: Share of the requested names that must arrive with bars before the run is
-#: reported without comment. The measure is "any bars at all in the window",
-#: not "a bar on the as-of date": a micro cap that simply did not trade that
-#: session is ordinary on a field this wide, while a name the vendor served
-#: nothing for is a hole in the field. ``setup_score`` is a percentile of
-#: whichever names loaded, so a field with holes scores differently from the
-#: same field without them - which is what makes this worth saying.
 _FIELD_COVERAGE_FLOOR = 0.9
 
 
@@ -452,7 +308,6 @@ def _warn_thin_field(
     as_of: pd.Timestamp | None,
     warnings: list[str],
 ) -> None:
-    """Report a field the vendor served nothing for a real share of."""
     if as_of is None or requested <= 0:
         return
     loaded = sum(
@@ -475,18 +330,6 @@ def resolve_screen_gates(
     market: str,
     overrides: Mapping[str, Any] | None = None,
 ) -> StrategyProfile:
-    """The candidate gates the screen applies for ``strategy`` on ``market``.
-
-    The mirror of
-    :func:`screener.backtester.workflow.resolve_rolling_gates`: for one
-    strategy and one market the two must return the same gates, or a screen
-    names candidates no backtest would have entered. ``tests/correctness``
-    asserts that equality across the whole strategy registry.
-
-    ``overrides`` are the gate flags the user actually typed, in the same
-    ``resolve_strategy_profile`` form the rolling engine builds - so a typed
-    flag wins here exactly as it wins there.
-    """
     return resolve_strategy_profile(strategy.spec, overrides, market=market)
 
 
@@ -511,36 +354,6 @@ def screen_candidates(
     dynamic_universe_rebalance: str = "monthly",
     warnings: list[str],
 ) -> pd.DataFrame:
-    """Rank ``tickers`` by ``strategy``'s entry rule as of ``as_of``.
-
-    Builds the price panel and the signal panel exactly the way
-    ``prepare_rolling_backtest`` does and reads the ``as_of`` row out of it, so
-    the rows returned here are the rows the rolling engine would have entered
-    on that date. That identity is the point of the whole exercise and is
-    pinned by ``tests/correctness`` rather than argued for here.
-
-    ``scanned`` carries the TradingView snapshot rows in default mode, so the
-    display columns stay the ones the screen has always shown. In
-    ``--universe`` mode it is ``None`` and the display columns come from bars.
-
-    ``strict`` is forwarded with ``refresh`` to the price fetcher: this whole
-    path ranks off bars, so serving a stale panel here would rank a run on
-    bars that were not actually refreshed. ``strict`` without ``refresh`` is a
-    no-op, exactly as on the bar-score path.
-
-    ``limit`` and ``order_by`` are applied to the finished frame rather than
-    inside the candidate layer. The candidate layer takes the percentile over
-    the whole eligible field anyway, so the same name scores the same at
-    ``-n 10`` and at ``-n 100``.
-
-    ``gates`` is the resolved candidate gates. ``None`` means "whatever this
-    strategy declares on this market", which is what
-    :func:`resolve_screen_gates` answers and what the rolling backtest would
-    have used; a caller passing a profile is stating the gates outright.
-
-    ``max_universe`` caps the field before bars are fetched, ``0`` meaning no
-    cap. It is run-scoped, like the universe itself, so it is not a gate.
-    """
     from screener.backtester.data import build_price_fetcher
     from screener.backtester.price_panel import PricePanelInputs, build_price_panel
     from screener.backtester.signal_panel import (
@@ -568,10 +381,6 @@ def screen_candidates(
         fundamental_fetcher=fundamental_fetcher,
         earnings_blackout_days=profile.earnings_blackout_days,
     )
-    # An intraday screen asks about the last completed bar *of* the as-of date,
-    # so the window has to run to the end of that session rather than to its
-    # midnight - which is where a bare date lands and which would exclude every
-    # bar of the day being asked about.
     end_ts = _end_of_window(as_of, interval)
     start_ts = _screen_window_start(
         end_ts,
@@ -623,11 +432,6 @@ def screen_candidates(
         fetcher,
         entry_ast=program.entry_ast,
         exit_ast=program.exit_ast,
-        # The liquidity gate is a rolling mean over ``avg_dollar_volume_window``
-        # bars, so the panel has to carry that much history even when the entry
-        # rule itself needs less. A backtest's window is long enough that this
-        # never bites; a screen's window is a fortnight, so without it the gate
-        # would be judged on a handful of bars.
         lookback=max(
             program.lookback,
             profile.avg_dollar_volume_window,
@@ -647,23 +451,8 @@ def screen_candidates(
         end_ts=end_ts,
         warnings=warnings,
         limit=None,
-        # A screen runs against a live market, where the vendor serves a
-        # partial bar for the open session to whichever names it happened to
-        # refresh. That bar is on the master calendar (a union over tickers),
-        # so without this the as-of snaps onto a session almost nobody has and
-        # the run ranks a handful of names against each other - a different
-        # handful every run, as the cache fills. The rolling engine never sees
-        # such a row, which is why the floor is the screen's to set.
         min_coverage=DEFAULT_MIN_AS_OF_COVERAGE,
-        # The screen's as-of bar is the newest bar there is, so the
-        # backtester's "a later bar must exist to fill the entry on" rule would
-        # reject every name. A screen names today's triggers; the fill is
-        # tomorrow's problem, and tomorrow's bar does not exist yet.
         require_next_bar=False,
-        # The coverage floor accepts a session most of the field has, but for
-        # a while after the open the vendor has served it to only part of the
-        # field. A name it has not reached yet is ranked on its own previous
-        # bar rather than dropped from the run and from its sector's field.
         max_stale_sessions=DEFAULT_MAX_STALE_SESSIONS,
     )
     _warn_thin_field(
@@ -693,18 +482,8 @@ def _candidate_frame(
     warnings: list[str] | None = None,
     as_of: pd.Timestamp | None = None,
 ) -> pd.DataFrame:
-    """Render candidates as the screen's result frame, in rank order.
-
-    ``order_by`` re-sorts the finished rows the way the snapshot path lets
-    ``--sort`` re-sort a scan; the rule still decides membership, so only the
-    presentation order changes. ``limit`` is applied last, after the score, so
-    the score does not depend on it.
-    """
     if not candidates:
         return pd.DataFrame(columns=[*_DISPLAY_COLUMNS, OUTPUT_SCORE_COLUMN])
-    # The candidate layer scored these names when it ranked them, over the
-    # whole eligible field and before ``limit``, so there is nothing to
-    # recompute here - and nothing that could disagree with the ranking.
     scores = {c.ticker: c.setup_score for c in candidates}
     order = [c.ticker for c in candidates]
     rank_order = order_by is None or order_by == OUTPUT_SCORE_COLUMN
@@ -715,9 +494,6 @@ def _candidate_frame(
                 for ticker in order
                 if ticker in bars_by_tv and not bars_by_tv[ticker].empty
             ]
-        # ``DataFrame.head`` uses this same slicing rule for zero and negative
-        # limits. Clip before display-row construction, but only when no
-        # display column still needs the complete frame for sorting.
         order = order[:limit]
 
     if scanned is not None and not scanned.empty and "ticker" in scanned.columns:
@@ -751,15 +527,6 @@ def _candidate_frame(
 def _sorted_rows(
     rows: pd.DataFrame, order_by: str | None, warnings: list[str] | None
 ) -> pd.DataFrame:
-    """Order the finished rows by ``order_by``, descending.
-
-    ``setup_score`` and ``None`` both mean "keep rank order": the rows arrive
-    ranked by exactly what the score is a percentile of, so re-sorting on it
-    would only reorder ties. Any other name is a column of the display frame -
-    a TradingView column in default mode - and is refused loudly rather than
-    silently ignored when the frame does not carry it, which is the whole
-    failure this replaces.
-    """
     if order_by is None or order_by == OUTPUT_SCORE_COLUMN:
         return rows
     if order_by not in rows.columns:
@@ -786,14 +553,6 @@ def _check_interval(
     fundamental_fetcher: FundamentalFetcher | None,
     earnings_blackout_days: int | None,
 ) -> None:
-    """Refuse an intraday interval the rest of the screen cannot honour.
-
-    Both refusals are about dated data meeting undated bars. A fundamental
-    column is stamped with a filing date and forward-filled onto daily bars;
-    an earnings blackout suppresses whole calendar days. Neither has an
-    intraday spelling, so an intraday run would silently apply them to the
-    wrong bars rather than fail. Saying so is the honest answer.
-    """
     if interval == DEFAULT_INTERVAL:
         return
     if fundamental_fetcher is not None:
@@ -812,12 +571,6 @@ def _check_interval(
 
 
 def _end_of_window(as_of: date, interval: str) -> pd.Timestamp:
-    """The last instant of ``as_of`` the panel should be built through.
-
-    Daily bars are stamped at midnight, so a bare date is already the right
-    end. Intraday bars are stamped through the session, so the window has to
-    run to the end of the day or it would hold none of them.
-    """
     end = pd.Timestamp(as_of)
     if interval == DEFAULT_INTERVAL:
         return end
@@ -825,7 +578,6 @@ def _end_of_window(as_of: date, interval: str) -> pd.Timestamp:
 
 
 def _window_days(fundamental_fetcher: FundamentalFetcher | None) -> int:
-    """Calendar days of window to build the panel over."""
     return (
         _WINDOW_SLACK_DAYS
         if fundamental_fetcher is None
@@ -840,20 +592,6 @@ def _screen_window_start(
     dynamic_universe_size: int | None,
     dynamic_universe_rebalance: str,
 ) -> pd.Timestamp:
-    """Start at the active dynamic rebalance period's first calendar day.
-
-    The dynamic universe holds the membership selected on the first trading
-    bar of each period. A short fixed screen window can start after a monthly
-    or quarterly anchor and select from a later ADV observation instead.
-    Extending the master calendar to the period boundary reproduces the held
-    membership, while price-panel warmup supplies the lagged ADV lookback.
-
-    The window reaches back to the start of the period *before* ``end_ts``'s.
-    The bar actually screened is the last trading bar on or before ``end_ts``,
-    and on a weekend, a holiday, or a run before the day's bar exists, that
-    bar snaps back into the previous period. The trading calendar is not
-    known until the panel is built, so the extra period covers the snap.
-    """
     ordinary = end_ts - pd.Timedelta(days=_window_days(fundamental_fetcher))
     if dynamic_universe_size is None or dynamic_universe_rebalance == "daily":
         return ordinary
@@ -873,14 +611,6 @@ def _fundamentals_for(
     market: str,
     refresh: bool,
 ) -> tuple[FundamentalFetcher | None, str | None]:
-    """The fundamentals fetcher this strategy's expressions need, if any.
-
-    A strategy naming ``revenue_up_3q`` or ``eps_growth_yoy`` has no such
-    column on bars until a provider merges it in. Without this the name simply
-    failed to resolve per ticker, and the per-ticker guard turned that into a
-    warning and an empty screen - a refusal dressed as a result. The provider
-    default matches the backtester's, so the two paths fetch the same values.
-    """
     from screener.backtester.cli_common import referenced_fundamental_fields
     from screener.backtester.fundamentals import (
         build_fundamental_fetcher,

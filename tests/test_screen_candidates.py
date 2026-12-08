@@ -1,13 +1,3 @@
-"""Stage 6 guards: criterion names as aliases onto the strategy registry.
-
-The flip (docs/plans/unify-screen-backtest.md) makes selected criterion names
-resolve to a strategy whose entry expression is evaluated over local bars,
-instead of to TradingView filters plus a snapshot ranking recipe. These tests
-pin the resolution, the refusals, the run label and the two universe modes.
-Whether the bar path agrees with the rolling engine is pinned separately in
-``tests/correctness``.
-"""
-
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -48,8 +38,6 @@ from screener.strategies.spec import (
     registry as strategy_registry,
 )
 
-#: The criterion names that also exist as a strategy. Stage 6 turns exactly
-#: these into aliases; every other criterion keeps its old snapshot path.
 ALIASED = frozenset(
     {"breakout", "mark_minervini", "momentum_12_1", "momentum_12_1_ema10"}
 )
@@ -73,15 +61,13 @@ def _request(**overrides: object) -> ScreenRequest:
         "report_path": None,
     }
     base.update(overrides)
-    return ScreenRequest(**base)  # type: ignore[arg-type]
+    return ScreenRequest(**base)
 
 
 class TestAliasing:
     def test_the_overlap_between_criteria_and_strategies_is_exactly_the_aliases(
         self,
     ) -> None:
-        # If a fourth name ever exists in both registries it silently changes
-        # meaning, so the set is asserted rather than derived at screen time.
         overlap = set(CRITERIA) & set(strategy_registry.names())
         assert overlap == set(ALIASED)
 
@@ -100,12 +86,6 @@ class TestAliasing:
         assert resolve_screen_strategy((name,)) is None
 
     def test_the_default_criterion_aliases_the_rolling_ema_stack(self) -> None:
-        """`-c ema` must run the same rule backtest-rolling measures.
-
-        The criterion is named `ema` and the strategy `ema_stack`, so the
-        registry lookup alone never connected them and the default screen
-        silently ran the TradingView filter set instead of the bar rule.
-        """
         resolved = resolve_screen_strategy(("ema",))
 
         assert resolved is not None
@@ -126,8 +106,6 @@ class TestAliasing:
     def test_the_two_alias_refusal_names_the_conflict_rather_than_an_empty_set(
         self,
     ) -> None:
-        # The difference between the selected names and the aliased ones is
-        # empty here, so the message must not render it as "combined with []".
         with pytest.raises(UnscreenableStrategyError) as excinfo:
             resolve_screen_strategy(("breakout", "momentum_12_1"))
 
@@ -137,8 +115,6 @@ class TestAliasing:
 
 class TestUnscreenable:
     def test_a_callable_only_strategy_is_refused_by_kind(self) -> None:
-        # Refusal keys off the spec's shape, not off a name list, so a future
-        # callable-only strategy is refused without anyone updating a constant.
         spec = CallableStrategySpec(name="stateful", callable_fn=lambda *a, **k: [])
 
         with pytest.raises(UnscreenableStrategyError, match="callable-only"):
@@ -168,16 +144,12 @@ class TestLabel:
         )
 
     def test_a_bar_rule_run_is_labelled_so_a_diff_cannot_cross_the_flip(self) -> None:
-        # D17: the same name now answers a different question, so its run must
-        # not diff against the pre-flip history stored under the bare name.
         strategy = resolve_screen_strategy(("breakout",))
         assert screen_label(("breakout",), strategy=strategy, universe=None) == (
             "breakout@tv"
         )
 
     def test_the_universe_mode_is_part_of_the_label(self) -> None:
-        # D9: the two modes see different fields, so their added/removed diffs
-        # are not comparable and must not share a history row.
         strategy = resolve_screen_strategy(("breakout",))
         assert (
             screen_label(("breakout",), strategy=strategy, universe="nifty50")
@@ -212,12 +184,9 @@ class TestPrefilter:
     def test_the_prefilter_yields_that_criterion_s_own_filters(self, name: str) -> None:
         strategy = resolve_screen_strategy((name,))
         assert strategy is not None
-        # Live snapshot fields cannot cut a completed-session candidate field.
         assert prefilter_filters(strategy) == []
 
     def test_a_strategy_without_a_prefilter_scans_unfiltered(self) -> None:
-        # No declared prefilter means no field cut, which is always sound: the
-        # bar rule then judges every name the scan returned.
         spec = ExpressionStrategySpec(name="no_prefilter", entry="close > 0")
         strategy = ScreenStrategy(criterion="no_prefilter", spec=spec)
 
@@ -244,9 +213,6 @@ class TestUniverseMode:
     def test_a_snapshot_universe_resolves_to_the_window_open_today(
         self, tmp_path
     ) -> None:
-        # The union of every snapshot would screen names that have left the
-        # index. Only the window open today is the live field, so LEFT - which
-        # was dropped in 2021 - must not come back.
         snapshots = tmp_path / "snaps.csv"
         snapshots.write_text(
             "effective_date,symbol\n"
@@ -296,9 +262,6 @@ class TestUniverseMode:
     def test_the_built_in_dynamic_universe_keeps_its_selection_policy(
         self, monkeypatch
     ) -> None:
-        # ``--universe dynamic`` is a built-in on backtest-rolling. Read as a
-        # file path here, it crashed, and a screen could not hold the book the
-        # backtest selects.
         from types import SimpleNamespace
 
         from screener import universes
@@ -327,14 +290,10 @@ class TestUniverseMode:
         assert field.dynamic_rebalance == "weekly"
 
     def test_a_config_universe_needs_its_config(self) -> None:
-        # Without --universe-config the name falls through to the file reader,
-        # which is the honest failure: there is nowhere else it could be.
         with pytest.raises(FileNotFoundError):
             resolve_universe_tickers("nifty500_pit", "india")
 
     def test_universe_without_a_strategy_alias_is_refused(self, monkeypatch) -> None:
-        # A filters-only criterion has no bar rule, so there is nothing to run
-        # against a local universe; failing loudly beats screening on nothing.
         def unexpected_scan(**kwargs: object) -> tuple[int, pd.DataFrame]:
             raise AssertionError("scan must not run once the request is refused")
 
@@ -348,9 +307,6 @@ class TestWorkflowWiring:
     def test_the_bar_path_scans_with_the_prefilter_and_never_with_a_scorer(
         self, monkeypatch
     ) -> None:
-        # The scan's only job in default mode is the field cut: ranking comes
-        # from the bar rule, so asking TradingView to score would be dead work
-        # on a scale the run does not use.
         captured: dict[str, object] = {}
 
         def fake_scan(**kwargs: object) -> tuple[int, pd.DataFrame, datetime]:
@@ -375,19 +331,12 @@ class TestWorkflowWiring:
         assert captured["filters"] == []
         assert captured["tickers"] == ["NSE:AAA", "NSE:BBB"]
         assert captured["strategy"] == "breakout"
-        # The digest is the settings fingerprint; the readable part is what
-        # says which mode ran. Both must be there, so the mode is asserted
-        # exactly and the digest only for its shape.
         assert outcome.label.startswith("breakout@tv#")
         assert outcome.total == 2
 
     def test_the_prefilter_scan_is_not_cut_to_the_result_limit(
         self, monkeypatch
     ) -> None:
-        # The scan is a field cut, so capping it at ``-n`` would hand the rule
-        # only the top ``-n`` names by raw volume and drop names the rule
-        # keeps - the one thing a prefilter may never do (D21). ``--limit``
-        # belongs to the candidates the rule returns.
         captured: dict[str, object] = {}
 
         def fake_scan(**kwargs: object) -> tuple[int, pd.DataFrame, datetime]:
@@ -415,9 +364,6 @@ class TestWorkflowWiring:
     def test_the_bar_path_forwards_sort_to_the_candidate_layer(
         self, monkeypatch
     ) -> None:
-        # --sort was silently dropped on this path: the run answered in rank
-        # order with no error, so a user asking for volume order got rank
-        # order and no way to tell.
         captured: dict[str, object] = {}
 
         def fake_scan(**kwargs: object) -> tuple[int, pd.DataFrame, datetime]:
@@ -466,8 +412,6 @@ class TestWorkflowWiring:
         assert captured["scanned"] is None
         assert captured["tickers"] == ["NSE:AAA", "NSE:BBB", "NSE:CCC"]
         assert outcome.label.startswith("breakout@universe:nifty50#")
-        # `total` is the field the rule judged, which in this mode is the whole
-        # universe rather than a vendor-narrowed slice.
         assert outcome.total == 3
 
     def test_universe_mode_forwards_the_dynamic_selection_policy(
@@ -558,19 +502,13 @@ class TestScreenWindow:
     @pytest.mark.parametrize(
         ("end", "rebalance", "snapped_period_start"),
         [
-            # A Sunday the 1st snaps back to Friday Oct 30, in October.
             ("2026-11-01", "monthly", "2026-10-01"),
-            # New Year's Day snaps to Dec 31, in the October quarter.
             ("2027-01-01", "quarterly", "2026-10-01"),
         ],
     )
     def test_dynamic_window_covers_the_period_of_a_snapped_as_of_bar(
         self, end, rebalance, snapped_period_start
     ) -> None:
-        # The screened bar is the last trading bar on or before ``end``. When
-        # it falls in the previous period, that period's first bar must be in
-        # the window or membership is selected on a later bar than the
-        # rolling engine uses.
         start = _screen_window_start(
             pd.Timestamp(end),
             fundamental_fetcher=None,
@@ -595,8 +533,6 @@ class TestScreenWindow:
 
 class TestCandidateFrame:
     def test_no_tickers_yields_the_empty_result_shape(self) -> None:
-        # An empty field must not raise: it is an ordinary "nothing qualified"
-        # answer, and the caller still needs the display columns to render it.
         strategy = resolve_screen_strategy(("breakout",))
         assert strategy is not None
 
@@ -646,13 +582,6 @@ class TestCandidateFrame:
 def _candidate(
     ticker: str, rank: int, score: float | None, setup_score: float | None = None
 ) -> Candidate:
-    """One candidate as the candidate layer hands it over.
-
-    ``setup_score`` defaults to a value that falls with ``rank``, which is the
-    only relationship the frame builder relies on: the layer takes the
-    percentile over the whole eligible field, so a lower rank always carries a
-    lower score.
-    """
     return Candidate(
         ticker=ticker,
         rank=rank,
@@ -676,9 +605,6 @@ def _bars(close: float, previous: float, volume: float) -> pd.DataFrame:
 
 class TestResultFrame:
     def test_rows_keep_the_candidate_layer_s_rank_order(self) -> None:
-        # The screen's ordering must be the candidate layer's ordering, not a
-        # re-sort by the score column: they can only agree if the score is
-        # derived from the same basis, which is what the next test pins.
         scanned = pd.DataFrame(
             {
                 "ticker": ["NSE:AAA", "NSE:BBB", "NSE:CCC"],
@@ -699,9 +625,6 @@ class TestResultFrame:
     def test_the_score_column_is_the_one_the_candidate_layer_assigned(
         self,
     ) -> None:
-        # The score is computed with the candidate, over the whole eligible
-        # field, so the frame must carry it through untouched rather than
-        # re-deriving a percentile of whoever survived to this point.
         candidates = [
             _candidate("NSE:CCC", 1, 900.0, setup_score=100.0),
             _candidate("NSE:AAA", 2, 5.0, setup_score=62.5),
@@ -714,8 +637,6 @@ class TestResultFrame:
         assert scores.tolist() == [100.0, 62.5, 12.5]
 
     def test_a_dollar_volume_ranked_day_still_scores(self) -> None:
-        # A strategy that writes no factor score ranks on dollar volume, and the
-        # score column must follow that basis instead of coming out all-NaN.
         candidates = [_candidate("NSE:BBB", 1, None), _candidate("NSE:AAA", 2, None)]
         scanned = pd.DataFrame({"ticker": ["NSE:AAA", "NSE:BBB"]})
 
@@ -724,18 +645,12 @@ class TestResultFrame:
         assert scores.notna().all()
 
     def test_universe_mode_takes_its_display_columns_from_bars(self) -> None:
-        # There is no snapshot row in --universe mode, so close/change/volume
-        # come from the bars the rule was evaluated on. market_cap_basic has no
-        # bar equivalent and stays NaN rather than being invented.
         candidates = [_candidate("NSE:AAA", 1, 5.0)]
         bars = {"NSE:AAA": _bars(close=110.0, previous=100.0, volume=2_000.0)}
 
         df = _candidate_frame(candidates, bars, None)
 
         row = df.iloc[0]
-        # ``name`` is the plain symbol, matching what the TradingView snapshot
-        # puts there: history keys on it and both enrichment paths look the
-        # symbol up by it, so the exchange prefix must not survive.
         assert row["ticker"] == "NSE:AAA"
         assert row["name"] == "AAA"
         assert row["close"] == pytest.approx(110.0)
@@ -759,8 +674,6 @@ class TestResultFrame:
             assert result.iloc[0]["change"] == pytest.approx(0.0)
 
     def test_sort_reorders_the_finished_rows_by_a_display_column(self) -> None:
-        # Membership still comes from the rule; only the presentation order
-        # changes, exactly as --sort re-sorts a snapshot scan.
         candidates = [_candidate("NSE:AAA", 1, 9.0), _candidate("NSE:BBB", 2, 8.0)]
         scanned = pd.DataFrame({"ticker": ["NSE:AAA", "NSE:BBB"], "volume": [1.0, 2.0]})
 
@@ -820,9 +733,6 @@ class TestResultFrame:
         assert rendered == result["ticker"].tolist()
 
     def test_the_score_does_not_depend_on_the_result_limit(self) -> None:
-        # setup_score used to be a percentile of the truncated top-N, so the
-        # same name scored differently at -n 1 and -n 3 and the column meant
-        # something different from the snapshot path's absolute composite.
         candidates = [
             _candidate("NSE:AAA", 1, 9.0),
             _candidate("NSE:BBB", 2, 5.0),
@@ -853,13 +763,6 @@ class TestResultFrame:
 
 
 class TestFundamentalWiring:
-    """A strategy that reads a fundamental must get a provider, not a warning.
-
-    Nothing merged those dated columns into the bars on this path, so the name
-    failed to resolve per ticker and the per-ticker guard turned the refusal
-    into a log line plus an empty table.
-    """
-
     def test_an_expression_reading_fundamentals_gets_a_fetcher(self) -> None:
         fetcher, provider = _fundamentals_for(
             "close > 0 and revenue_up_3q > 0",
@@ -913,12 +816,6 @@ class TestFundamentalWiring:
 
 
 class TestThinFieldWarning:
-    """``setup_score`` is a percentile of the names that loaded, so say so.
-
-    A name missing from the panel is not ranked and not shown; nothing else in
-    the output reveals that the field the percentile is over shrank.
-    """
-
     @staticmethod
     def _bars(*days: str) -> pd.DataFrame:
         index = pd.DatetimeIndex([pd.Timestamp(d) for d in days])
@@ -940,7 +837,6 @@ class TestThinFieldWarning:
         assert "2026-08-28" in warnings[0]
 
     def test_a_name_that_simply_did_not_trade_is_not_a_hole(self) -> None:
-        """Illiquid names skip sessions; that is the field, not a failure."""
         as_of = pd.Timestamp("2026-08-28")
         bars_by_tv = {f"NSE:{i:03d}": self._bars("2026-08-27") for i in range(19)}
         bars_by_tv["NSE:AAA"] = self._bars("2026-08-28")
@@ -961,7 +857,6 @@ class TestThinFieldWarning:
         assert warnings == []
 
     def test_no_as_of_bar_is_not_a_coverage_claim(self) -> None:
-        """The empty-window case is already reported; do not report it twice."""
         warnings: list[str] = []
         _warn_thin_field({}, requested=10, as_of=None, warnings=warnings)
         assert warnings == []

@@ -1,5 +1,3 @@
-"""Daily options panels built on the repository's canonical snapshot store."""
-
 from __future__ import annotations
 
 import json
@@ -41,7 +39,6 @@ class SnapshotResult:
 
 
 def metrics_row(chain: OptionChain) -> dict[str, object]:
-    """Flatten one chain's metrics into the stable panel schema."""
     metrics = compute_chain_metrics(chain)
     row = metrics.model_dump()
     row["as_of"] = pd.Timestamp(metrics.as_of.date())
@@ -70,7 +67,6 @@ def _history_metrics(group: pd.DataFrame) -> pd.DataFrame:
     ordered["iv_rank"] = ((iv - expanding_min) / spread * 100.0).where(spread > 0)
     ordered["iv_history_days"] = history_days.astype(int)
 
-    # Share of observed IVs so far at or below today's, once two are seen.
     less_or_equal = iv.expanding(min_periods=2).rank(method="max")
     ordered["iv_percentile"] = (less_or_equal / history_days * 100.0).where(iv.notna())
 
@@ -107,7 +103,6 @@ def _history_metrics(group: pd.DataFrame) -> pd.DataFrame:
 
 
 def enrich_panel_history(frame: pd.DataFrame) -> pd.DataFrame:
-    """Add causal expanding/trailing fields to a metrics panel."""
     if frame.empty:
         return frame.copy()
     required = {"as_of", "SYMBOL"}
@@ -133,11 +128,6 @@ def enrich_panel_history(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def append_metrics_rows(panel_name: str, rows: pd.DataFrame) -> pd.DataFrame:
-    """Merge rows, recompute causal history fields, and atomically persist.
-
-    The history fields depend on every earlier row of a symbol, so they are
-    recomputed inside the panel lock from the panel as it is on disk then.
-    """
     return append_panel_snapshot(
         panel_name,
         rows,
@@ -149,7 +139,6 @@ def append_metrics_rows(panel_name: str, rows: pd.DataFrame) -> pd.DataFrame:
 def append_chains(
     chains: Mapping[str, OptionChain] | Iterable[OptionChain], *, market: str
 ) -> pd.DataFrame:
-    """Compute and persist one daily row for each supplied chain."""
     if market not in OPTIONS_PANEL_NAMES:
         raise ValueError(f"unsupported options market: {market}")
     values = chains.values() if isinstance(chains, Mapping) else chains
@@ -158,7 +147,6 @@ def append_chains(
 
 
 def read_options_panel(market: str) -> pd.DataFrame:
-    """Read a market options panel, returning an empty frame when absent."""
     try:
         name = OPTIONS_PANEL_NAMES[market]
     except KeyError:
@@ -168,7 +156,6 @@ def read_options_panel(market: str) -> pd.DataFrame:
 
 
 def show_symbol(market: str, symbol: str) -> pd.DataFrame:
-    """Return all accumulated rows for one normalized underlying."""
     panel = read_options_panel(market)
     if panel.empty or "SYMBOL" not in panel.columns:
         return pd.DataFrame(columns=panel.columns)
@@ -192,7 +179,6 @@ def build_india_panel(
     on_progress: ProgressCallback | None = None,
     on_error: ErrorCallback | None = None,
 ) -> pd.DataFrame:
-    """Backfill point-in-time India metrics from daily UDiff bhavcopies."""
     if end < start:
         raise ValueError("end must be on or after start")
     normalized_symbols = (
@@ -214,7 +200,7 @@ def build_india_panel(
                 refresh=refresh,
                 fetcher=fetcher,
             )
-        except Exception as exc:  # noqa: BLE001 - archive gaps degrade per day
+        except Exception as exc:
             LOG.warning("options bhavcopy unavailable for %s: %s", cursor, exc)
             if on_error is not None:
                 on_error(cursor, exc)
@@ -235,7 +221,6 @@ def snapshot_us(
     refresh: bool = False,
     max_workers: int = 4,
 ) -> SnapshotResult:
-    """Fetch bounded US live snapshots and append successful normalized rows."""
     symbols = tuple(
         dict.fromkeys(ticker.strip().upper() for ticker in tickers if ticker.strip())
     )
@@ -244,7 +229,7 @@ def snapshot_us(
     def load(symbol: str) -> OptionChain | None:
         try:
             return source.fetch_chain(symbol, "us", refresh=refresh)
-        except Exception as exc:  # noqa: BLE001 - one symbol must not abort a batch
+        except Exception as exc:
             LOG.warning("US options snapshot failed for %s: %s", symbol, exc)
             return None
 

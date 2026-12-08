@@ -1,5 +1,3 @@
-"""NSE live equity/index option-chain normalization."""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
@@ -151,7 +149,6 @@ def parse_nse_chain(
     expiry: date | None = None,
     now: datetime | None = None,
 ) -> OptionChain | None:
-    """Normalize NSE's records/filtered option-chain payload."""
     current = now or datetime.now(UTC)
     records_obj = raw.get("records")
     records = records_obj if isinstance(records_obj, dict) else {}
@@ -208,8 +205,6 @@ def _default_fetcher(symbol: str, *, refresh: bool = False) -> dict[str, Any] | 
 
 
 class NSELiveOptionsProvider:
-    """Adapter over the existing primed NSE option-chain seam."""
-
     def __init__(
         self,
         *,
@@ -238,16 +233,6 @@ class NSELiveOptionsProvider:
         return parse_nse_chain(raw, symbol=normalized, expiry=expiry, now=self.now())
 
 
-# ---------------------------------------------------------------------------
-# Raw NSE option-chain HTTP transport
-#
-# NSE serves the equity/index option chain live only (no historical archive).
-# This is the low-level fetch that primes the browser session and returns the
-# raw JSON payload; ``NSELiveOptionsProvider`` (above) normalizes it into an
-# ``OptionChain``. It lives here so the options package owns its own transport
-# and ``unusual_volume`` depends on ``options`` rather than the reverse.
-# ---------------------------------------------------------------------------
-
 _OC_EQUITY_URL = "https://www.nseindia.com/api/option-chain-equities?symbol={sym}"
 _OC_INDEX_URL = "https://www.nseindia.com/api/option-chain-indices?symbol={sym}"
 _OC_INDEX_SYMBOLS = frozenset(
@@ -257,7 +242,6 @@ _OC_PAGE = "https://www.nseindia.com/option-chain"
 
 
 def fetch_option_chain(symbol: str, *, refresh: bool = False) -> dict[str, Any] | None:
-    """Fetch the raw live NSE option-chain JSON for ``symbol`` (or ``None``)."""
     import urllib.parse
 
     normalized = symbol.upper()

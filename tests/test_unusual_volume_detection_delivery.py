@@ -131,7 +131,6 @@ def _event_for_output(
 
 
 def test_direction_buying():
-    # close > open AND close in upper third of range
     assert (
         classify_direction(open_px=100, high=110, low=99, close=109, prev_close=100)
         == "BUYING"
@@ -153,7 +152,6 @@ def test_direction_churn_small_change():
 
 
 def test_direction_reversal_gap_up_close_down():
-    # gap up 3%, but bar closes below prev_close → reversal
     assert (
         classify_direction(open_px=103, high=104, low=98, close=99, prev_close=100)
         == "REVERSAL"
@@ -191,7 +189,6 @@ def test_detector_emits_extreme_event_on_volume_spike():
     bars.iat[spike_idx, bars.columns.get_loc("low")] = 99.0
     bars.iat[spike_idx, bars.columns.get_loc("high")] = 110.0
     bars.iat[spike_idx, bars.columns.get_loc("close")] = 109.5
-    # Set prior close so pct_change is positive and direction = BUYING
     bars.iat[spike_idx - 1, bars.columns.get_loc("close")] = 100.0
     spike_date = bars.index[spike_idx].date()
 
@@ -228,12 +225,11 @@ def test_detect_market_runs_per_ticker():
 def test_detector_handles_short_history():
     bars = make_bars(n=10, seed=5)
     ev = detect_ticker("X", bars, bars.index[-1].date())
-    assert ev is None  # not enough history for SMA20
+    assert ev is None
 
 
 def test_passes_volume_floor_drops_thin_names():
     bars = make_bars(n=60, seed=6)
-    # Force volumes well below 1M
     assert (
         passes_volume_floor(bars, min_avg_volume=1_000_000, as_of=bars.index[-1].date())
         is False
@@ -246,8 +242,6 @@ def test_passes_volume_floor_drops_thin_names():
 
 def test_passes_volume_floor_rejects_nan_rolling_average():
     bars = make_bars(n=60, seed=6)
-    # A NaN volume inside the trailing 20-day window leaves the rolling mean
-    # undefined; the ticker must be ineligible, not compared against NaN.
     bars.iat[-5, bars.columns.get_loc("volume")] = float("nan")
     assert (
         passes_volume_floor(bars, min_avg_volume=1_000, as_of=bars.index[-1].date())
@@ -320,9 +314,7 @@ def test_overlay_events_adds_delivery_fields():
     overlay_events([ev], panel)
     assert ev.delivery_qty == 60_000.0
     assert ev.delivery_pct == 60.0
-    # Delivery RVOL ≈ 60_000 / 30_000 = 2.0
     assert ev.delivery_rvol is not None and abs(ev.delivery_rvol - 2.0) < 1e-6
-    # Conviction = rvol * delivery_pct / 100 = 3.0 * 0.6 = 1.8
     assert abs(ev.conviction_score - 1.8) < 1e-6
     assert "strong institutional footprint" in ev.notes
 
@@ -357,11 +349,8 @@ def test_overlay_long_holder_distribution_note():
 
 
 def test_quiet_accumulation_event():
-    """Delivery RVOL >= 2 even when raw volume RVOL is below threshold."""
     bars = make_bars(start="2024-01-01", n=300, seed=7)
-    # Map by index so the as-of date matches the last bar.
     bars_by_symbol = {"RELIANCE": bars}
-    # Synthesize a delivery panel with an as-of-day spike.
     last_date = bars.index[-1].date()
     panel = _make_delivery_panel(
         ["RELIANCE"],

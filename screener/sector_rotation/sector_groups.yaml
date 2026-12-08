@@ -1,7 +1,3 @@
-# The first 65 group labels are inherited from the cited video, not its constituents.
-# Added groups and all descriptions, drivers, risks and sources are independent research.
-# Members are selected research baskets, not exhaustive industries or official indices.
-# Evidence scope: docs/sector-catalogue-india-sources.md.
 version: 1
 market: india
 benchmark: ^CRSLDX
@@ -679,7 +675,6 @@ groups:
     video_at: '17:50'
     members: [NSE:AARTIIND, NSE:DEEPAKNTR, NSE:ATUL, NSE:VINATIORGA, NSE:PAUSHAKLTD]
 
-  # Independent research additions. No video timestamps or video-derived membership.
   - id: banks
     name: Banks
     parent: Banks
@@ -1051,8 +1046,6 @@ groups:
     risks: [Different drug and service regulations, Clinical quality and expansion costs]
     sources: [https://www.apollohospitals.com/, https://archives.nseindia.com/content/indices/ind_niftyhealthcarelist.csv, *nse_equity]
 
-  # 2026-10-21 additions informed by https://www.youtube.com/watch?v=RXjwpqeBgkE (SOIC Q2 FY27 results).
-  # That video is not the catalogue source, so these groups carry no video_at timestamps.
   - id: wealth_management
     name: Wealth management
     parent: Financials

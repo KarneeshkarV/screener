@@ -1,5 +1,3 @@
-"""Rolling backtest CLI and compatibility exports."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -33,17 +31,6 @@ __all__ = ["backtest_rolling", "rolling_run_options"]
 
 
 def _print_candidates(run: Any) -> None:
-    """Print the last ranked candidate set the engine would have entered on.
-
-    The point is comparability with ``screener screen --universe``: both read
-    the same candidate matrices, so a name in one and not the other is a real
-    disagreement rather than a difference in how the two commands were run.
-
-    The date printed is the last *signal* bar of the window, which is not the
-    last bar: the engine only calls a name a candidate when a later bar exists
-    to fill the entry on. A screen has no such bar and names the last one, so
-    to compare them run the screen at the date printed here.
-    """
     from screener.backtester.rolling_simulation import prepare_rolling_backtest
     from screener.backtester.signal_panel import SignalPanel, day_candidates_from_panel
 
@@ -80,22 +67,6 @@ def _print_candidates(run: Any) -> None:
         )
 
 
-# Every option that defines *what* a rolling run is: window, universe,
-# signals, costs, sizing. Held as a list rather than a decorator stack so
-# ``backtest-monte-carlo`` can run the identical simulation from the
-# identical flags. Options that only shape how ``backtest-rolling``
-# *reports* (--candidates, --compare-reinvestment, --dashboard) stay on
-# that command.
-#
-# Typed as ``OptionDecorator``, not ``tuple[Any, ...]``: every entry is
-# applied to a command in ``rolling_run_options``, so a non-decorator here
-# is an error mypy can catch now rather than an AttributeError raised the
-# first time the CLI is invoked. Do not widen this back to ``Any``.
-# ``intraday_options`` and ``sizing_options`` are unannotated in
-# ``cli_common`` and still satisfy it; they needed
-# ``# type: ignore[untyped-decorator]`` only while they were applied as
-# ``@`` decorators to a typed function, and mypy now flags those comments
-# as unused.
 _RUN_OPTION_DECORATORS: tuple[OptionDecorator, ...] = (
     market_option(
         default="us",
@@ -267,7 +238,6 @@ _RUN_OPTION_DECORATORS: tuple[OptionDecorator, ...] = (
 
 
 def rolling_run_options(command: Any) -> Any:
-    """Apply every shared rolling-run option, in ``--help`` order."""
     for decorator in reversed(_RUN_OPTION_DECORATORS):
         command = decorator(command)
     return command
@@ -316,10 +286,6 @@ def backtest_rolling(**params: Any) -> None:
             ctx.get_parameter_source("adv_window")
             == click.core.ParameterSource.COMMANDLINE
         ),
-        # Anything but DEFAULT counts as asked-for. A --config file reaches
-        # Click as DEFAULT_MAP, and a user who turned point-in-time on there
-        # meant it just as much as one who typed the flag; treating that as a
-        # default would silently downgrade the run to a biased one.
         point_in_time_was_explicit=(
             ctx.get_parameter_source("point_in_time")
             is not click.core.ParameterSource.DEFAULT
@@ -394,8 +360,6 @@ def backtest_rolling(**params: Any) -> None:
     )
     if run.universe_note:
         console.print(f"[dim]Universe: {run.universe_note}[/dim]")
-    # The trade log is large and always lands in the tear sheet, so keep the
-    # terminal to the header plus metrics.
     print_backtest(result, sizing_comparison=sizing_comparison, show_ledger=False)
     if generated_report:
         from screener.reporting import windows_report_path

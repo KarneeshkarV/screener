@@ -1,14 +1,3 @@
-"""Parity tests for the panel form of :func:`_precompute_filter_signals`.
-
-The panel path exists purely as a speedup, so the bar it has to clear is that
-every ticker gets *exactly* the boolean Series the per-ticker loop produced —
-including for tickers that cannot be batched (duplicate index labels, mixed
-timezones) and for filter configurations that select nothing or everything.
-
-``_reference`` below is the implementation this replaced, kept verbatim as the
-oracle; if it and the panel path ever disagree, the panel path is wrong.
-"""
-
 from __future__ import annotations
 
 import warnings
@@ -23,15 +12,12 @@ from screener.backtester.core import _precompute_filter_signals
 
 @dataclass
 class _Cfg:
-    """Minimal stand-in for the three BacktestConfig fields this function reads."""
-
     min_price: float | None = 1.0
     min_avg_dollar_volume: float | None = 1000.0
     avg_dollar_volume_window: int = 20
 
 
 def _reference(bars_by_ticker: dict, cfg: _Cfg) -> dict[str, pd.Series]:
-    """The per-ticker loop the panel path replaced."""
     if cfg.min_price is None and cfg.min_avg_dollar_volume is None:
         return {}
     window = max(int(cfg.avg_dollar_volume_window), 1)
@@ -84,8 +70,6 @@ def _assert_matches_reference(bars_by_ticker: dict, cfg: _Cfg) -> dict:
     return actual
 
 
-# ── configurations ───────────────────────────────────────────────────
-
 CFGS = {
     "both_filters": _Cfg(1.0, 1000.0, 20),
     "adv_only": _Cfg(None, 1000.0, 20),
@@ -106,7 +90,6 @@ def test_matches_reference_for_aligned_bars(cfg_name):
 
 @pytest.mark.parametrize("cfg_name", list(CFGS))
 def test_matches_reference_for_ragged_bars(cfg_name):
-    """Mixed calendars: some tickers batch, the rest go solo."""
     bars_by_ticker = {
         "A": _bars(60, seed=1),
         "B": _bars(60, seed=2),
@@ -124,15 +107,7 @@ def test_no_filters_configured_returns_the_empty_sentinel():
     assert _precompute_filter_signals(bars_by_ticker, _Cfg(None, None, 20)) == {}
 
 
-# ── tickers that must not be batched ─────────────────────────────────
-
-
 def test_ragged_ticker_is_not_contaminated_by_its_neighbours():
-    """Exact-index grouping: no NaN padding may leak into a short history.
-
-    A union-index panel would pad SHORT's missing rows and change its rolling
-    ADV; grouping on exact index equality must leave it bit-identical.
-    """
     short = _bars(25, seed=3, start="2024-02-01")
     bars_by_ticker = {"A": _bars(60, seed=1), "B": _bars(60, seed=2), "SHORT": short}
     result = _precompute_filter_signals(bars_by_ticker, _Cfg(1.0, 1000.0, 20))
@@ -143,7 +118,6 @@ def test_ragged_ticker_is_not_contaminated_by_its_neighbours():
 
 
 def test_alone_matches_grouped_for_the_same_ticker():
-    """A ticker's result must not depend on who else is in the run."""
     cfg = _Cfg(100.0, 400_000.0, 10)
     target = _bars(60, seed=1)
     alone = _precompute_filter_signals({"T": target}, cfg)["T"]
@@ -162,14 +136,6 @@ def test_duplicate_index_labels_fall_back_to_solo():
 
 @pytest.mark.parametrize("variant", ["tz_convert", "tz_naive", "resolution"])
 def test_equal_instants_with_different_index_dtypes_do_not_group(variant):
-    """Timestamps compare and hash by instant, not by label.
-
-    Two indexes over the same moments in different timezones (or at a different
-    resolution) are equal as tuples, so without the dtype in the group key they
-    would stack together — and every member is handed the first member's index
-    back, silently relabelling the rest into that timezone. This is the same
-    trap ``pine._group_key`` guards, via the shared ``panel_index_key``.
-    """
     aware = pd.date_range("2024-01-01", periods=40, freq="D", tz="UTC")
     other = {
         "tz_convert": aware.tz_convert("Asia/Kolkata"),
@@ -181,7 +147,6 @@ def test_equal_instants_with_different_index_dtypes_do_not_group(variant):
         "OTHER": _bars(40, seed=2).set_axis(other),
     }
     result = _assert_matches_reference(bars_by_ticker, _Cfg(100.0, 400_000.0, 5))
-    # Specifically: the index must survive, not just the values.
     assert result["AWARE"].index.equals(aware)
     assert result["OTHER"].index.equals(other)
 
@@ -191,9 +156,6 @@ def test_non_datetime_index_still_matches():
         f"T{i}": _bars(20, seed=i).set_axis(pd.RangeIndex(20)) for i in range(3)
     }
     _assert_matches_reference(bars_by_ticker, _Cfg(100.0, 400_000.0, 5))
-
-
-# ── degenerate inputs ────────────────────────────────────────────────
 
 
 def test_empty_and_missing_frames_are_skipped():
@@ -208,7 +170,6 @@ def test_empty_and_missing_frames_are_skipped():
 
 
 def test_result_order_follows_input_order_not_grouping_order():
-    """Callers build DataFrames straight from this dict, so order is observable."""
     bars_by_ticker = {
         "SOLO_FIRST": _bars(30, seed=1, start="2023-01-01"),
         "GROUP_A": _bars(60, seed=2),
@@ -235,7 +196,6 @@ def test_nan_and_inf_fail_the_filter_like_the_per_ticker_path():
     result = _assert_matches_reference(
         {"CLEAN": _bars(30, seed=5), "DIRTY": dirty}, _Cfg(1.0, 1000.0, 5)
     )
-    # The NaN close bar must fail regardless of what the ADV window says.
     assert not bool(result["DIRTY"].iloc[3])
 
 
@@ -253,7 +213,6 @@ def test_all_nan_volume_column():
     [("int64", "int64"), (object, object), ("Float64", "Int64")],
 )
 def test_non_float_input_dtypes(close_dtype, volume_dtype):
-    """int, object and pandas-nullable columns must coerce as they did before."""
     odd = _bars(30, seed=8)
     odd["close"] = odd["close"].round().astype(close_dtype)
     odd["volume"] = odd["volume"].astype(volume_dtype)
@@ -263,7 +222,6 @@ def test_non_float_input_dtypes(close_dtype, volume_dtype):
 
 
 def test_missing_close_column_still_raises():
-    """The panel path must not swallow the KeyError the loop raised."""
     broken = _bars(20, seed=1).drop(columns=["close"])
     with pytest.raises(KeyError):
         _precompute_filter_signals({"BROKEN": broken}, _Cfg(1.0, 1000.0, 5))
@@ -286,7 +244,6 @@ def test_input_frames_are_not_mutated():
 
 
 def test_returned_series_do_not_alias_each_other():
-    """Each ticker's Series is sliced out of one shared block; writes must not bleed."""
     bars_by_ticker = {f"T{i}": _bars(30, seed=i) for i in range(4)}
     result = _precompute_filter_signals(bars_by_ticker, _Cfg(-1e9, -1e9, 5))
     result["T0"].iloc[:] = False

@@ -156,8 +156,6 @@ def screen(
         criteria_names=tuple(criteria),
         limit=int(limit),
         order_by=order_by,
-        # ScreenMode.CSV is the workflow's no-side-effect path: it returns the
-        # frame before the history write and the report render.
         output_csv=not persist,
         detail=detail,
         refresh=refresh,
@@ -171,9 +169,6 @@ def screen(
         retries=retries,
         universe=universe,
         price_adjustment=price_adjustment,
-        # A profile handed in is a complete statement of the gates, so every
-        # field of it is an override. The market floor still applies to the
-        # ones it leaves unset, exactly as it does for a declared profile.
         gate_overrides={} if gates is None else gates.model_dump(),
         interval=interval,
         max_universe=int(max_universe),

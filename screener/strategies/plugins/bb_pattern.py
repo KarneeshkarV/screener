@@ -1,5 +1,3 @@
-"""Bollinger Bands Double Bottom Pattern Recognition strategy."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -31,11 +29,9 @@ def strat_bb_pattern(df: pd.DataFrame) -> list[ResearchTrade]:
         threshold = 0.0
 
         if not in_position:
-            # Entry condition 4
             if cl[i] > upper[i]:
                 j = -1
                 for _j in range(i, i - period, -1):
-                    # Entry condition 2
                     if (np.abs(middle[_j] - cl[_j]) < alpha) and (
                         np.abs(middle[_j] - upper[i]) < alpha
                     ):
@@ -47,7 +43,6 @@ def strat_bb_pattern(df: pd.DataFrame) -> list[ResearchTrade]:
                     moveon = False
                     k = -1
                     for _k in range(j, i - period, -1):
-                        # Entry condition 1
                         if np.abs(lower[_k] - cl[_k]) < alpha:
                             threshold = cl[_k]
                             moveon = True
@@ -58,7 +53,6 @@ def strat_bb_pattern(df: pd.DataFrame) -> list[ResearchTrade]:
                     moveon = False
                     _node_l = -1
                     for _l in range(k, i - period, -1):
-                        # Node L (for pattern)
                         if middle[_l] < cl[_l]:
                             moveon = True
                             _node_l = _l
@@ -67,7 +61,6 @@ def strat_bb_pattern(df: pd.DataFrame) -> list[ResearchTrade]:
                 if moveon:
                     moveon = False
                     for m in range(i, j, -1):
-                        # Entry condition 3
                         if (
                             (cl[m] - lower[m] < alpha)
                             and (cl[m] > lower[m])
@@ -78,7 +71,6 @@ def strat_bb_pattern(df: pd.DataFrame) -> list[ResearchTrade]:
                             moveon = True
                             break
 
-        # Exit condition: contraction
         if in_position and stds[i] < beta and not moveon:
             exits[i] = True
             in_position = False

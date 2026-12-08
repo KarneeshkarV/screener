@@ -1,9 +1,3 @@
-"""Assemble each theme mockup from src/<theme>.html + the shared skeleton.
-
-Inlines layout.css, sample-data.js and common.js so every output page is a
-single self-contained file that opens from disk (charting libs load from CDN).
-"""
-
 from pathlib import Path
 
 HERE = Path(__file__).parent

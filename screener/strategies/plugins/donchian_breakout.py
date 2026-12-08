@@ -1,5 +1,3 @@
-"""Donchian channel breakout: entry above the 20-bar high, exit below the 10-bar low."""
-
 from __future__ import annotations
 
 import pandas as pd
@@ -23,9 +21,6 @@ def strat_donchian_breakout(df: pd.DataFrame) -> list[ResearchTrade]:
     return _walk(entries, exits, close, df["date"].values)
 
 
-# One definition: the backtester evaluates this expression and the pine_runner
-# gets a callable synthesised from it. The function above stays unregistered as
-# the reference body tests/test_bucket_b_parity.py compares against.
 register_expression_strategy(
     "donchian_breakout",
     entry="close > dc_prior_high",

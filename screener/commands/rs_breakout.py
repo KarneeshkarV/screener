@@ -1,5 +1,3 @@
-"""Click command and orchestration helpers for RS breakout scans."""
-
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -152,13 +150,6 @@ def run_rs_breakout_screen(
     universe_limit: int = 500,
     fetcher: PriceFetcher | None = None,
 ) -> RsBreakoutResult:
-    """Resolve the universe and run the full RS-breakout scan.
-
-    Owns universe resolution + price fetching + scanning, returning the
-    ``RsBreakoutResult`` and leaving rendering/output writes to the caller.
-    Raises ``click.UsageError`` when the resolved universe is empty (matching
-    the standalone command's behaviour).
-    """
     resolved_benchmark = benchmark or get_market(market).benchmark
     universe = resolve_universe(
         market,

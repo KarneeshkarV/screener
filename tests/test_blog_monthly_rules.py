@@ -1,5 +1,3 @@
-"""Verify monthly research signals before portfolio execution."""
-
 from datetime import date
 
 import numpy as np
@@ -39,7 +37,6 @@ def test_blog_monthly_signals_only_at_month_end():
     assert not frame.alvarez_monthly_momentum10_entry.loc[:"2018-10-31"].any()
     assert frame.loc["2018-11-30", "alvarez_monthly_momentum10_entry"] == 1
     assert frame.alvarez_monthly_momentum10_exit.sum() == 0
-    # Rotation liquidates one session before next-month entry, not on entry day.
     assert frame.loc["2020-01-30", "monthly_rotate_exit"] == 1
     assert frame.loc["2020-01-31", "monthly_rotate_exit"] == 0
 

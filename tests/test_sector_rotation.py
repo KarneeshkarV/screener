@@ -1,5 +1,3 @@
-"""Hand-calculated basket returns, research limitations, and CLI/report contracts."""
-
 from __future__ import annotations
 
 import io
@@ -146,7 +144,6 @@ def test_equal_weight_uses_returns_not_raw_prices_and_weights_drift():
     curve, coverage = build_sector_basket(closes)
     np.testing.assert_allclose(curve, [100, 150, 200])
     np.testing.assert_allclose(coverage, [1, 1, 1])
-    # Daily equal-weight rebalancing would incorrectly produce 225 at the end.
 
 
 def test_month_end_rebalance_uses_prior_close_and_no_future_prices():
@@ -411,8 +408,6 @@ def test_missing_benchmark_month_end_is_carried_forward_with_warning():
         start=date(2026, 1, 29),
         end=date(2026, 2, 2),
     )
-    # The member session stays in the calendar, so January still rebalances
-    # at its real last close (30 Jan): 1.5 * (0.5 * 1 + 0.5 * 2) = 2.25.
     assert list(result.curves.index) == list(index)
     assert result.curves["benchmark"].tolist() == pytest.approx([100.0, 100.0, 110.0])
     assert result.summary.loc[0, "return_pct"] == pytest.approx(125.0)
@@ -543,7 +538,6 @@ def test_ticker_missing_everywhere_is_named_in_a_warning():
 @pytest.mark.parametrize(
     ("period", "expected_start"),
     [
-        # End is Tue 6 Jan 2026; weekend starts anchor to the prior Friday.
         ("9m", "2025-04-04"),
         ("12m", "2025-01-06"),
         ("18m", "2024-07-05"),

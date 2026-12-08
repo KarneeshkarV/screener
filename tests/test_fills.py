@@ -1,11 +1,3 @@
-"""Unit tests for :class:`screener.backtester.fills.FillModel`.
-
-The whole point of the fill seam is that pricing can be exercised *without*
-running a full simulation. These tests poke the model directly: order-type
-dispatch (MOO / MOC / limit), gap-through-stop/target reference resolution,
-slippage routing, and the partial-exit / close pricing path.
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -57,26 +49,21 @@ def _bars() -> pd.DataFrame:
     )
 
 
-# ── entry order-type dispatch ────────────────────────────────────────
-
-
 def test_entry_moo_fills_next_bar_open():
     fm = FillModel(_cfg(entry_order_type="moo", slippage_bps=0.0))
     idx, fill, warn = fm.entry_price(_bars(), signal_idx=0)
     assert (idx, warn) == (1, None)
-    assert fill == pytest.approx(11.0)  # next bar open
+    assert fill == pytest.approx(11.0)
 
 
 def test_entry_moc_fills_next_bar_close():
     fm = FillModel(_cfg(entry_order_type="moc", slippage_bps=0.0))
     idx, fill, warn = fm.entry_price(_bars(), signal_idx=0)
     assert (idx, warn) == (1, None)
-    assert fill == pytest.approx(11.2)  # next bar close
+    assert fill == pytest.approx(11.2)
 
 
 def test_entry_limit_fills_at_min_of_open_and_limit():
-    # signal close = 10.2, limit_bps = 1000 → limit = 10.2 * 0.9 = 9.18.
-    # No subsequent low <= 9.18 → never fills.
     cfg = _cfg(entry_order_type="limit", entry_limit_bps=1000.0, slippage_bps=0.0)
     fm = FillModel(cfg)
     idx, fill, warn = fm.entry_price(_bars(), signal_idx=0)
@@ -85,8 +72,6 @@ def test_entry_limit_fills_at_min_of_open_and_limit():
 
 
 def test_entry_limit_requires_limit_bps():
-    # The config refuses this pair; the fill seam still guards a config built
-    # around validation.
     cfg = _cfg(entry_order_type="limit", entry_limit_bps=100.0).model_copy(
         update={"entry_limit_bps": None}
     )
@@ -103,7 +88,7 @@ def test_config_refuses_limit_without_limit_bps():
 
 def test_entry_no_post_signal_bar_warns():
     fm = FillModel(_cfg(entry_order_type="moo"))
-    idx, fill, warn = fm.entry_price(_bars(), signal_idx=3)  # last bar
+    idx, fill, warn = fm.entry_price(_bars(), signal_idx=3)
     assert idx is None and fill is None
     assert warn == "no post-signal entry bar"
 
@@ -111,7 +96,6 @@ def test_entry_no_post_signal_bar_warns():
 def test_entry_applies_buy_slippage_to_reference():
     fm = FillModel(_cfg(entry_order_type="moo", slippage_bps=50.0))
     _idx, fill, _warn = fm.entry_price(_bars(), signal_idx=0)
-    # 11.0 widened up 50 bps for a buy.
     assert fill == pytest.approx(11.0 * (1.0 + 50.0 / 10_000.0))
 
 
@@ -126,8 +110,6 @@ def test_resolve_entry_quote_preserves_unslipped_entry_ref():
 
 def test_resolve_entry_quote_limit_touched_inside_bar_caps_fill_at_limit():
     idx = pd.date_range("2024-03-01", periods=3, freq="D")
-    # signal close = 100.0, entry_limit_bps = 100 -> limit_price = 99.0.
-    # Bar 1 opens above limit (100.0) and trades down through 99.0 (low = 98.5).
     bars = pd.DataFrame(
         {
             "open": [100.0, 100.0, 100.0],
@@ -144,7 +126,6 @@ def test_resolve_entry_quote_limit_touched_inside_bar_caps_fill_at_limit():
     quote = fm.resolve_entry_quote(bars, signal_idx=0)
     assert quote.entry_idx == 1
     assert quote.entry_ref == pytest.approx(99.0)
-    # Buy slippage cannot push a buy limit fill above the limit price.
     assert quote.entry_fill == pytest.approx(99.0)
     assert quote.shares > 0
     assert quote.warning is None
@@ -152,8 +133,6 @@ def test_resolve_entry_quote_limit_touched_inside_bar_caps_fill_at_limit():
 
 def test_resolve_entry_quote_gap_down_limit_uses_open_ref_and_caps_fill_at_limit():
     idx = pd.date_range("2024-03-01", periods=3, freq="D")
-    # signal close = 100.0, entry_limit_bps = 100 -> limit_price = 99.0.
-    # Bar 1 gaps down to open = 95.0 (< limit_price).
     bars = pd.DataFrame(
         {
             "open": [100.0, 95.0, 96.0],
@@ -164,7 +143,6 @@ def test_resolve_entry_quote_gap_down_limit_uses_open_ref_and_caps_fill_at_limit
         },
         index=idx,
     )
-    # Moderate slippage stays below limit: ref == open, fill == open * (1 + slip).
     fm_moderate = FillModel(
         _cfg(entry_order_type="limit", entry_limit_bps=100.0, slippage_bps=200.0)
     )
@@ -174,7 +152,6 @@ def test_resolve_entry_quote_gap_down_limit_uses_open_ref_and_caps_fill_at_limit
     assert quote_moderate.entry_fill == pytest.approx(95.0 * 1.02)
     assert quote_moderate.warning is None
 
-    # Large slippage exceeding the gap improvement is capped at the limit price.
     fm_large = FillModel(
         _cfg(entry_order_type="limit", entry_limit_bps=100.0, slippage_bps=600.0)
     )
@@ -207,19 +184,14 @@ def test_resolve_entry_quote_unfilled_limit_returns_none_fields():
     assert "never filled" in (quote.warning or "")
 
 
-# ── gap-aware reference resolution ───────────────────────────────────
-
-
 def test_exit_stop_gap_down_uses_bar_open():
     fm = FillModel(_cfg(gap_fills=True, slippage_bps=0.0))
-    # bar opens below the stop_ref → fill at the (worse) open.
     px = fm.exit_price(reason="stop", bar_open=90.0, level=95.0)
     assert px == pytest.approx(90.0)
 
 
 def test_exit_stop_inside_bar_uses_stop_ref():
     fm = FillModel(_cfg(gap_fills=True, slippage_bps=0.0))
-    # bar opens above the stop but trades through → classical stop-ref fill.
     px = fm.exit_price(reason="stop", bar_open=98.0, level=95.0)
     assert px == pytest.approx(95.0)
 
@@ -242,7 +214,6 @@ def test_exit_gap_fills_disabled_uses_level():
 
 def test_exit_trail_uses_stop_resolution():
     fm = FillModel(_cfg(gap_fills=True, slippage_bps=0.0))
-    # trail behaves like a stop: gap-down aware.
     assert fm.exit_price(reason="trail", bar_open=90.0, level=95.0) == pytest.approx(
         90.0
     )
@@ -254,9 +225,6 @@ def test_exit_close_reasons_use_close():
         assert fm.exit_price(reason=reason, close=42.0) == pytest.approx(42.0)
 
 
-# ── slippage routing ─────────────────────────────────────────────────
-
-
 def test_exit_uses_default_fixed_bps_slippage_model():
     fm = FillModel(_cfg(slippage_bps=25.0))
     px = fm.exit_price(reason="eod", close=100.0)
@@ -264,24 +232,17 @@ def test_exit_uses_default_fixed_bps_slippage_model():
 
 
 def test_explicit_model_overrides_bps():
-    # A non-zero bps combined with an explicit model must use the model only.
     fm = FillModel(
         _cfg(slippage_bps=50.0, slippage_model=HalfSpreadSlippage(half_spread_bps=5.0))
     )
     px = fm.exit_price(reason="eod", close=100.0)
-    # 5 bps half-spread, not 50 bps fixed.
     assert px == pytest.approx(99.95)
 
 
 def test_partial_exit_pricing_matches_target_resolution():
-    # The partial-exit path uses exit_price(reason="target", ...) — verify it
-    # resolves and slips identically to a direct target exit.
     fm = FillModel(_cfg(gap_fills=True, slippage_bps=10.0))
     direct = fm.exit_price(reason="target", bar_open=110.0, level=105.0)
     assert direct == pytest.approx(110.0 * (1.0 - 10.0 / 10_000.0))
-
-
-# ── primitive helpers stay importable / correct ──────────────────────
 
 
 def test_resolve_helpers_round_trip():

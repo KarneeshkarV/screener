@@ -1,5 +1,3 @@
-"""NSE participant-wise derivatives positioning and F&O market lots."""
-
 from __future__ import annotations
 
 import re
@@ -39,7 +37,6 @@ def _snake(value: object) -> str:
 
 
 def parse_participant_oi_csv(text: str, *, as_of: date) -> pd.DataFrame:
-    """Parse NSE's title-prefixed participant OI CSV into derived net fields."""
     frame = pd.read_csv(StringIO(text), skiprows=1)
     frame.columns = [_snake(column) for column in frame.columns]
     if "client_type" not in frame.columns:
@@ -78,7 +75,6 @@ def fetch_participant_oi(
     text_fetcher: TextFetcher = _default_text_fetcher,
     cache_provider: Any = _PARTICIPANT_PROVIDER,
 ) -> pd.DataFrame:
-    """Fetch one immutable participant-wise OI archive date."""
     url = PARTICIPANT_OI_URL.format(ddmmyyyy=d.strftime("%d%m%Y"))
 
     def load() -> pd.DataFrame:
@@ -113,7 +109,6 @@ def build_participant_panel(
     fetcher: Callable[..., pd.DataFrame] = fetch_participant_oi,
     trading_day: Callable[[date], bool] = is_trading_day,
 ) -> pd.DataFrame:
-    """Backfill participant positioning while skipping unavailable dates."""
     if end < start:
         raise ValueError("end must be on or after start")
     frames: list[pd.DataFrame] = []
@@ -122,7 +117,7 @@ def build_participant_panel(
         if trading_day(cursor):
             try:
                 frame = fetcher(cursor, refresh=refresh)
-            except Exception:  # noqa: BLE001 - one archive gap is expected
+            except Exception:
                 frame = pd.DataFrame()
             if frame is not None and not frame.empty:
                 frames.append(frame)
@@ -137,7 +132,6 @@ def read_participant_panel() -> pd.DataFrame:
 
 
 def parse_market_lots(text: str) -> dict[str, float]:
-    """Return symbol -> nearest listed expiry lot size from ``fo_mktlots.csv``."""
     frame = pd.read_csv(StringIO(text), skipinitialspace=True)
     frame.columns = [str(column).strip() for column in frame.columns]
     if len(frame.columns) < 3:
@@ -166,7 +160,6 @@ def fetch_market_lots(
     text_fetcher: TextFetcher = _default_text_fetcher,
     cache_provider: Any = _LOTS_PROVIDER,
 ) -> dict[str, float]:
-    """Fetch/cache the current NSE F&O market-lot mapping."""
 
     def load() -> dict[str, float]:
         text = text_fetcher(MARKET_LOTS_URL, "F&O market lots")

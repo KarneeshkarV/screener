@@ -1,5 +1,3 @@
-"""Self-contained sector rotation report with ECharts comparisons and member drill-down."""
-
 from __future__ import annotations
 
 import html
@@ -16,7 +14,6 @@ from screener.sector_rotation.analysis import SectorRotationResult
 
 _LEGACY_VIDEO_SOURCE = "https://www.youtube.com/watch?v=d-I6BG5F-Yg"
 
-# Layout only: colours, fonts and base typography come from THEME_CSS tokens.
 _REPORT_CSS = """
 .toolbar{display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin:24px 0}
 .toolbar label{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:13px}
@@ -58,7 +55,6 @@ def _breadth_percent(value: float) -> str:
 
 
 def _chart_id(group_id: str) -> str:
-    """DOM-safe chart id: the card's anchor slug plus ``-chart``."""
     slug = re.sub(r"[^A-Za-z0-9_-]+", "-", group_id).strip("-") or "group"
     return f"{slug}-chart"
 
@@ -66,7 +62,6 @@ def _chart_id(group_id: str) -> str:
 def _comparison_chart(
     curves: pd.DataFrame, group_id: str, name: str, chart_id: str
 ) -> str:
-    """Basket (series-1) versus benchmark (series-2, dashed), both rebased to 100."""
     if not np.isfinite(curves[group_id].to_numpy(dtype=float)).any():
         return '<p class="empty">No comparable history.</p>'
     option = line_chart(
@@ -86,7 +81,6 @@ def _comparison_chart(
 
 
 def _safe_source_link(source: str, label: str | None = None) -> str:
-    """Allow only absolute HTTP source links, even for unvalidated catalogue copies."""
     text = html.escape(label if label is not None else source)
     try:
         parts = urlsplit(source)
@@ -105,7 +99,6 @@ def _safe_source_link(source: str, label: str | None = None) -> str:
 
 
 def _sector_detail_list(heading: str, items: tuple[str, ...]) -> str:
-    """Render escaped sector drivers or risks without empty headings."""
     if not items:
         return ""
     entries = "".join(f"<li>{html.escape(item)}</li>" for item in items)
@@ -113,7 +106,6 @@ def _sector_detail_list(heading: str, items: tuple[str, ...]) -> str:
 
 
 def _sector_video_reference(source: str, video_at: str | None) -> str:
-    """Legacy video timestamps belong only to the original cited video."""
     if (
         source != _LEGACY_VIDEO_SOURCE
         or not video_at
@@ -126,7 +118,6 @@ def _sector_video_reference(source: str, video_at: str | None) -> str:
 
 
 def render_sector_report(result: SectorRotationResult, path: Path) -> None:
-    """Write an offline HTML report; all catalogue strings are escaped."""
     catalogue = result.selection.catalogue
     benchmark_name = (
         catalogue.benchmark_name

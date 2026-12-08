@@ -1,5 +1,3 @@
-"""Execution and aggregation for the research Pine runner."""
-
 from __future__ import annotations
 
 from datetime import date
@@ -47,7 +45,6 @@ def _compound(trades: list[ResearchTrade]) -> float:
 def _run_ticker(
     df: pd.DataFrame, window_start: pd.Timestamp, strategy_fn
 ) -> dict | None:
-    """Run one strategy on one ticker with pre-window indicator warmup."""
     df = df.sort_values("date").reset_index(drop=True)
     if len(df) < 50:
         return None
@@ -82,9 +79,6 @@ def run_market(
 
     tickers = load_universe(market, universe=universe)
     if strategy is not None and strategy not in STRATEGIES:
-        # Not every registered strategy is runnable here: an expression spec
-        # only reaches ``STRATEGIES`` once the registry can synthesise a
-        # callable for it. Say which names are, instead of a bare KeyError.
         raise ValueError(
             f"unknown strategy {strategy!r}; runnable names: {sorted(STRATEGIES)}"
         )

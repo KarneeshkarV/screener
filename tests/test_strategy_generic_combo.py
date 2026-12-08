@@ -1,5 +1,3 @@
-"""Unit tests for the generic multi-factor combo strategy factory."""
-
 from __future__ import annotations
 
 import math
@@ -30,7 +28,6 @@ def test_parse_combo_spec_valid() -> None:
 
 
 def test_parse_combo_spec_rejects_bad_weights() -> None:
-    # 1e999 overflows to inf → rejected as non-finite.
     with pytest.raises(ValueError, match="finite"):
         parse_combo_spec("combo:momentum_12_1=1e999")
     with pytest.raises(ValueError, match="at least one"):
@@ -43,7 +40,6 @@ def test_validate_requires_known_factor_components() -> None:
     discover_plugins()
     with pytest.raises(ValueError, match="unknown combo component"):
         validate_combo_components([("does_not_exist", 1.0)])
-    # Expression-only strategies without prepare_bars cannot be combined.
     with pytest.raises(ValueError, match="prepare_bars"):
         validate_combo_components([("breakout", 1.0)])
 
@@ -84,20 +80,15 @@ def test_is_combo_strategy() -> None:
 
 def test_cross_sectional_zscore_and_weighted_blend() -> None:
     idx = pd.bdate_range("2024-01-02", periods=1)
-    # Factor 1 scores: A=3, B=1 → z = +1, -1 (pop std 1, mean 2)
     f1 = pd.DataFrame({"A": [3.0], "B": [1.0]}, index=idx)
-    # Factor 2 scores: A=1, B=3 → z = -1, +1
     f2 = pd.DataFrame({"A": [1.0], "B": [3.0]}, index=idx)
     z1 = cross_sectional_zscore(f1)
     assert z1.loc[idx[0], "A"] == pytest.approx(1.0)
     assert z1.loc[idx[0], "B"] == pytest.approx(-1.0)
 
-    # 0.75 * f1 + 0.25 * f2 → A: 0.75*1 + 0.25*(-1) = 0.5
-    #                         B: 0.75*(-1) + 0.25*1 = -0.5
     blended = combine_rank_scores([(f1, 0.75), (f2, 0.25)])
     assert blended.loc[idx[0], "A"] == pytest.approx(0.5)
     assert blended.loc[idx[0], "B"] == pytest.approx(-0.5)
-    # Ranking by blended score: A > B
     assert blended.loc[idx[0]].idxmax() == "A"
 
 
@@ -105,7 +96,6 @@ def test_combo_prepare_writes_weighted_rank_score() -> None:
     discover_plugins()
     idx = pd.bdate_range("2022-01-03", periods=320)
 
-    # Distinct growth/noise so momentum and low-vol disagree.
     def frame(growth: float, noise: float) -> pd.DataFrame:
         drift = 50.0 * (1.0 + growth) ** np.arange(len(idx))
         wiggle = noise * 50.0 * np.sin(np.arange(len(idx)))
@@ -144,7 +134,6 @@ def test_combo_prepare_writes_weighted_rank_score() -> None:
         warnings=[],
     )
     prepared = spec.prepare_bars(ctx)
-    # Pure-momentum weights → highest rank_score should be HIMOM on late bars.
     late = idx[-1]
     scores = {
         tv: float(prepared[tv].loc[late, "rank_score"])
@@ -152,7 +141,7 @@ def test_combo_prepare_writes_weighted_rank_score() -> None:
         if math.isfinite(float(prepared[tv].loc[late, "rank_score"]))
     }
     assert scores
-    assert max(scores, key=scores.get) == "HIMOM"  # type: ignore[arg-type]
+    assert max(scores, key=scores.get) == "HIMOM"
 
 
 def test_combo_parser_and_validation_edge_cases(monkeypatch) -> None:
@@ -186,7 +175,7 @@ def test_combo_empty_matrices_and_component_extraction() -> None:
         combine_rank_scores([])
     extracted = combo._component_score_matrix(
         {
-            "NONE": None,  # type: ignore[dict-item]
+            "NONE": None,
             "EMPTY": empty,
             "NO_SCORE": pd.DataFrame({"close": [1.0]}),
             "SCORED": pd.DataFrame({"rank_score": [2.0]}),
@@ -225,7 +214,7 @@ def test_prepare_strategy_bars_reports_invalid_combo() -> None:
         ["A"],
         idx[0].date(),
         idx[-1].date(),
-        object(),  # type: ignore[arg-type]
+        object(),
         warnings,
         market=cfg.market,
         benchmark=cfg.benchmark,
@@ -300,7 +289,7 @@ def test_combo_prepare_handles_missing_component_outputs(monkeypatch) -> None:
         fetcher=object(),
         warnings=warnings,
     )
-    ctx.bars_by_tv["NONE"] = None  # type: ignore[assignment]
+    ctx.bars_by_tv["NONE"] = None
     monkeypatch.setattr(combo, "PrepareCtx", lambda **kwargs: SimpleNamespace(**kwargs))
     out = prepare(ctx)
     assert any("produced no rank_score" in warning for warning in ctx.warnings)

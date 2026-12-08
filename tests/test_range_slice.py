@@ -1,5 +1,3 @@
-"""``range_slice`` must return exactly what the boolean mask returned."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -83,7 +81,6 @@ def test_the_slice_does_not_write_through_to_its_frame():
 
 @pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
 def test_a_sub_unit_bound_keeps_the_same_rows(unit):
-    """An intraday end bound is ``midnight - 1ns``, finer than a stored index."""
     index = pd.DatetimeIndex(
         pd.date_range("2024-01-01 09:15", periods=100, freq="5min")
     ).as_unit(unit)

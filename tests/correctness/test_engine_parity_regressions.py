@@ -1,9 +1,3 @@
-"""Historical and rolling engines must agree on who is bought, when, and why.
-
-Each test pins one defect found in the November 2026 engine review. Every one
-of them fails on the code before the fix.
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -179,7 +173,6 @@ def test_intraday_benchmark_starts_at_the_signal_bar():
         ]
     )
     sig = [stamp == pd.Timestamp("2024-03-05 16:00") for stamp in hours]
-    # The benchmark doubles before the signal bar and is flat after it.
     spy = _frame(hours)
     spy.loc[hours >= pd.Timestamp("2024-03-05 16:00"), ["open", "close"]] = 200.0
     panel = {"AAA": _frame(hours, signal=sig), "SPY": spy}
@@ -191,7 +184,6 @@ def test_intraday_benchmark_starts_at_the_signal_bar():
 
 
 def test_halted_reserve_does_not_trade_its_last_stale_signal():
-    # Halted from the first bar after as_of through every possible exit day.
     halted_days = _DAYS.delete(list(range(6, 14)))
     reserve = _frame(
         halted_days, volume=10.0, signal=[d == _DAYS[5] for d in halted_days]
@@ -232,9 +224,6 @@ def test_cancelled_reserve_order_frees_the_name_for_a_later_rotation():
 
 
 def test_cancelled_reentry_order_waits_for_the_next_signal():
-    # The re-entry signals on day 10, but its entry bar (day 11) has no open,
-    # so the order is dropped. It never fired, so it keeps its re-entry count
-    # and fills on the next signal (day 14).
     active = _frame(_DAYS, signal=_signal_on(5, 10, 14))
     active.iloc[11, active.columns.get_loc("open")] = np.nan
     result = _run({"ACTIVE": active}, allow_reentry=True, max_reentries=1)
@@ -291,7 +280,7 @@ def test_rank_exit_spares_a_name_picked_from_the_ranking_it_is_judged_on(
     _mark_rank_exits(
         prev_day=prev_day,
         cfg=_cfg(rank_exit_every=1, rank_universe_size=1),
-        candidate_matrices=None,  # type: ignore[arg-type]
+        candidate_matrices=None,
         slot_states={0: fresh, 1: old},
         warnings=[],
     )

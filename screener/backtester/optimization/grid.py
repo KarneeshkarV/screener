@@ -1,5 +1,3 @@
-"""Exhaustive grid search for backtest parameters."""
-
 from __future__ import annotations
 
 import itertools
@@ -54,15 +52,12 @@ LOG = logging.getLogger(__name__)
 
 
 class FundamentalExecutionArgs(TypedDict):
-    """Optional fundamental collaborator shared by preparation and execution."""
-
     fundamental_fetcher: NotRequired[FundamentalFetcher]
 
 
 def fundamental_execution_kwargs(
     fetcher: FundamentalFetcher | None,
 ) -> FundamentalExecutionArgs:
-    """Omit the fundamental collaborator entirely for ordinary price-only runs."""
     return {} if fetcher is None else {"fundamental_fetcher": fetcher}
 
 
@@ -93,7 +88,6 @@ def validate_optimization_grid(
     runner: RunnerName = "rolling",
     fundamental_fetcher: FundamentalFetcher | None = None,
 ) -> None:
-    """Reject invalid configs and missing fundamentals before data or trial writes."""
     unknown = set(parameter_grid) - set(type(cfg).model_fields)
     if unknown:
         raise ValueError(
@@ -141,7 +135,6 @@ def _fingerprint_key(cfg: BacktestConfig) -> str:
 def _group_params_by_preparation(
     cfg: BacktestConfig, pending: list[dict[str, Any]]
 ) -> list[list[dict[str, Any]]]:
-    """Group configs that share a rolling preparation fingerprint."""
     groups: dict[str, list[dict[str, Any]]] = {}
     order: list[str] = []
     for params in pending:
@@ -156,13 +149,6 @@ def _group_params_by_preparation(
 def _prep_homogeneous_chunks(
     groups: list[list[dict[str, Any]]], worker_count: int
 ) -> list[list[dict[str, Any]]]:
-    """Split each prep group across workers; each chunk stays homogeneous.
-
-    Homogeneous chunks keep prepare-once semantics under parallel execution and
-    preserve score/trade parity with the sequential path. Interruption still
-    re-raises ``KeyboardInterrupt`` after workers unwind; ATTEMPTED rows written
-    before submit remain as search-exposure evidence.
-    """
     chunks: list[list[dict[str, Any]]] = []
     for group in groups:
         workers = min(max(worker_count, 1), len(group))
@@ -301,14 +287,13 @@ def _run_one_safe(args: tuple[Any, ...]) -> tuple[GridSearchResult, dict | None]
         return result, None if moments is None else moments.as_dict()
     except KeyboardInterrupt:
         raise
-    except Exception as exc:  # noqa: BLE001 — process-pool worker: surface any failure
+    except Exception as exc:
         return _error_result(params, exc), None
 
 
 def _run_chunk_safe(
     args: tuple[Any, ...],
 ) -> list[tuple[GridSearchResult, dict | None]]:
-    """Run a prep-homogeneous chunk, preparing rolling data only once."""
     (
         cfg,
         params_chunk,
@@ -346,7 +331,7 @@ def _run_chunk_safe(
             )
         except KeyboardInterrupt:
             raise
-        except Exception:  # noqa: BLE001 - individual runs preserve error details
+        except Exception:
             prepared = None
 
     out: list[tuple[GridSearchResult, dict | None]] = []
@@ -360,7 +345,7 @@ def _run_chunk_safe(
                 out.append((result, None if moments is None else moments.as_dict()))
             except KeyboardInterrupt:
                 raise
-            except Exception as exc:  # noqa: BLE001 - preserve grid result contract
+            except Exception as exc:
                 out.append((_error_result(params, exc), None))
         else:
             out.append(
@@ -436,12 +421,6 @@ def _score_after_dsr_correction(
     min_trades: int,
     error: str | None,
 ) -> float:
-    """Return ranking score after search-level DSR rewrite.
-
-    When ``metric == 'dsr'``, the returned score must reflect the corrected DSR
-    (never the original single-trial objective). Non-finite corrected DSR
-    becomes ``-inf``.
-    """
     if error:
         return float("-inf")
     if trade_count < min_trades:
@@ -545,20 +524,6 @@ def grid_search(
     trial_db_path: Path | str | None = None,
     fundamental_fetcher: FundamentalFetcher | None = None,
 ) -> list[GridSearchResult]:
-    """Exhaustive parameter search with optional identity-aware caching.
-
-    Cross-run result reuse requires ``frozen_input_identity``. When it is
-    omitted, prior cache rows are not read or written (safe default). The trial
-    register still records every attempt before ``top_n`` truncation.
-
-    Reuse the same explicit ``experiment_id`` and ``trial_db_path`` across
-    iterative searches when rejected families must accumulate under one history.
-    DSR uses that history's nominal trial count unless the caller supplies an
-    explicit ``n_trials_effective`` estimate.
-    Invalid configs are rejected before preparation or trial registration.
-    Fundamental runs require an explicit ``fundamental_fetcher`` collaborator.
-    Their result cache is disabled until input identity covers fundamental data.
-    """
     validate_optimization_grid(
         cfg, parameter_grid, runner=runner, fundamental_fetcher=fundamental_fetcher
     )
@@ -640,9 +605,6 @@ def grid_search(
             trial_db_path=trial_path,
             trial_key=_key_for(result.params),
         )
-        # Cache deterministic outcomes only. Never persist transient failures.
-        # Store pre-search metrics/moments; post-search DSR rewrite happens later
-        # for both fresh and cached rows.
         if reuse and frozen_input_identity is not None and result.error is None:
             key = make_cache_key(
                 cfg,
@@ -665,7 +627,6 @@ def grid_search(
             )
         return result, moments
 
-    # Register ATTEMPTED before execution so interruption records exposure.
     record_attempted_trials(
         exp_id,
         [(_key_for(params), params) for params in pending],
@@ -722,7 +683,7 @@ def grid_search(
                         )
                     except KeyboardInterrupt:
                         raise
-                    except Exception:  # noqa: BLE001 - per-run fallback preserves errors
+                    except Exception:
                         prepared = None
                 for params in group:
                     test_cfg = cfg.validated_update(params)
@@ -733,7 +694,7 @@ def grid_search(
                             )
                         except KeyboardInterrupt:
                             raise
-                        except Exception as exc:  # noqa: BLE001
+                        except Exception as exc:
                             result, moments = _error_result(params, exc), None
                     else:
                         try:
@@ -770,7 +731,6 @@ def grid_search(
         metric=metric,
         min_trades=min_trades,
     )
-    # Ties keep grid order, so the winner does not depend on worker timing.
     grid_order = {_params_key(params): i for i, params in enumerate(combos)}
     applied.sort(key=lambda item: grid_order.get(_params_key(item.params), 0))
     return sorted(applied, key=lambda item: item.score, reverse=True)[:top_n]
@@ -792,12 +752,6 @@ def _cache_key(
     frozen_input_identity: FrozenInputIdentity | None = None,
     n_trials: int = 1,
 ) -> str:
-    """Compatibility helper around :func:`make_cache_key`.
-
-    Without ``frozen_input_identity``, uses a deterministic unknown placeholder.
-    That key is not authentic input identity and must not be treated as reusable
-    across real price snapshots.
-    """
     if frozen_input_identity is None:
         identity = FrozenInputIdentity(
             price_snapshot_hash="unknown",

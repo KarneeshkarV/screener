@@ -1,5 +1,3 @@
-"""Engine + portfolio accuracy tests with offline synthetic data."""
-
 from __future__ import annotations
 
 from datetime import date
@@ -89,9 +87,9 @@ def test_exposure_difference_array_matches_inclusive_trade_masks():
 
     trades = [
         trade("2024-01-02", "2024-01-04"),
-        trade("2024-01-06", "2024-01-09"),  # weekend entry, inclusive exit
-        trade("2023-12-01", "2024-01-01"),  # wholly before the curve
-        trade("2024-01-08", "2024-02-01"),  # begins on the last session
+        trade("2024-01-06", "2024-01-09"),
+        trade("2023-12-01", "2024-01-01"),
+        trade("2024-01-08", "2024-02-01"),
     ]
     legacy_counts = pd.Series(0, index=index, dtype=int)
     for item in trades:
@@ -105,7 +103,6 @@ def test_exposure_difference_array_matches_inclusive_trade_masks():
 
 
 def _exposure_sessions(index: pd.DatetimeIndex, trades) -> pd.Series:
-    """Legacy per-trade inclusive mask: one +1 interval for every Trade row."""
     counts = pd.Series(0, index=index, dtype=int)
     for item in trades:
         mask = (index >= pd.Timestamp(item.entry_date)) & (
@@ -116,14 +113,6 @@ def _exposure_sessions(index: pd.DatetimeIndex, trades) -> pd.Series:
 
 
 def test_exposure_collapses_partial_exit_tranches_into_one_position():
-    """A scaled-out position occupies ONE slot until its last tranche closes.
-
-    ``--partial-exit`` emits an extra Trade per tranche, all sharing the
-    position's entry_date and overlapping the runner's span. Counting each
-    tranche as a whole open position inflates Avg Exposure past 1.0, which is
-    arithmetically impossible when concurrent positions never exceed
-    ``slot_count``.
-    """
     index = pd.date_range("2024-01-02", periods=10, freq="B")
     portfolio = Portfolio(initial_capital=100_000.0, slot_count=1)
     portfolio.assign("AAA", rank=1, signal_date=index[0].date())
@@ -135,29 +124,20 @@ def test_exposure_collapses_partial_exit_tranches_into_one_position():
 
     assert len(trades) == 3
     assert {t.open_seq for t in trades} == {1}
-    # The tranches overlap, so the legacy per-row mask double counts the slot.
     assert _exposure_sessions(index, trades).max() == 3
 
     exposure = _exposure(index, trades, slot_count=1)
-    # Sessions 0..6 of 10 are occupied by the one position.
     assert exposure == pytest.approx(0.7)
     assert exposure <= 1.0
-    # Identical to the answer for the same position held as a single trade.
     assert exposure == _exposure(index, [runner], slot_count=1)
 
 
 def test_exposure_keeps_reentry_and_pyramided_lots_separate():
-    """Two lots in one ticker are two occupied slots, even when both scale out.
-
-    Guards the collapse against over-merging: ``--allow-reentry`` and
-    pyramiding both put several genuinely separate positions on one ticker.
-    """
     index = pd.date_range("2024-01-02", periods=10, freq="B")
     portfolio = Portfolio(initial_capital=100_000.0, slot_count=2)
     portfolio.assign("AAA", rank=1, signal_date=index[0].date())
     portfolio.open("AAA", index[0].date(), entry_price=100.0)
     portfolio.open("AAA", index[1].date(), entry_price=101.0, raise_if_exists=False)
-    # Scale each lot out once, then close it. FIFO: lot 1 first, then lot 2.
     portfolio.partial_close("AAA", index[2].date(), 110.0, "target", fraction=0.5)
     portfolio.close("AAA", index[3].date(), 111.0, "time")
     portfolio.partial_close("AAA", index[5].date(), 120.0, "target", fraction=0.5)
@@ -166,20 +146,17 @@ def test_exposure_keeps_reentry_and_pyramided_lots_separate():
 
     assert len(trades) == 4
     assert sorted(t.open_seq for t in trades) == [1, 1, 2, 2]
-    # Lot 1 spans sessions 0..3 (4), lot 2 spans sessions 1..8 (8).
     assert _exposure(index, trades, slot_count=2) == pytest.approx((4 + 8) / 10 / 2)
-    # Merging on the ticker alone would collapse both lots to sessions 0..8.
     assert _exposure(index, trades, slot_count=2) != pytest.approx(9 / 10 / 2)
 
 
 def test_exposure_without_partial_exits_matches_the_legacy_per_trade_mask():
-    """No tranches means nothing to collapse: the number must not move."""
     index = pd.date_range("2024-01-02", periods=12, freq="B")
     portfolio = Portfolio(initial_capital=100_000.0, slot_count=2)
     for ticker, entry, exit_ in (
         ("AAA", 0, 4),
         ("BBB", 1, 6),
-        ("AAA", 5, 9),  # re-entry on the same ticker
+        ("AAA", 5, 9),
         ("CCC", 7, 11),
     ):
         portfolio.assign(ticker, rank=1, signal_date=index[entry].date())
@@ -226,9 +203,6 @@ def test_portfolio_curve_dividends_preserve_trade_windows_and_tranches():
             open_seq=open_seq,
         )
 
-    # Two rows with one lot identity model partial exits. The existing curve
-    # contract accumulates each trade row independently, so pin that order and
-    # the strict entry / inclusive exit dividend window while indexing events.
     trades = [
         dividend_trade(0, 3, 1.0, open_seq=1),
         dividend_trade(0, 5, 1.0, open_seq=1),
@@ -273,12 +247,8 @@ def test_portfolio_curve_without_dividends_is_unchanged():
     assert curve["equity"].tolist() == [1_000.0, 1_000.0, 1_000.0]
 
 
-# ── entry/exit mechanics ──────────────────────────────────────────────
-
-
 def test_entry_fills_next_day_open():
     bars = make_bars(n=10)
-    # signal on bar index 3 → entry on bar 4
     outcome = simulate_single_ticker(bars, signal_idx=3, cfg=_cfg(hold=2))
     assert outcome.trade is not None
     assert outcome.trade.entry_date == bars.index[4].date()
@@ -300,7 +270,7 @@ def test_stop_loss_triggers_from_low():
             5: {"open": 100.2, "high": 100.5, "low": 89.0, "close": 95.0},
         },
     )
-    cfg = _cfg(hold=10, stop_loss=0.05)  # 5% stop → stop_price = 95.0
+    cfg = _cfg(hold=10, stop_loss=0.05)
     outcome = simulate_single_ticker(bars, signal_idx=3, cfg=cfg)
     assert outcome.trade is not None
     assert outcome.trade.exit_reason == "stop"
@@ -339,9 +309,6 @@ def test_same_bar_stop_and_target_stop_wins():
 
 
 def test_same_bar_trail_and_target_trail_wins():
-    # Entry at 100; bar5 lifts peak to 109 without hitting 10% target;
-    # bar6 hits both trail (ref=109*0.9=98.1; low=95) and target (ref=110;
-    # high=115) on the same bar — trail must win per the docstring rule.
     bars = make_bars(
         n=10,
         spikes={
@@ -358,7 +325,6 @@ def test_same_bar_trail_and_target_trail_wins():
 
 
 def test_trailing_stop_tracks_peak():
-    # Entry at 100, bar1 runs up to 120, bar2 drops to 100 → trail_ref = 120*(1-0.10)=108; low=100 hits trail
     bars = make_bars(
         n=10,
         spikes={
@@ -377,7 +343,6 @@ def test_trailing_stop_tracks_peak():
 def test_exit_expression_fills_at_next_open():
     bars = make_bars(n=15, seed=2)
     exit_ast = parse("close < open")
-    # force bar 7 to have close<open, prior bars close>=open
     for i in range(5, 7):
         bars.iat[i, bars.columns.get_loc("close")] = (
             float(bars.iat[i, bars.columns.get_loc("open")]) + 1.0
@@ -389,7 +354,6 @@ def test_exit_expression_fills_at_next_open():
     outcome = simulate_single_ticker(bars, signal_idx=3, cfg=cfg, exit_ast=exit_ast)
     assert outcome.trade is not None
     assert outcome.trade.exit_reason == "exit_expr"
-    # The completed bar 7 fires the rule; the order fills at bar 8's open.
     assert outcome.trade.exit_date == bars.index[8].date()
     assert outcome.trade.exit_price == pytest.approx(float(bars.iloc[8]["open"]))
 
@@ -400,20 +364,14 @@ def test_time_exit_after_N_bars():
     outcome = simulate_single_ticker(bars, signal_idx=3, cfg=cfg)
     assert outcome.trade is not None
     assert outcome.trade.exit_reason == "time"
-    # entry at bar 4, hold=5 → exit at close of bar 4+5=9
     assert outcome.trade.exit_date == bars.index[9].date()
-
-
-# ── slippage / commission ────────────────────────────────────────────
 
 
 def test_slippage_reduces_return_vs_zero_slip():
     bars = make_bars(n=20)
-    # find a reliable entry bar and run with 0 and 50 bps slip
     o0 = simulate_single_ticker(bars, signal_idx=3, cfg=_cfg(hold=5, slippage_bps=0.0))
     o1 = simulate_single_ticker(bars, signal_idx=3, cfg=_cfg(hold=5, slippage_bps=50.0))
     assert o0.trade is not None and o1.trade is not None
-    # slipped entry > zero-slip entry and slipped exit < zero-slip exit
     assert o1.trade.entry_price > o0.trade.entry_price
     assert o1.trade.exit_price < o0.trade.exit_price
 
@@ -567,8 +525,6 @@ def test_rolling_backtest_refills_freed_slot_from_same_day_signal(stub_fetcher_f
     active["entry_signal"] = 0.0
     reserve["entry_signal"] = 0.0
     active.iat[5, active.columns.get_loc("entry_signal")] = 1.0
-    # ACTIVE signal on day 5, entry day 6, hold=1 exits day 7. RESERVE should
-    # be selected from the signal evaluated on that same exit day.
     reserve.iat[7, reserve.columns.get_loc("entry_signal")] = 1.0
     active["volume"] = 1_000_000.0
     reserve["volume"] = 500_000.0
@@ -704,13 +660,6 @@ def test_rolling_backtest_force_closes_entry_on_window_end(stub_fetcher_factory)
 def test_rolling_window_end_entry_keeps_equity_equal_to_the_ledger(
     stub_fetcher_factory,
 ):
-    """A same-bar force-close must not inflate the final equity point.
-
-    The window's last bar is both the entry and the exit bar, so the round
-    trip settles entirely in cash on that day. Marking it to market as well
-    counted the slot twice and overstated every headline metric derived from
-    the curve (total return, CAGR, Sharpe, drawdown, alpha/beta).
-    """
     bars = make_bars(n=12, seed=11, open_base=100.0)
     spy = make_bars(n=12, seed=12, open_base=400.0)
     bars["entry_signal"] = 0.0
@@ -809,17 +758,11 @@ def test_rolling_rs_breakout_us_smoke():
     assert result.trades[0].ticker == "AAA"
 
 
-# ── portfolio accounting ─────────────────────────────────────────────
-
-
 def test_cash_stays_cash_after_exit_two_ticker_portfolio():
-    # Ticker A exits early at a known price; equity must stay constant for A after exit.
     bars_a = make_bars(n=20, seed=1, open_base=100.0)
     bars_b = make_bars(n=20, seed=2, open_base=50.0)
-    # Force A: entry bar (index 4) open=100; we'll close at bar 6 by time exit (hold=2)
     bars_a.iat[4, bars_a.columns.get_loc("open")] = 100.0
     bars_a.iat[6, bars_a.columns.get_loc("close")] = 110.0
-    # Force B: long hold via hold=15, open=50, close smoothly
     bars_b.iat[4, bars_b.columns.get_loc("open")] = 50.0
 
     trade_a = _simulate_and_record(
@@ -837,17 +780,12 @@ def test_cash_stays_cash_after_exit_two_ticker_portfolio():
         calendar, [trade_a, trade_b], panel, initial_capital=100_000
     )
 
-    # After A's exit, cash portion from A is fixed at trade_a.exit_value. A's
-    # contribution to equity on every subsequent day is constant.
     exit_day = pd.Timestamp(trade_a.exit_date)
     days_after = equity.loc[equity.index > exit_day]
-    # Recompute B contribution ourselves and verify total = B_shares * B_close + (cash)
     b_shares = trade_b.shares
-    # "cash" = initial - A entry_cost - B entry_cost + A exit_value
     static_cash = 100_000 - trade_a.entry_cost - trade_b.entry_cost + trade_a.exit_value
     for day in days_after.index:
         if day > pd.Timestamp(trade_b.exit_date):
-            # after both exit
             expected = (
                 100_000
                 - trade_a.entry_cost
@@ -862,9 +800,6 @@ def test_cash_stays_cash_after_exit_two_ticker_portfolio():
 
 
 def test_same_bar_trade_is_cash_only_and_never_marked_to_market():
-    # A position opened on the window's last bar is force-closed on that same
-    # bar, so the event loop debits entry_cost and credits exit_value on one
-    # calendar day. Adding shares * close on top would double-count the slot.
     calendar = pd.bdate_range("2024-01-01", periods=4)
     panel = {
         "AAA": pd.DataFrame(
@@ -890,7 +825,6 @@ def test_same_bar_trade_is_cash_only_and_never_marked_to_market():
 
     equity = build_equity_curve(calendar, [trade], panel, initial_capital=100_000.0)
 
-    # Untouched until the trade day, then exactly initial capital + realised pnl.
     assert equity.iloc[:-1].tolist() == [100_000.0] * 3
     assert equity.iloc[-1] == pytest.approx(100_000.0 + trade.pnl, rel=1e-12)
 
@@ -904,7 +838,6 @@ def _simulate_and_record(
     initial: float,
     slot: int,
 ) -> Trade:
-    """Run one ticker through a fresh production portfolio slot."""
     outcome = simulate_single_ticker(
         bars,
         signal_idx=as_of_idx,
@@ -916,22 +849,15 @@ def _simulate_and_record(
     return outcome.trade
 
 
-# ── selection + ranking ──────────────────────────────────────────────
-
-
 def test_output_rank_preserves_selection_rank_not_realized_return(stub_fetcher_factory):
-    # Three tickers, dollar volume AAA > BBB > CCC. AAA will LOSE money; CCC will WIN.
     bars_aaa = make_bars(n=60, seed=1, open_base=100.0)
     bars_bbb = make_bars(n=60, seed=2, open_base=50.0)
     bars_ccc = make_bars(n=60, seed=3, open_base=10.0)
-    # Volumes: AAA highest, CCC lowest
     bars_aaa["volume"] = 1_000_000
     bars_bbb["volume"] = 500_000
     bars_ccc["volume"] = 100_000
-    # Force close on as-of (bar 39) above sma so all pass entry
     for b in (bars_aaa, bars_bbb, bars_ccc):
         b.iat[39, b.columns.get_loc("close")] = float(b.iloc[39]["close"]) + 20
-    # AAA price drops after; CCC rises
     for i in range(40, 60):
         bars_aaa.iat[i, bars_aaa.columns.get_loc("close")] = 50.0
         bars_aaa.iat[i, bars_aaa.columns.get_loc("open")] = 50.0
@@ -960,7 +886,6 @@ def test_output_rank_preserves_selection_rank_not_realized_return(stub_fetcher_f
 
 
 def test_insufficient_lookback_emits_warning(stub_fetcher_factory):
-    # Only 30 bars, but sma(close, 200) needs 200
     bars = make_bars(n=30)
     fetcher = stub_fetcher_factory({"AAA": bars, "SPY": bars.copy()})
     cfg = _cfg(
@@ -974,14 +899,7 @@ def test_insufficient_lookback_emits_warning(stub_fetcher_factory):
     assert any("insufficient lookback" in w for w in result.warnings)
 
 
-# ── metrics ──────────────────────────────────────────────────────────
-
-
-# ── universe, filters, reallocation ──────────────────────────────────
-
-
 def test_run_backtest_errors_when_no_universe_provided():
-    """The TradingView fallback was removed; no universe → ValueError."""
     from screener.backtester.core import _resolve_universe
 
     cfg = _cfg(tickers=None)
@@ -990,16 +908,11 @@ def test_run_backtest_errors_when_no_universe_provided():
 
 
 def test_min_price_filter_excludes_penny_stocks(stub_fetcher_factory):
-    # PENNY close ~ $0.50; REAL close ~ $100. Both flash the same entry signal.
     bars_penny = make_bars(n=60, seed=1, open_base=0.5)
     bars_real = make_bars(n=60, seed=2, open_base=100.0)
-    # Pin penny's last three closes to sub-dollar so both the filter and the
-    # sma(close, 3) comparison are deterministic.
     for i in range(37, 40):
         bars_penny.iat[i, bars_penny.columns.get_loc("close")] = 0.30
-    bars_penny.iat[39, bars_penny.columns.get_loc("close")] = (
-        0.80  # > sma but still < $1
-    )
+    bars_penny.iat[39, bars_penny.columns.get_loc("close")] = 0.80
     bars_real.iat[39, bars_real.columns.get_loc("close")] = (
         float(bars_real.iloc[39]["close"]) + 5
     )
@@ -1025,8 +938,8 @@ def test_min_price_filter_excludes_penny_stocks(stub_fetcher_factory):
 def test_min_avg_dollar_volume_filter_excludes_illiquid(stub_fetcher_factory):
     bars_liquid = make_bars(n=60, seed=1, open_base=100.0)
     bars_illiquid = make_bars(n=60, seed=2, open_base=100.0)
-    bars_liquid["volume"] = 50_000_000.0  # dollar-vol ~ 5B
-    bars_illiquid["volume"] = 1.0  # dollar-vol ~ 100
+    bars_liquid["volume"] = 50_000_000.0
+    bars_illiquid["volume"] = 1.0
     for b in (bars_liquid, bars_illiquid):
         b.iat[39, b.columns.get_loc("close")] = float(b.iloc[39]["close"]) + 5
 
@@ -1053,23 +966,16 @@ def test_min_avg_dollar_volume_filter_excludes_illiquid(stub_fetcher_factory):
 
 
 def test_reserve_reallocation_fills_slot_on_early_exit(stub_fetcher_factory):
-    """With reinvest=True and a stop-loss exit on day 2, a reserve should be
-    opened to replace the freed slot."""
     bars_active = make_bars(n=60, seed=1, open_base=100.0)
     bars_reserve = make_bars(n=60, seed=2, open_base=100.0)
-    # Flatten RESERVE's series to make the entry signal deterministic at
-    # BOTH as_of (bar 39) AND the active's exit_date (bar 41).
     for i in range(30, 60):
         bars_reserve.iat[i, bars_reserve.columns.get_loc("open")] = 100.0
         bars_reserve.iat[i, bars_reserve.columns.get_loc("high")] = 101.0
         bars_reserve.iat[i, bars_reserve.columns.get_loc("low")] = 99.0
         bars_reserve.iat[i, bars_reserve.columns.get_loc("close")] = 100.0
-    # Pump RESERVE's close at bar 41 so close > sma(close, 3) when slot frees.
     bars_reserve.iat[41, bars_reserve.columns.get_loc("close")] = 105.0
-    # Also keep bar 39 signal true for initial selection
     bars_reserve.iat[39, bars_reserve.columns.get_loc("close")] = 105.0
 
-    # ACTIVE: entry signal true at bar 39; entry bar 40; bar 41 stop-out.
     bars_active.iat[39, bars_active.columns.get_loc("close")] = (
         float(bars_active.iloc[39]["close"]) + 5
     )
@@ -1078,7 +984,6 @@ def test_reserve_reallocation_fills_slot_on_early_exit(stub_fetcher_factory):
     bars_active.iat[41, bars_active.columns.get_loc("high")] = 99.5
     bars_active.iat[41, bars_active.columns.get_loc("low")] = 90.0
     bars_active.iat[41, bars_active.columns.get_loc("close")] = 91.0
-    # ACTIVE ranks #1 by dollar volume, RESERVE #2.
     bars_active["volume"] = 1_000_000.0
     bars_reserve["volume"] = 100_000.0
 
@@ -1101,19 +1006,15 @@ def test_reserve_reallocation_fills_slot_on_early_exit(stub_fetcher_factory):
     )
     result = run_backtest(cfg, fetcher)
     trade_tickers = [t.ticker for t in result.trades]
-    # We expect both ACTIVE (stopped out) and RESERVE (opened after) to trade.
     assert "ACTIVE" in trade_tickers
     assert "RESERVE" in trade_tickers
     active_trade = next(t for t in result.trades if t.ticker == "ACTIVE")
     reserve_trade = next(t for t in result.trades if t.ticker == "RESERVE")
     assert active_trade.exit_reason == "stop"
-    # Reserve opens on the bar AFTER active's exit_date
     assert reserve_trade.entry_date > active_trade.exit_date
 
 
 def test_no_reinvest_matches_legacy_leaves_cash_idle(stub_fetcher_factory):
-    """With reinvest=False, a stop-out must NOT trigger reserve rotation even
-    if reserves are available."""
     bars_active = make_bars(n=60, seed=1, open_base=100.0)
     bars_reserve = make_bars(n=60, seed=2, open_base=100.0)
     for i in range(30, 60):
@@ -1153,42 +1054,33 @@ def test_no_reinvest_matches_legacy_leaves_cash_idle(stub_fetcher_factory):
 
 
 def test_reserve_filter_rechecked_on_exit_day(stub_fetcher_factory):
-    """A reserve that was liquid at original as_of but whose price crashes
-    below min_price before the active slot frees must NOT be promoted."""
     bars_active = make_bars(n=60, seed=1, open_base=100.0)
     bars_crash = make_bars(n=60, seed=2, open_base=5.0)
     bars_backup = make_bars(n=60, seed=3, open_base=100.0)
 
-    # Flatten BACKUP and CRASH so the entry signal at bar 41 is deterministic.
     for i in range(30, 60):
         bars_backup.iat[i, bars_backup.columns.get_loc("close")] = 100.0
         bars_crash.iat[i, bars_crash.columns.get_loc("close")] = 5.0
 
-    # All three flash the entry signal at as_of (bar 39, close > sma(close,3)).
     bars_active.iat[39, bars_active.columns.get_loc("close")] = (
         float(bars_active.iloc[39]["close"]) + 5
     )
-    bars_crash.iat[39, bars_crash.columns.get_loc("close")] = 8.0  # > min_price
+    bars_crash.iat[39, bars_crash.columns.get_loc("close")] = 8.0
     bars_backup.iat[39, bars_backup.columns.get_loc("close")] = 105.0
 
-    # ACTIVE stops out on bar 41
     bars_active.iat[40, bars_active.columns.get_loc("open")] = 100.0
     bars_active.iat[41, bars_active.columns.get_loc("low")] = 90.0
     bars_active.iat[41, bars_active.columns.get_loc("close")] = 91.0
 
-    # CRASH: by bar 41 price is $0.50 — below min_price=1 filter on exit day.
     for i in range(40, 45):
         bars_crash.iat[i, bars_crash.columns.get_loc("open")] = 0.5
         bars_crash.iat[i, bars_crash.columns.get_loc("high")] = 0.6
         bars_crash.iat[i, bars_crash.columns.get_loc("low")] = 0.4
         bars_crash.iat[i, bars_crash.columns.get_loc("close")] = 0.5
-    # Flip close on 41 so entry signal would fire if filter weren't re-checked.
     bars_crash.iat[41, bars_crash.columns.get_loc("close")] = 0.8
 
-    # BACKUP has a clean entry signal on bar 41 and passes filter.
     bars_backup.iat[41, bars_backup.columns.get_loc("close")] = 105.0
 
-    # Volumes: ACTIVE > CRASH > BACKUP (ranks 1, 2, 3).
     bars_active["volume"] = 1_000_000.0
     bars_crash["volume"] = 500_000.0
     bars_backup["volume"] = 100_000.0
@@ -1215,15 +1107,11 @@ def test_reserve_filter_rechecked_on_exit_day(stub_fetcher_factory):
     result = run_backtest(cfg, fetcher)
     trade_tickers = {t.ticker for t in result.trades}
     assert "ACTIVE" in trade_tickers
-    # CRASH was rank-2 at as_of but fails the price filter on the exit_date
     assert "CRASH" not in trade_tickers
-    # BACKUP is rank-3 and still passes → promoted in CRASH's place
     assert "BACKUP" in trade_tickers
 
 
 def test_invested_return_metric_ignores_idle_cash():
-    """A single winning trade with entry_cost=$10k and pnl=$1k should yield
-    invested_return=10%, regardless of the total equity base."""
     trade = Trade(
         ticker="X",
         rank=1,
@@ -1246,7 +1134,6 @@ def test_invested_return_metric_ignores_idle_cash():
     bench = pd.Series([100.0, 100.0, 100.0], index=equity.index)
     m = compute_metrics(equity, bench, [trade], slot_count=10)
     assert m["invested_return"] == pytest.approx(0.10, abs=1e-6)
-    # Total return on $100k portfolio is only 1% — exposes the dead-cash gap
     assert m["total_return"] == pytest.approx(0.01, abs=1e-6)
 
 
@@ -1256,12 +1143,9 @@ def test_metrics_on_known_ramp_series():
         np.linspace(100_000, 110_000, n),
         index=pd.bdate_range("2024-01-01", periods=n),
     )
-    bench = equity.copy()  # identical
+    bench = equity.copy()
     m = compute_metrics(equity, bench, trades=[], slot_count=1)
     assert m["total_return"] == pytest.approx(0.10, abs=1e-6)
-    # CAGR over ~1y ≈ 10%
     assert m["cagr"] == pytest.approx(0.10, abs=0.01)
-    # monotone up → no drawdown
     assert m["max_drawdown"] == pytest.approx(0.0, abs=1e-9)
-    # identical to benchmark → beta ≈ 1
     assert m["beta"] == pytest.approx(1.0, abs=1e-6)

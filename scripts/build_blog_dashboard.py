@@ -1,5 +1,3 @@
-"""Build a standalone offline HTML dashboard from saved blog backtests."""
-
 from __future__ import annotations
 
 import json
@@ -14,11 +12,6 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def render_template(template: str, rows: list[dict]) -> str:
-    """Inject the Slate theme, the ECharts bundle and the result rows.
-
-    Missing placeholders are skipped so minimal templates still render.
-    The JSON goes in last so its text is never re-interpreted.
-    """
     payload = json.dumps(rows, allow_nan=False).replace("</", "<\\/")
     return (
         template.replace("/*__THEME_CSS__*/", THEME_CSS)
@@ -28,7 +21,6 @@ def render_template(template: str, rows: list[dict]) -> str:
 
 
 def build_blog_dashboard() -> Path:
-    """Embed results and observed monthly equity without external dependencies."""
     rows = []
     for summary in sorted((ROOT / "reports/blog_momentum").glob("*/summary.json")):
         if summary.parent.name.endswith("_repeat"):

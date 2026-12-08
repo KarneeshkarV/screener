@@ -36,13 +36,6 @@ from screener.strategies.spec import (
 
 
 def test_strategy_registry_preserves_pine_runner_names():
-    # Names ported from the pine runner are part of its public vocabulary:
-    # saved configs and CLI invocations reference them, so a rename or a
-    # dropped registration is a breaking change. Only their continued presence
-    # is pinned -- asserting set equality would additionally forbid registering
-    # any *new* callable strategy, which is ordinary growth rather than a
-    # regression. test_all_callable_strategy_plugins_smoke covers whatever else
-    # lands in the registry.
     pine_runner_names = {
         "bb_breakout",
         "ma_cross",
@@ -67,13 +60,6 @@ def test_strategy_registry_preserves_pine_runner_names():
 
 
 def test_every_plugin_file_is_named_in_discover_plugins():
-    # A plugin file that ships without an entry in discover_plugins() is dead in
-    # production: its strategies never register. inspect.getsource catches both
-    # a dropped import and a renamed one, since the import block names every
-    # plugin by its module stem.
-    # Exact imported names, not a substring scan: "keltner" occurs inside
-    # "keltner_squeeze_breakout", so a substring check would keep passing after
-    # the shorter module was dropped from the list.
     tree = ast.parse(textwrap.dedent(inspect.getsource(discover_plugins)))
     imported = {
         alias.name
@@ -92,8 +78,6 @@ def test_every_plugin_file_is_named_in_discover_plugins():
 
 
 def test_strategy_views_are_live_derived_over_single_registry():
-    # Both public views are read-only projections of spec.registry, not stored
-    # dicts, so a late registration is reflected without any rebuild.
     assert isinstance(STRATEGIES, DerivedView)
     assert isinstance(NAMED_STRATEGIES, DerivedView)
 
@@ -101,33 +85,16 @@ def test_strategy_views_are_live_derived_over_single_registry():
 
     register_expression_strategy(name, entry="close > 0")
 
-    # Visible immediately in the expression view (and its resolver)...
     assert name in NAMED_STRATEGIES
     assert resolve_strategy(name).entry == "close > 0"
-    # ...and also in the callable view, which synthesises the pine_runner's
-    # callable from the same entry/exit rather than requiring a second hand
-    # written body. The two views are no longer a partition: one definition
-    # feeds both consumers, which is the point of
-    # docs/plans/unify-screen-backtest.md. Converting a strategy from callable
-    # to expression therefore does not drop its name out of STRATEGIES, and the
-    # names there are referenced by saved configs and CLI invocations.
     assert name in STRATEGIES
     assert callable(STRATEGIES[name])
 
-    # An expression that reads a column only a panel-level preparation step
-    # supplies stays out of the callable view: the pine_runner has one bare
-    # OHLCV frame, so projecting it would raise PineNameError on first use
-    # rather than be honestly absent.
     prepared = "unit_live_view_prepared_probe"
     register_expression_strategy(prepared, entry="rank_score > 0")
     assert prepared in NAMED_STRATEGIES
     assert prepared not in STRATEGIES
 
-    # A hand-written prepare_bars keeps a strategy out of the callable view even
-    # when its expression reads nothing but OHLCV. The synthesised callable can
-    # replay bar_columns but not a panel-level hook, so projecting this one
-    # would silently drop the prep and produce a strategy indistinguishable
-    # from the same expression without it.
     hooked = "unit_live_view_panel_prep_probe"
     register_expression_strategy(
         hooked,
@@ -138,7 +105,6 @@ def test_strategy_views_are_live_derived_over_single_registry():
     assert hooked in NAMED_STRATEGIES
     assert hooked not in STRATEGIES
 
-    # Columns lifted into prepare_bars are reproducible, so they stay in.
     from screener.strategies.spec import bar_column
 
     @bar_column(3)
@@ -234,7 +200,6 @@ def test_prepare_bars_requires_required_lookback():
             prepare_bars=_prep,
         )
 
-    # Zero is an explicit floor, not a missing one.
     ok = ExpressionStrategySpec(
         name="explicit_zero_lookback",
         entry="close > 0",
@@ -377,14 +342,6 @@ def _prepare_ctx(
 
 
 def test_a_broken_expression_is_excluded_not_raised_during_iteration():
-    """One bad registration must not abort a walk over every strategy.
-
-    ``pine_runner`` iterates ``STRATEGIES.items()`` for a whole market. Before
-    this, ``_is_self_contained`` parsed on iteration, so a syntax error aborted
-    the run, and an unknown *function* passed the identifier check only to raise
-    ``PineNameError`` deep inside the per-ticker loop, which catches
-    ``ValueError`` and friends but not ``PineError``.
-    """
     from screener.strategies.spec import register_expression_strategy
 
     broken = "unit_broken_syntax_probe"
@@ -398,13 +355,11 @@ def test_a_broken_expression_is_excluded_not_raised_during_iteration():
     assert dict(STRATEGIES.items()) is not None
     assert len(names) == len(STRATEGIES)
 
-    # Both are still expression strategies; only the callable view drops them.
     assert broken in NAMED_STRATEGIES
     assert unknown_fn in NAMED_STRATEGIES
 
 
 def test_synthesised_callables_are_cached_per_spec_not_per_name():
-    """A re-registered name must not get the previous spec's closure back."""
     from screener.strategies import registry as registry_module
     from screener.strategies.spec import ExpressionStrategySpec
 
@@ -414,5 +369,4 @@ def test_synthesised_callables_are_cached_per_spec_not_per_name():
     fn_first = registry_module._expression_callable(first)
     fn_second = registry_module._expression_callable(second)
     assert fn_first is not fn_second
-    # Memoisation still holds, or the view stops being a stable projection.
     assert registry_module._expression_callable(first) is fn_first

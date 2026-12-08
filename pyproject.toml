@@ -4,11 +4,6 @@ version = "0.1.0"
 description = "A Python CLI for screening, ranking, and backtesting US and Indian equities."
 readme = "README.md"
 requires-python = ">=3.11"
-# The screen path and nothing else. A codebase embedding `screener.api` to run
-# one screen should not have to install a price provider and a bhavcopy client
-# to do it, so every other workflow's third-party dependency sits in an
-# extra below. Verified by `tests/test_optional_extras.py`, which fails if a
-# module declared optional turns out to load on the screen path.
 dependencies = [
     "tradingview-screener>=3.0",
     "click>=8.0",
@@ -22,21 +17,13 @@ dependencies = [
     "pydantic>=2.13.4",
 ]
 
-# Keep each extra's members in sync with `screener/_optional.EXTRA_FOR_MODULE`;
-# the same test pins that the two agree, so a dependency can never be moved
-# here without its import site learning to name the extra.
 [project.optional-dependencies]
-# HTML reports need nothing beyond the core install: ECharts is vendored under
-# screener/assets. Kept as an empty extra so `screener[report]` still resolves.
 report = []
-# Price and fundamental history: every backtest, GARP, conviction, options.
 prices = [
     "yfinance>=0.2.40",
     "openscreener @ git+https://github.com/KarneeshkarV/openscreener.git",
 ]
-# NSE bhavcopy and corporate announcements: unusual-volume, operator-scan.
 india = ["jugaad-data>=0.33.1"]
-# Turso mirror for screen-run history and feature-usage tracking.
 usage = ["libsql-client>=0.3.1"]
 all = [
     "screener[report]",
@@ -53,7 +40,6 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.metadata]
-# openscreener is pinned to the rustwright-powered fork via a direct git ref.
 allow-direct-references = true
 
 [tool.uv.sources]
@@ -86,13 +72,6 @@ markers = [
 [tool.coverage.run]
 source = ["screener"]
 branch = false
-# The vbt-sweep integration talks to vectorbt, an OPTIONAL extra that CI does
-# not install (`uv sync --all-groups` installs dependency-groups, not extras).
-# Its core paths cannot execute without that dependency, so the only way they
-# were ever "covered" was the fake-vectorbt tests removed in this PR. Exercising
-# them behaviorally is impossible in CI, so exclude the vectorbt-only modules
-# from the denominator rather than fake the dependency. (The whole vbt-sweep
-# surface is slated for removal in a later simplification PR.)
 omit = [
     "screener/backtester/vbt/indicators.py",
     "screener/backtester/vbt/sweep.py",
@@ -104,15 +83,6 @@ omit = [
 
 [tool.coverage.report]
 show_missing = true
-# Coverage is a floor, not a target. We test behavior — hand-computed trades,
-# look-ahead safety, corporate actions, provider contracts, cross-engine
-# reconciliation, CLI smoke — not lines. The previous 99.5% gate incentivized
-# ~19.6k LOC of coverage-chasing tests that only forced exception handlers,
-# output-formatting branches, compatibility re-exports, and faked optional
-# dependencies; those have been removed. 90% keeps genuinely untested new code
-# visible without demanding tests that assert nothing about behavior. Do not
-# add tests solely to lift this number: if a line is hard to reach behaviorally,
-# prefer deleting the dead code or marking it `# pragma: no cover`.
 fail_under = 90
 exclude_also = [
     "def __repr__",

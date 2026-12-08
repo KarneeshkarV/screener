@@ -1,15 +1,3 @@
-"""Persisted experiment trial register for optimizer searches.
-
-Records attempted, rejected, error, and completed trials before top_n cutoff.
-Works with or without a result-cache frozen input identity.
-
-Trial uniqueness is ``(experiment_id, trial_key)`` where ``trial_key`` is the
-complete tested config identity (logical strategy config, dates, runner,
-metric, min_trades). Swept ``params_json`` alone is not enough: a shared
-``experiment_id`` groups histories but must not erase distinct strategies that
-happen to share the same swept parameter values.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -70,8 +58,6 @@ ON CONFLICT(experiment_id, trial_key) DO UPDATE SET
 """
 
 
-# Registration before a run must not lower a row a previous run finished: an
-# interrupted rerun would otherwise turn scored trials back into ATTEMPTED.
 _INSERT_ATTEMPTED_TRIAL = """
 INSERT INTO trials (
     experiment_id, trial_key, params_json, status, score, sharpe,
@@ -104,12 +90,6 @@ def default_experiment_id(
     metric: str,
     min_trades: int,
 ) -> str:
-    """Default search-family id from base config, grid keys, universe, window.
-
-    This default **fragments** when base config fields or grid key sets change.
-    For iterative searches that must count rejected families together, pass an
-    explicit ``experiment_id`` and reuse the same ``trial_db_path``.
-    """
     payload = {
         "config": config_fingerprint(cfg),
         "universe_membership_identity": universe_membership_identity_from_config(cfg),
@@ -133,12 +113,6 @@ def trial_config_identity(
     metric: str,
     min_trades: int,
 ) -> str:
-    """Complete tested-config identity for the trial unique key.
-
-    Includes dates, runner, metric, min_trades, and the full logical strategy
-    config (base fields with swept params applied). Excludes price snapshot and
-    code fingerprint so repeating the same experiment does not double-count.
-    """
     payload = {
         "config": config_fingerprint(tested_cfg),
         "universe_membership_identity": universe_membership_identity_from_config(
@@ -174,15 +148,12 @@ def _connect(db_path: Path) -> sqlite3.Connection:
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
-    """Create trials table; recreate if a pre-trial_key schema is detected."""
     rows = conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='trials'"
     ).fetchall()
     if rows:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(trials)").fetchall()}
         if "trial_key" not in cols:
-            # Pre-review schema used UNIQUE(experiment_id, params_json) and could
-            # collide across distinct strategies. Drop and recreate (new feature).
             conn.execute("DROP TABLE trials")
             conn.commit()
     conn.executescript(_SCHEMA)
@@ -216,11 +187,6 @@ def record_trial(
     error: str | None = None,
     db_path: Path | str | None = None,
 ) -> None:
-    """Upsert one trial row keyed by ``(experiment_id, trial_key)``.
-
-    Missing Sharpe stays SQL NULL (never coerced to 0). Non-finite scores other
-    than ``-inf`` are stored as NULL; ``-inf`` is kept for rejected gates.
-    """
     path = resolve_trial_db_path(db_path)
     sharpe = _finite_sharpe(metrics)
     score_value: float | None
@@ -263,11 +229,6 @@ def record_attempted_trials(
     *,
     db_path: Path | str | None = None,
 ) -> None:
-    """Register ``(trial_key, params)`` pairs as ATTEMPTED in one transaction.
-
-    Only keys with no row yet are inserted. A key that already has a row keeps
-    it, so a rerun that is interrupted keeps the scores of the earlier run.
-    """
     if not trials:
         return
     conn = _connect(resolve_trial_db_path(db_path))
@@ -291,12 +252,6 @@ def load_trial_search_stats(
     db_path: Path | str | None = None,
     n_trials_effective: int | None = None,
 ) -> TrialSearchStats:
-    """Aggregate trial counts and measured annualized Sharpe dispersion.
-
-    ``n_trials_effective`` is only the caller's explicit correlated-trial
-    estimate and must be an ``int`` in ``1 .. n_trials_nominal`` when provided.
-    When omitted, it stays ``None`` (report nominal; do not claim independence).
-    """
     if n_trials_effective is not None:
         if (
             not isinstance(n_trials_effective, int)

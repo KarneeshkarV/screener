@@ -1,12 +1,3 @@
-"""Fetch windows must cover strategy-prepared columns, not just the AST.
-
-Backtests used to size history from the entry and exit expressions only.
-``low_volatility`` writes ``vol_252`` in ``prepare_bars`` (253 prior bars)
-while its entry expression only names the column. Too little history leaves
-that column as NaN and valid trades never fire. The probe below is the same
-shape with a longer window, so the gap between the two warmups is unmistakable.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
@@ -59,11 +50,6 @@ def _prepare_probe_column(ctx):
 
 @pytest.fixture(autouse=True, scope="module")
 def _probe_strategy() -> Iterator[str]:
-    """Register the probe for this module only.
-
-    The strategy registry is process-global, so a probe left behind would show
-    up in every later test that enumerates registered strategies.
-    """
     register_expression_strategy(
         _PROBE,
         entry=_ENTRY,
@@ -107,12 +93,7 @@ def _panel(n: int = 800) -> dict[str, pd.DataFrame]:
 def test_probe_entry_expression_does_not_encode_the_prepare_window() -> None:
     assert required_lookback(parse(_ENTRY)) == 0
     assert strategy_required_lookback(_PROBE) == _PROBE_PERIOD
-    # low_volatility is the real case: 252 rolling returns plus the bar
-    # pct_change consumes, none of it visible in ``vol_252 > 0``.
     assert strategy_required_lookback("low_volatility") == 253
-    # bb_breakout is the other shape a hidden window takes: a declared bar
-    # column. Its 350-period Bollinger bands are invisible to an entry of
-    # ``crossover(close, bb_upper)``, so the floor comes from the column.
     assert strategy_required_lookback("bb_breakout") == 350
     assert strategy_required_lookback(None) == 0
 
@@ -149,8 +130,6 @@ def test_rolling_fetch_covers_strategy_required_lookback() -> None:
 
 
 def test_rolling_takes_trades_once_prepared_columns_have_history() -> None:
-    # Short window: expression-only warmup (~365 calendar days) cannot fill a
-    # 350-bar rolling column, so every signal stays NaN and no trade fires.
     bars = _panel(n=900)
     index = bars["AAA"].index
     start = index[-40].date()

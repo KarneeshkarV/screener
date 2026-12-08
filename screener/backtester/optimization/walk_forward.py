@@ -1,24 +1,3 @@
-"""Walk-forward optimization over rolling train/test windows.
-
-Daily interval only. Train/test/step lengths are calendar days. Out-of-sample
-metrics come from one chronological combined portfolio path that starts at the
-first generated test boundary (with a single previous-session initial-capital
-anchor). Each fold closes flat at the test boundary (the rolling engine already
-force-closes open slots at end with configured costs). Ending capital carries
-into the next fold, which restarts flat. Gaps between test windows are filled
-with idle cash on the session calendar when available.
-
-Engine same-bar equity reconciliation depends on PR156; this module does not
-edit portfolio accounting.
-
-Minimum OOS evidence (see :data:`OOS_EVIDENCE_CRITERIA`):
-- every generated fold must produce a finite, error-free eligible train score
-  (NaN, inf, and trade-count below ``max(1, min_trades)`` are rejected)
-- combined OOS test trades >= ``max(1, min_trades)``
-- positive finite chronological OOS equity with at least 2 returns
-- selected OOS objective metric is present and finite
-"""
-
 from __future__ import annotations
 
 import math
@@ -56,15 +35,13 @@ from screener.backtester.optimization.metrics import optimization_metrics
 from screener.backtester.rolling_simulation import run_rolling_backtest
 
 
-class RiskFreeHurdleAmbiguity(ValueError):
-    """Selected fold hurdles cannot define one aggregate excess-return metric."""
+class RiskFreeHurdleAmbiguity(ValueError): ...
 
 
 FOLD_BOUNDARY_POLICY = "close_flat_at_fold_boundary_with_configured_costs"
 CAPITAL_POLICY = "carry_ending_capital_restart_flat"
 SUPPORTED_INTERVAL = "1d"
 WINDOW_LENGTH_UNIT = "calendar_days"
-# Same-bar force-close equity accounting lives in portfolio/engine (PR156).
 ENGINE_SAME_BAR_DEPENDENCY = "PR156"
 
 OOS_EVIDENCE_CRITERIA = (
@@ -183,12 +160,10 @@ def _parameter_stability(param_sets: list[dict[str, Any]]) -> float:
 
 
 def evidence_trade_floor(min_trades: int) -> int:
-    """Hard floor on trade evidence; ``min_trades=0`` still requires at least 1."""
     return max(1, int(min_trades))
 
 
 def train_result_eligible(result: GridSearchResult, *, min_trades: int = 1) -> bool:
-    """True when a train-fold grid result may select parameters for OOS test."""
     if result.error is not None:
         return False
     if int(result.trade_count) < evidence_trade_floor(min_trades):
@@ -209,7 +184,6 @@ def oos_evidence_adequate(
     generated_folds: int,
     oos_objective: float | None = None,
 ) -> bool:
-    """Return whether combined OOS evidence meets the documented minimum."""
     if generated_folds <= 0:
         return False
     if missing_eligible_folds > 0:
@@ -222,7 +196,6 @@ def oos_evidence_adequate(
         return False
     values = equity.to_numpy(dtype=float)
     if values.size < 3:
-        # Need at least 2 bar returns (len(equity) - 1 >= 2).
         return False
     if not np.isfinite(values).all():
         return False
@@ -235,7 +208,6 @@ def require_daily_walk_forward_scope(
     cfg: BacktestConfig,
     parameter_grid: dict[str, list[Any]] | None = None,
 ) -> None:
-    """Reject non-daily configs and grid interval overrides before any work."""
     if cfg.interval != SUPPORTED_INTERVAL:
         raise ValueError(
             "walk-forward supports daily interval '1d' only "
@@ -251,7 +223,6 @@ def require_daily_walk_forward_scope(
 
 
 def _hold_values_from_grid(parameter_grid: dict[str, list[Any]]) -> list[int]:
-    """Collect integer hold values swept in a parameter grid."""
     values: list[int] = []
     for raw in parameter_grid.get("hold") or ():
         if raw is None:
@@ -271,12 +242,6 @@ def holding_period_fold_warnings(
     test_days: int,
     selected_holds: list[int] | None = None,
 ) -> list[str]:
-    """Warn when maximum holding periods cannot fit in calendar-day test folds.
-
-    ``hold`` is a session/bar age limit. ``test_days`` is a calendar-day window.
-    Folds force-close flat at the test boundary, so a hold near or above the
-    calendar test length cannot complete a normal full-age exit inside the fold.
-    """
     if test_days <= 0:
         return []
     holds = list(selected_holds or ())
@@ -284,8 +249,6 @@ def holding_period_fold_warnings(
     if not holds:
         return []
     max_hold = max(holds)
-    # Upper bound on weekdays in any window this long; exchange holidays
-    # can reduce it further. Entry also consumes one session before hold age.
     max_sessions = (test_days // 7) * 5 + min(test_days % 7, 5)
     if max_hold < max_sessions:
         return []
@@ -305,7 +268,6 @@ def _fetch_walk_forward_benchmark(
     end_date: date,
     fetcher: PriceFetcher,
 ) -> pd.Series:
-    """Fetch aggregate benchmark closes using the run's price-adjustment policy."""
     if cfg.price_adjustment == "splits_only":
         panel = fetcher.fetch([cfg.benchmark], start_date, end_date)
         warn_unadjustable_fmp_frames(panel)
@@ -330,11 +292,6 @@ def _oos_anchor_timestamp(
     calendar: pd.DatetimeIndex,
     first_test_start: pd.Timestamp,
 ) -> tuple[pd.Timestamp, bool]:
-    """One session before the first test boundary.
-
-    When no prior benchmark session exists, use the previous business day and
-    mark it synthetic so reports can document the anchor.
-    """
     prior = calendar[calendar < first_test_start]
     if len(prior):
         return pd.Timestamp(prior[-1]), False
@@ -343,7 +300,6 @@ def _oos_anchor_timestamp(
 
 
 def _prepare_daily_equity(equity: pd.Series) -> pd.Series:
-    """Keep daily fold equity as-is; reject corrupt chronology."""
     if equity.empty:
         return equity.astype(float)
     out = equity.astype(float).copy()
@@ -364,7 +320,6 @@ def _append_idle_cash(
     until: pd.Timestamp,
     capital: float,
 ) -> pd.Timestamp:
-    """Append flat capital on sessions in (after, until). Returns last ts used."""
     idle_idx = calendar[(calendar > after) & (calendar < until)]
     if len(idle_idx) == 0:
         return after
@@ -381,7 +336,6 @@ def _append_idle_range(
     after: pd.Timestamp | None,
     capital: float,
 ) -> pd.Timestamp | None:
-    """Append flat capital on sessions in [start, end], after ``after`` if set."""
     idle_idx = calendar[(calendar >= start) & (calendar <= end)]
     if after is not None:
         idle_idx = idle_idx[idle_idx > after]
@@ -408,14 +362,6 @@ def _aggregate_trial_count(
     n_combos: int,
     n_trials_effective: int | None,
 ) -> int:
-    """Trials behind the selected folds, for the combined OOS Deflated Sharpe.
-
-    Each training period runs its own trial-register scope over the same grid,
-    so a fold's recorded ``dsr_trials`` is the count its own DSR used. Reusing
-    that number keeps the aggregate on the same convention instead of
-    defaulting to one trial, which would omit ``dsr`` entirely. Fall back to
-    the explicit correlated-trial estimate, then the nominal grid size.
-    """
     for result in results:
         recorded = result.best_train.metrics.get("dsr_trials")
         if recorded is None:
@@ -472,18 +418,6 @@ def walk_forward_optimize(
     n_trials_effective: int | None = None,
     fundamental_fetcher: FundamentalFetcher | None = None,
 ) -> WalkForwardSummary:
-    """Walk-forward with per-fold train selection only.
-
-    Trial register / DSR context uses training-window ``grid_search`` calls
-    only. Test-fold scores are never written into the trial register. The
-    combined OOS Deflated Sharpe reuses the fold's trial count so
-    ``metric="dsr"`` has a finite aggregate objective.
-    Aggregate excess-return metrics use the selected constant risk-free hurdle.
-    Different selected hurdles across folds are rejected as ambiguous.
-    Reuse the same explicit ``experiment_id`` and ``trial_db_path`` across
-    repeated research runs. Each training period has a separate register scope
-    so later observations cannot alter earlier fold selection or DSR.
-    """
     require_daily_walk_forward_scope(cfg, parameter_grid)
     validate_optimization_grid(
         cfg, parameter_grid, fundamental_fetcher=fundamental_fetcher
@@ -521,8 +455,6 @@ def walk_forward_optimize(
         if cache_path:
             base = Path(cache_path)
             window_cache = base.with_name(f"{base.stem}_wf_{idx}{base.suffix}")
-        # Train-window grid only: trial keys include train dates; test scores
-        # never enter the register or DSR denominator.
         ranked = grid_search(
             cfg,
             fetcher,
@@ -544,7 +476,6 @@ def walk_forward_optimize(
             n_trials_effective=n_trials_effective,
             **fundamental_execution_kwargs(fundamental_fetcher),
         )
-        # An infinite score can rank first while a lower result is eligible.
         best = next(
             (
                 row
@@ -628,9 +559,6 @@ def walk_forward_optimize(
             end_date=window.test_end,
             **fundamental_execution_kwargs(fundamental_fetcher),
         )
-        # Engine force-closes open slots at end_ts with configured costs
-        # (fold_boundary_policy). Next fold restarts flat at carried capital.
-        # Do not rescale fold equity: first-bar fees/PnL must remain intact.
         fold_equity = _prepare_daily_equity(test_result.equity_curve)
         if fold_equity.empty:
             last_equity_ts = _append_idle_range(
@@ -681,7 +609,6 @@ def walk_forward_optimize(
         train_scores.append(float(best.score))
 
     combined_equity = _combine_equity_pieces(equity_pieces)
-    # Bound OOS to the generated test span (anchor through final test end).
     if windows and not combined_equity.empty:
         final_test_end = pd.Timestamp(windows[-1].test_end)
         combined_equity = combined_equity[combined_equity.index <= final_test_end]
@@ -703,8 +630,6 @@ def walk_forward_optimize(
 
     benchmark = _fetch_walk_forward_benchmark(cfg, start_date, end_date, fetcher)
     if not combined_equity.empty and not benchmark.empty:
-        # Display curve fills benchmark gaps; a benchmark that begins after the
-        # OOS path has no prior mark, and those leading NaNs are not 0% bars.
         benchmark_aligned = benchmark.reindex(
             combined_equity.index, method="ffill"
         ).dropna()
@@ -716,9 +641,6 @@ def walk_forward_optimize(
         )
     else:
         benchmark_aligned = pd.Series(dtype=float)
-    # Alpha and beta pair one-bar returns on the book calendar, so they need the
-    # unabridged benchmark marks: a pre-filled gap reads as one 0% bar plus a
-    # multi-bar jump and biases the regression (historical/rolling do the same).
     benchmark_marks = (
         benchmark.reindex(combined_equity.index)
         if not combined_equity.empty and not benchmark.empty
@@ -774,14 +696,10 @@ def walk_forward_optimize(
         oos_objective = None
     if oos_objective is not None and not math.isfinite(oos_objective):
         oos_objective = None
-    # Aggregate train/test ratio uses the combined OOS objective, not mean fold.
-    # The ratio keeps its sign: a negative ratio means the OOS objective lost.
     if train_avg > 0 and oos_objective is not None:
         ratio = train_avg / oos_objective if abs(oos_objective) >= 1e-9 else 1.0 / 1e-9
     else:
         ratio = 0.0
-    # A positive train score that does not hold up out of sample is overfit
-    # however large the OOS loss, which a magnitude ratio would hide.
     overfit = train_avg > 0 and (
         ratio >= overfit_ratio or (oos_objective is not None and oos_objective <= 0)
     )

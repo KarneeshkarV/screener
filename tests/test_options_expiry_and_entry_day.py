@@ -1,15 +1,3 @@
-"""Offline regressions for options expiry settlement and entry-day churn.
-
-Covers two defects:
-
-* Settlement on expiry day used the (possibly split/bonus adjusted) yfinance
-  underlying close, overwriting the unadjusted bhavcopy settle/spot for every
-  leg in the structure.
-* A structure opened on a ``DTE == 1`` session was immediately closed on the
-  same bar by the default ``exit_dte = 1`` or by entry slippage crossing a
-  stop, then re-queued for the next session in a daily churn loop.
-"""
-
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
@@ -23,7 +11,6 @@ from screener.options.position_backtest import run_options_position_backtest
 from tests.conftest import StubPriceFetcher
 
 
-# Offline weekday calendar — avoid the NSE holiday network fetch in tests.
 def _WEEKDAY(d):
     return d.weekday() < 5
 
@@ -97,7 +84,6 @@ def _bars(
     expiry_close: float,
     other_close: float = 1275.0,
 ) -> pd.DataFrame:
-    """Weekday bars with an explicit (optionally split-adjusted) expiry close."""
     idx = pd.bdate_range(start=start - timedelta(days=30), end=end)
     close = pd.Series(other_close, index=idx, dtype=float)
     close.loc[pd.Timestamp(expiry_day)] = expiry_close
@@ -135,8 +121,6 @@ def _single_leg_cfg(
 
 
 def test_expiry_settlement_prefers_bhavcopy_settle_over_adjusted_close():
-    # A 1:2 split halves the adjusted close (640) while NSE strikes stay
-    # nominal at 1270. The bhavcopy settle (12) is authoritative.
     expiry, d0, d1 = date(2026, 7, 10), date(2026, 7, 8), date(2026, 7, 9)
     schedule = {
         d1: _chain(
@@ -161,14 +145,11 @@ def test_expiry_settlement_prefers_bhavcopy_settle_over_adjusted_close():
     assert (trade.entry_date, trade.exit_date) == (d1, expiry)
     assert trade.exit_reason == "expiry"
     assert trade.legs[0].exit_price == pytest.approx(12.0)
-    # (12 - 10) * 500, no costs/slippage configured.
     assert trade.pnl == pytest.approx(1_000.0)
     assert "exit_mark" not in trade.details
 
 
 def test_expiry_settlement_falls_back_to_chain_spot_before_adjusted_close():
-    # No settle price: intrinsic against today's unadjusted chain spot (1280
-    # → 10), not against the split-adjusted close (640 → 0).
     expiry, d0, d1 = date(2026, 7, 10), date(2026, 7, 8), date(2026, 7, 9)
     schedule = {
         d1: _chain(
@@ -196,8 +177,6 @@ def test_expiry_settlement_falls_back_to_chain_spot_before_adjusted_close():
 
 
 def test_expiry_settlement_uses_underlying_close_only_as_last_resort():
-    # No settle and no chain spot: intrinsic against the underlying close
-    # (1290 → 20), not the contract's last traded quote (11).
     expiry, d0, d1 = date(2026, 7, 10), date(2026, 7, 8), date(2026, 7, 9)
     schedule = {
         d1: _chain(
@@ -225,9 +204,6 @@ def test_expiry_settlement_uses_underlying_close_only_as_last_resort():
 
 
 def test_otm_expiry_settle_of_zero_beats_split_adjusted_close():
-    # A long put that expires OTM settles at 0.0. With no chain spot, the
-    # split-adjusted close (640, below the 1270 strike) would otherwise
-    # fabricate a huge 630 intrinsic payout for the put.
     expiry, d0, d1 = date(2026, 7, 10), date(2026, 7, 8), date(2026, 7, 9)
     schedule = {
         d1: _chain(
@@ -260,15 +236,11 @@ def test_otm_expiry_settle_of_zero_beats_split_adjusted_close():
     assert trade.exit_reason == "expiry"
     assert trade.legs[0].exit_price == pytest.approx(0.0)
     assert trade.exit_premium == pytest.approx(0.0)
-    # Paid 10 * 500 = 5,000 for a worthless put.
     assert trade.pnl == pytest.approx(-5_000.0)
     assert "exit_mark" not in trade.details
 
 
 def test_multi_expiry_only_the_expiring_leg_settles(monkeypatch):
-    # A diagonal whose near leg expires on d2 while the far leg still has a
-    # month to run. Only the near leg settles; the far leg keeps its MTM mark
-    # from today's chain instead of being collapsed to intrinsic.
     near, far = date(2026, 7, 8), date(2026, 7, 30)
     d0, d1 = date(2026, 7, 6), date(2026, 7, 7)
     spec = StructureSpec(
@@ -295,8 +267,6 @@ def test_multi_expiry_only_the_expiring_leg_settles(monkeypatch):
         near: _chain(
             near,
             _contract(near, right="call", expiry=near, last=11.0, settle=12.0),
-            # Fresh quote 40, official settle 41: a non-expiring leg must use
-            # the MTM quote, not the settle.
             _contract(near, right="call", expiry=far, last=40.0, settle=41.0),
             spot=1300.0,
         ),
@@ -321,14 +291,11 @@ def test_multi_expiry_only_the_expiring_leg_settles(monkeypatch):
     assert trade.exit_reason == "expiry"
     assert by_expiry[near].exit_price == pytest.approx(12.0)
     assert by_expiry[far].exit_price == pytest.approx(40.0)
-    # Near leg 12 vs 10 and far leg 40 vs 40, 500 shares each.
     assert trade.pnl == pytest.approx(1_000.0)
     assert "exit_mark" not in trade.details
 
 
 def test_multi_expiry_carried_far_leg_labels_the_exit_carried(monkeypatch):
-    # The near leg settles, but the far leg has no quote on the expiry-day
-    # chain, so its MTM mark is carried. The exit must still be labelled.
     near, far = date(2026, 7, 8), date(2026, 7, 30)
     d0, d1 = date(2026, 7, 6), date(2026, 7, 7)
     spec = StructureSpec(
@@ -352,7 +319,6 @@ def test_multi_expiry_carried_far_leg_labels_the_exit_carried(monkeypatch):
             _contract(d1, right="call", expiry=near, last=10.0, settle=10.0),
             _contract(d1, right="call", expiry=far, last=40.0, settle=40.0),
         ),
-        # No far-expiry contract in today's chain: its 40 mark is carried.
         near: _chain(
             near,
             _contract(near, right="call", expiry=near, last=11.0, settle=12.0),
@@ -384,9 +350,6 @@ def test_multi_expiry_carried_far_leg_labels_the_exit_carried(monkeypatch):
 
 
 def test_dte_one_entry_is_not_closed_on_its_own_bar():
-    # Signal d0 → entry d1 with expiry d2 (DTE == 1) under the default
-    # exit_dte=1. Entry slippage alone pushes the mark through the 2% stop.
-    # The position must not round-trip on d1; it settles on d2.
     expiry, d0, d1 = date(2026, 7, 8), date(2026, 7, 6), date(2026, 7, 7)
     schedule = {
         d1: _chain(

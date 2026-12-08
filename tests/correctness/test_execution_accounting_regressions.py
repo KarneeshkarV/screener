@@ -1,5 +1,3 @@
-"""Public-engine regressions for causal fills, exit ordering and cash caps."""
-
 from datetime import date
 
 import numpy as np
@@ -237,7 +235,6 @@ def test_future_market_price_cannot_select_earlier_lower_rank(engine, order_type
                 entry_order_type=order_type,
             )
         )
-    # January 2 is before AAA's execution bar on January 3.
     for result in results:
         assert not any(
             t.ticker == "NSE:BBB" and t.entry_date <= date(2024, 1, 2)
@@ -283,8 +280,6 @@ def test_pending_market_order_does_not_spend_cash_early(
         entry_order_type=order_type,
     )
     first_trade = next(t for t in first_lot(result) if t.ticker == "AAA")
-    # AAA is sized when it executes, after BBB's gain and dividend are known.
-    # On the signal day there is no debit for either queued order.
     assert first_trade.entry_date == date(2024, 1, 4)
     assert first_trade.entry_cost == pytest.approx(10000)
     assert open_dates == sorted(open_dates)
@@ -347,7 +342,6 @@ def test_exact_capped_fee_boundary_never_overdraws(capital, quoted_shares):
 
 def test_impact_fill_respects_risk_budget(engine):
     frame = bars()
-    # The signal has a defined volatility and an impact-sensitive share quote.
     frame.loc[frame.index[0], ["open", "high", "low", "close"]] = [80, 81, 79, 80]
     frame.loc[frame.index[1], ["open", "high", "low", "close"]] = [90, 91, 89, 90]
     result = run_engine(
@@ -366,7 +360,6 @@ def test_impact_fill_respects_risk_budget(engine):
 
 @pytest.mark.parametrize("slippage_bps", [10.0, 50.0])
 def test_buy_limit_never_fills_above_its_limit(engine, slippage_bps):
-    """Slippage on a touched buy limit is capped at the limit price."""
     frame = bars()
     frame.iloc[1] = [100.0, 100.5, 98.0, 99.5, 10000.0]
     result = run_engine(
@@ -382,7 +375,6 @@ def test_buy_limit_never_fills_above_its_limit(engine, slippage_bps):
 
 
 def test_buy_limit_keeps_slippage_below_the_limit(engine):
-    """A gap below the limit still pays slippage, up to the limit."""
     frame = bars()
     frame.iloc[1] = [95.0, 96.0, 94.0, 95.5, 10000.0]
     result = run_engine(
@@ -397,7 +389,6 @@ def test_buy_limit_keeps_slippage_below_the_limit(engine):
 
 @pytest.mark.parametrize("tickers", [("AAA", "ZZZ"), ("ZZZ", "AAA")])
 def test_engines_break_dollar_volume_ties_the_same_way(tickers):
-    """Equal dollar volume: both engines buy the first listed name."""
     frames = {ticker: bars() for ticker in tickers}
     picks = {
         engine: first_lot(run_engine(engine, frames))[0].ticker
@@ -407,15 +398,6 @@ def test_engines_break_dollar_volume_ties_the_same_way(tickers):
 
 
 def test_moc_does_not_open_and_force_close_on_final_bar(engine):
-    """A pending MOC order on the final bar has no next session to hold into.
-
-    Filling it at the final bar's close and immediately force-closing at the
-    exact same close would create a phantom 0-bar trade that pays round-trip
-    slippage and commissions.
-    """
-    # 4 bars: d0 signals AAA -> MOC fills on d1 close -> hold=1 exits on d2 close
-    # -> d2 queues a new MOC order (rolling refill or historical reserve BBB)
-    # whose execution bar would be d3 (the final bar).
     frames = {
         "AAA": bars(4, volume=20000),
         "BBB": bars(4, volume=10000),
@@ -439,7 +421,6 @@ def test_moc_does_not_open_and_force_close_on_final_bar(engine):
 
 
 def test_historical_single_post_signal_bar_skips_final_bar_moc():
-    """With only one bar after as_of, MOC must not open and close on that bar."""
     result = run_engine(
         "historical",
         {"AAA": bars(2)},
@@ -454,7 +435,6 @@ def test_historical_single_post_signal_bar_skips_final_bar_moc():
 
 
 def test_delisted_ticker_skips_moc_fill_on_its_own_final_bar_and_frees_slot(engine):
-    """A ticker whose history ends before master_dates[-1] must not open a 0-bar MOC trade."""
     frames = {
         "DELIST": bars(2, volume=20_000),
         "ALIVE": bars(5, volume=10_000),
@@ -475,14 +455,11 @@ def test_delisted_ticker_skips_moc_fill_on_its_own_final_bar_and_frees_slot(engi
     assert trade.exit_date == date(2024, 1, 5)
     assert trade.entry_date < trade.exit_date
     if engine == "historical":
-        # DELIST's expired MOC order is removed on day 1 (2024-01-02), so
-        # ALIVE rotates in on day 1 and fills MOC on day 2 (2024-01-03).
         assert trade.signal_date == date(2024, 1, 2)
         assert trade.entry_date == date(2024, 1, 3)
 
 
 def test_rolling_delisted_ticker_frees_moc_slot_on_its_final_bar():
-    """Removing the expired MOC order on day D frees the slot on day D without waiting a day."""
     delist = bars(2, volume=20_000)
     delist["sig"] = [1.0, 0.0]
     alive = bars(5, volume=10_000)
@@ -504,7 +481,6 @@ def test_rolling_delisted_ticker_frees_moc_slot_on_its_final_bar():
 
 
 def test_rolling_reinvested_equal_slot_queueing_uses_constant_cash_ceiling():
-    """Queueing does not debit cash, so every free slot shares cash / len(free_slots)."""
     idx = pd.bdate_range("2024-01-01", periods=5)
 
     def _frame(closes: list[float], sigs: list[float], volume: float) -> pd.DataFrame:
@@ -521,11 +497,6 @@ def test_rolling_reinvested_equal_slot_queueing_uses_constant_cash_ceiling():
             index=idx,
         )
 
-    # Day 0: only HOLD signals -> buys 1 share at 100 on day 1 (cash=200).
-    # Day 2: HOLD rallies to 700 -> marked equity=900 (equity/3=300), cash=200,
-    # 2 free slots => fair cash ceiling per slot is 100.
-    # CHEAP1 (80) fits; EXPENSIVE (150) exceeds 100 and must be skipped for
-    # slot 2 too so CHEAP2 (80) is queued instead.
     frames = {
         "NSE:HOLD": _frame([100, 100, 700, 700, 700], [1, 0, 0, 0, 0], 40_000),
         "NSE:CHEAP1": _frame([80, 80, 80, 80, 80], [0, 0, 1, 0, 0], 30_000),
@@ -547,7 +518,6 @@ def test_rolling_reinvested_equal_slot_queueing_uses_constant_cash_ceiling():
 
 
 def test_historical_reserve_queueing_uses_constant_cash_ceiling():
-    """Reserve queueing under reinvested_equal_slot shares cash / len(refillable)."""
     idx = pd.bdate_range("2024-01-01", periods=5)
 
     def _frame(price: float, volume: float) -> pd.DataFrame:
@@ -571,11 +541,6 @@ def test_historical_reserve_queueing_uses_constant_cash_ceiling():
     stop2 = _frame(100.0, 40_000)
     stop2.loc[idx[2], ["open", "high", "low", "close"]] = [100, 101, 80, 90]
 
-    # Day 1: HOLD, STOP1, STOP2 each buy 1 share @ 100 (cash=0).
-    # Day 2: STOP1 & STOP2 stop at 90 (cash=180), HOLD marks 700 (equity=880,
-    # equity/3=293.33). Two refillable slots => fair cash ceiling is 180/2=90.
-    # CHEAP1 (80) fits; EXPENSIVE (140) exceeds 90 and must be deferred for
-    # slot 2 too so CHEAP2 (80) is queued instead.
     frames = {
         "NSE:HOLD": hold_frame,
         "NSE:STOP1": stop1,

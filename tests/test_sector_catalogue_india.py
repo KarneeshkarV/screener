@@ -1,5 +1,3 @@
-"""Offline India catalogue contracts, including the 2026-10-20 NSE symbol review."""
-
 from __future__ import annotations
 
 import re
@@ -12,7 +10,6 @@ import yaml
 
 from screener.sector_rotation.catalogue import load_sector_catalogue
 
-# Inherited video labels and timestamps, not claims about video constituents.
 ORIGINAL_VIDEO_TIMESTAMPS = {
     "pharma": "3:00",
     "us_generics": "3:30",
@@ -81,9 +78,6 @@ ORIGINAL_VIDEO_TIMESTAMPS = {
     "chemicals_specialty": "17:50",
 }
 
-# Symbol identity only, from the main-board and SME files in the source document.
-# The last three rows were added from the 2026-10-21 main-board file review.
-# This fixed review set prevents an accidental invented ticker, not future delistings.
 REVIEWED_NSE_SYMBOLS = frozenset(
     """
     AARTIIND AAVAS ABB ABSLAMC ACE ADANIENSOL ADANIGREEN ADANIPORTS AJANTPHARM
@@ -129,7 +123,6 @@ REVIEWED_NSE_SYMBOLS = frozenset(
 
 
 def _india_catalogue_data():
-    """Read the bundled India YAML without making any network requests."""
     return yaml.safe_load(
         files("screener.sector_rotation")
         .joinpath("sector_groups.yaml")

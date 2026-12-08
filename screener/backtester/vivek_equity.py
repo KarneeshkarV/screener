@@ -1,10 +1,3 @@
-"""Derived signals for Vivek Singh's public "Vivek Equity Tool".
-
-The calculation ports the publicly linked Pine v4/v5 indicator logic into
-causal pandas columns that the existing Pine-like backtester can reference.
-Source attribution: Vivek_AlfaTraders, MPL-2.0 notice in the published script.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -23,11 +16,6 @@ def required_history_bars() -> int:
 
 
 def prepare_vivek_equity_tool_frame(bars: pd.DataFrame) -> pd.DataFrame:
-    """Return ``bars`` with Vivek Equity Tool signal columns appended.
-
-    The TradingView script supports an alternate higher-timeframe SMA branch,
-    but its default is current-timeframe mode. This port implements that default.
-    """
     if bars is None or bars.empty:
         return pd.DataFrame()
 

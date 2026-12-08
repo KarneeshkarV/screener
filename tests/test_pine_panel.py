@@ -1,11 +1,3 @@
-"""Parity tests for :func:`evaluate_panel` against the per-ticker evaluator.
-
-The panel path exists purely as a speedup, so the bar it has to clear is that
-every ticker gets *exactly* the Series ``evaluate`` would have produced for it
-on its own — including for tickers that cannot be batched (ragged indexes,
-missing columns) and for expressions that fail.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -58,7 +50,6 @@ def _bars(n: int = 60, seed: int = 0, start: str = "2024-01-01") -> pd.DataFrame
 
 
 def _assert_matches_per_ticker(expr: str, bars_by_ticker: dict) -> dict:
-    """Assert evaluate_panel(expr) equals evaluate(expr) for every ticker."""
     node = parse(expr)
     panel = evaluate_panel(node, bars_by_ticker)
     for ticker, bars in bars_by_ticker.items():
@@ -80,9 +71,6 @@ def _assert_matches_per_ticker(expr: str, bars_by_ticker: dict) -> dict:
     return panel
 
 
-# ── parity on a cleanly batchable universe ───────────────────────────
-
-
 @pytest.mark.parametrize("expr", EXPRESSIONS)
 def test_panel_matches_per_ticker_for_aligned_bars(expr):
     bars_by_ticker = {f"T{i}": _bars(seed=i) for i in range(6)}
@@ -91,16 +79,12 @@ def test_panel_matches_per_ticker_for_aligned_bars(expr):
 
 @pytest.mark.parametrize("expr", EXPRESSIONS)
 def test_panel_matches_per_ticker_for_ragged_bars(expr):
-    """Mixed index lengths/offsets: some tickers batch, the rest go solo."""
     bars_by_ticker = {
         "ALIGNED_A": _bars(60, seed=1),
         "ALIGNED_B": _bars(60, seed=2),
         "ALIGNED_C": _bars(60, seed=3),
-        # Shorter history — an IPO mid-window.
         "SHORT": _bars(25, seed=4, start="2024-02-01"),
-        # Same length, different calendar — cannot share a panel.
         "OFFSET": _bars(60, seed=5, start="2023-06-01"),
-        # A gap, as if the name were halted for a stretch.
         "GAPPED": _bars(60, seed=6).drop(
             index=pd.date_range("2024-01-20", periods=7, freq="D")
         ),
@@ -109,7 +93,6 @@ def test_panel_matches_per_ticker_for_ragged_bars(expr):
 
 
 def _poison_rows(bars: pd.DataFrame, rows: list[int]) -> pd.DataFrame:
-    """Make selected interior bars unknown across every OHLCV column."""
     poisoned = bars.copy()
     for row in rows:
         poisoned.iloc[row] = np.nan
@@ -121,7 +104,6 @@ def _ragged_bars_with_interior_nans() -> dict[str, pd.DataFrame]:
         "ALIGNED_A": _bars(60, seed=1),
         "ALIGNED_B": _bars(60, seed=2),
         "ALIGNED_C": _bars(60, seed=3),
-        # Same calendar as A/B/C so interior NaNs run inside the shared panel.
         "ALIGNED_D": _poison_rows(_bars(60, seed=7), [4, 19, 38]),
         "SHORT": _poison_rows(_bars(25, seed=4, start="2024-02-01"), [3, 11, 17]),
         "OFFSET": _poison_rows(_bars(60, seed=5, start="2023-06-01"), [5, 20, 41]),
@@ -136,14 +118,12 @@ def _ragged_bars_with_interior_nans() -> dict[str, pd.DataFrame]:
 
 @pytest.mark.parametrize("expr", EXPRESSIONS)
 def test_panel_matches_per_ticker_for_ragged_bars_with_interior_nans(expr):
-    """Interior NaNs must stay isolated to their own ticker in-panel and solo."""
     bars_by_ticker = _ragged_bars_with_interior_nans()
     panel = _assert_matches_per_ticker(expr, bars_by_ticker)
     assert all(not isinstance(result, PineError) for result in panel.values())
 
 
 def test_poisoned_aligned_ticker_shares_panel_without_contaminating_clean_peer():
-    """Confirm ALIGNED_D batches with ALIGNED_A and adds no NaNs to ALIGNED_A."""
     bars_by_ticker = _ragged_bars_with_interior_nans()
     node = parse("sma(close, 5)")
     cols = _panel_column_names(node)
@@ -156,11 +136,6 @@ def test_poisoned_aligned_ticker_shares_panel_without_contaminating_clean_peer()
     assert long_result.isna().sum() == 4
 
 
-# ── boolean-to-numeric and boolean-arithmetic edge cases ────────────
-
-
-#: ``(close > open) + 0`` is deliberately absent: it is pinned separately
-#: because its solo and panel dtypes already differ today.
 BOOLEAN_PARITY_EXPRESSIONS = [
     "-(close > open)",
     "(close > open) + (high > close)",
@@ -180,7 +155,6 @@ def test_boolean_edge_cases_match_between_solo_and_panel(expr):
 
 
 def test_unary_minus_on_a_comparison_pins_current_logical_not():
-    """Pin current behavior: ``-(close > open)`` acts as logical NOT, not ``0 - x``."""
     bars = _bars(30, seed=3)
     result = evaluate(parse("-(close > open)"), bars)
     assert result.dtype == bool
@@ -197,7 +171,6 @@ def test_unary_minus_on_a_comparison_pins_current_logical_not():
     ],
 )
 def test_boolean_addition_is_or_and_multiplication_is_and(expr, combine):
-    """Today ``+``/``*`` on two comparisons are OR/AND, not 1+1 and 1*1."""
     bars = _bars(30, seed=3)
     result = evaluate(parse(expr), bars)
     assert result.dtype == bool
@@ -297,11 +270,6 @@ def test_panel_many_matches_repeated_panel_evaluation():
 
 
 def test_ragged_ticker_is_not_contaminated_by_its_neighbours():
-    """The whole point of exact-index grouping: no NaN padding leaks in.
-
-    A union-index panel would pad SHORT's early rows and change its rolling
-    mean; grouping on exact index equality must leave it bit-identical.
-    """
     short = _bars(25, seed=4, start="2024-02-01")
     bars_by_ticker = {
         "LONG_A": _bars(60, seed=1),
@@ -319,7 +287,6 @@ def test_ragged_ticker_is_not_contaminated_by_its_neighbours():
 
 
 def test_alone_matches_grouped_for_the_same_ticker():
-    """A ticker's result must not depend on who else is in the run."""
     node = parse("crossover(close, sma(close, 10))")
     target = _bars(60, seed=1)
     alone = evaluate_panel(node, {"T": target})["T"]
@@ -327,9 +294,6 @@ def test_alone_matches_grouped_for_the_same_ticker():
         node, {"T": target, "U": _bars(60, seed=2), "V": _bars(60, seed=3)}
     )["T"]
     pd.testing.assert_series_equal(alone, crowded, check_names=False)
-
-
-# ── error attribution ────────────────────────────────────────────────
 
 
 def test_unknown_identifier_reported_per_ticker():
@@ -341,7 +305,6 @@ def test_unknown_identifier_reported_per_ticker():
 
 
 def test_missing_column_isolated_to_the_affected_ticker():
-    """A ticker missing OHLCV fails alone; its neighbours still evaluate."""
     bars_by_ticker = {
         "GOOD_A": _bars(seed=1),
         "GOOD_B": _bars(seed=2),
@@ -354,7 +317,6 @@ def test_missing_column_isolated_to_the_affected_ticker():
 
 
 def test_column_present_for_some_tickers_only():
-    """Fundamentals/options joins add columns to a subset — parity must hold."""
     bars_by_ticker = {}
     for i in range(4):
         bars = _bars(seed=i)
@@ -385,7 +347,6 @@ def test_empty_frames_are_skipped():
 
 
 def test_duplicate_index_labels_fall_back_to_solo():
-    """Duplicate labels would make a positional stack unsafe."""
     dup = _bars(20, seed=9)
     dup = dup.set_axis(dup.index[:19].append(dup.index[18:19]))
     bars_by_ticker = {"A": _bars(20, seed=1), "B": _bars(20, seed=2), "DUP": dup}
@@ -400,13 +361,6 @@ def test_duplicate_index_labels_fall_back_to_solo():
     ["tz_convert", "tz_naive", "resolution"],
 )
 def test_equal_instants_with_different_index_dtypes_do_not_group(expr, variant):
-    """Timestamps compare and hash by instant, not by label.
-
-    Two indexes over the same moments in different timezones (or at a different
-    resolution) are equal as tuples, so without the dtype in the group key they
-    would stack together — and every member is handed ``frames[0].index`` back,
-    silently relabelling the rest into the first member's timezone.
-    """
     aware = pd.date_range("2024-01-01", periods=40, freq="D", tz="UTC")
     other = {
         "tz_convert": aware.tz_convert("Asia/Kolkata"),
@@ -419,14 +373,12 @@ def test_equal_instants_with_different_index_dtypes_do_not_group(expr, variant):
         "OTHER": _bars(40, seed=2).set_axis(other),
     }
     _assert_matches_per_ticker(expr, bars_by_ticker)
-    # Specifically: the index must survive, not just the values.
     panel = evaluate_panel(parse(expr), bars_by_ticker)
     assert panel["OTHER"].index.equals(other)
     assert panel["AWARE"].index.equals(aware)
 
 
 def test_uniform_timezone_still_groups():
-    """The dtype guard must not stop a normal single-timezone universe."""
     idx = pd.date_range("2024-01-01", periods=40, freq="D", tz="UTC")
     names = _panel_column_names(parse("sma(close, 5)"))
     keys = {_group_key(_bars(40, seed=i).set_axis(idx), names) for i in range(4)}
@@ -445,7 +397,6 @@ def test_panel_index_key_byte_hashes_every_naive_datetime64_unit(unit):
     assert key is not None
     assert key[0] == str(idx.dtype)
     assert isinstance(key[1], bytes)
-    # Same instants at another resolution stay distinct groups.
     other = idx.as_unit("ns" if unit != "ns" else "us")
     other_key = panel_index_key(other)
     assert other_key is not None
@@ -454,7 +405,6 @@ def test_panel_index_key_byte_hashes_every_naive_datetime64_unit(unit):
 
 @pytest.mark.parametrize("unit", ["ns", "us", "ms"])
 def test_uniform_naive_datetime_resolution_still_groups(unit):
-    """Aligned tickers at the same non-ns resolution must still batch."""
     idx = pd.date_range("2024-01-01", periods=40, freq="D").as_unit(unit)
     names = _panel_column_names(parse("sma(close, 5)"))
     keys = {_group_key(_bars(40, seed=i).set_axis(idx), names) for i in range(4)}
@@ -473,16 +423,7 @@ def test_non_datetime_index_still_matches():
     _assert_matches_per_ticker("close > sma(close, 4)", bars_by_ticker)
 
 
-# ── the aliasing guard (evaluate returns the caller's column) ─────────
-
-
 def test_evaluate_does_not_mutate_or_alias_into_caller_state():
-    """``_as_float`` skips the defensive copy for already-float columns.
-
-    That is only sound while nothing downstream writes into an evaluate()
-    result. This test fails loudly if a caller ever starts doing so, which is
-    the trade accepted when the redundant astype was removed.
-    """
     bars = _bars(30, seed=3)
     before = bars.copy(deep=True)
     for expr in EXPRESSIONS:

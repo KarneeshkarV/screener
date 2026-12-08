@@ -54,8 +54,6 @@ def test_flat_model_copy_updates_fields() -> None:
 
 
 def _flat_dict() -> dict:
-    # ``slippage_model`` is a Protocol/arbitrary type that does not round-trip
-    # through ``model_dump``; drop it so ``_default_slippage`` rebuilds it.
     return _config().model_dump(exclude={"slippage_model"})
 
 
@@ -70,12 +68,6 @@ def test_unknown_flat_field_is_rejected() -> None:
 
 
 def test_hold_below_one_is_rejected() -> None:
-    """``hold`` has no "no time exit" sentinel, so anything below 1 is a typo.
-
-    The time exit fires at ``entry_idx + hold`` and the exit sweep never runs
-    before ``entry_idx + 1``, so 0 and negatives used to produce exactly the
-    same one-bar trade as ``hold=1`` instead of being reported as an error.
-    """
     for value in (0, -5):
         with pytest.raises(ValidationError, match="greater than or equal to 1"):
             BacktestConfig.model_validate({**_flat_dict(), "hold": value})

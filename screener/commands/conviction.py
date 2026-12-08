@@ -1,5 +1,3 @@
-"""Click command for the single-ticker conviction card."""
-
 from __future__ import annotations
 
 import json

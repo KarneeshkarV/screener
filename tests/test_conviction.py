@@ -1,5 +1,3 @@
-"""Conviction card tests — offline, stubbed providers, no network."""
-
 from __future__ import annotations
 
 import json
@@ -21,10 +19,6 @@ from tests.conftest import StubPriceFetcher, make_bars
 
 
 def _price_env(n: int = 280):
-    # Anchor the window so the final bar is ~today: the conviction card's
-    # point-in-time guards skip the latest-only fundamentals/pledge pillars
-    # when ``as_of`` is materially in the past, so the "all pillars ok" cases
-    # must evaluate a recent as_of.
     start = (date.today() - timedelta(days=int(n * 1.4))).isoformat()
     bars = make_bars(start=start, n=n, drift=0.4, seed=7)
     bench = make_bars(start=start, n=n, drift=0.05, seed=21, open_base=400.0)
@@ -79,9 +73,9 @@ def test_all_pillars_ok_india(monkeypatch):
     ]
     assert all(p.status == "ok" for p in card.pillars)
     by_name = {p.name: p for p in card.pillars}
-    assert by_name["smart_money"].score == 75.0  # 50 + 25 * +1.0pp
-    assert by_name["fundamentals"].score == 100.0  # all 7 GARP checks pass
-    assert by_name["risk"].score == 90.0  # 100 - 2.5 * 4% pledge
+    assert by_name["smart_money"].score == 75.0
+    assert by_name["fundamentals"].score == 100.0
+    assert by_name["risk"].score == 90.0
     assert "delivery 45.0%→52.0%" in by_name["volume"].evidence
     for pillar in card.pillars:
         assert pillar.evidence, f"{pillar.name} must carry an evidence line"
@@ -108,7 +102,7 @@ def test_us_skips_unavailable_pillars(monkeypatch):
     card = build_conviction_card("AAPL", "us", as_of, fetcher)
 
     by_name = {p.name: p for p in card.pillars}
-    assert "risk" not in by_name  # India-only pillar
+    assert "risk" not in by_name
     assert by_name["smart_money"].status == "skipped"
     assert by_name["smart_money"].reason == "FMP_API_KEY not configured"
     assert by_name["smart_money"].label == "skipped(FMP_API_KEY not configured)"
@@ -211,34 +205,23 @@ def test_cli_table_output(monkeypatch):
         assert name in res.output
 
 
-# ── point-in-time leakage (H-4) ─────────────────────────────────────────────
-
-
 def test_promoter_pair_selects_record_on_or_before_as_of():
-    # Quarters become public ~45 days after the fiscal period-end, so "Mar 2024"
-    # (period-end 2024-03-31) is known only from ~mid-May 2024. An as_of of
-    # 2024-04-15 must therefore stop at the Dec 2023 result, never Mar 2024.
     rows = [
         {"date": "Jun 2023", "promoters": 40.0},
         {"date": "Sep 2023", "promoters": 41.0},
         {"date": "Dec 2023", "promoters": 42.0},
-        {"date": "Mar 2024", "promoters": 50.0},  # public ~mid-May 2024
+        {"date": "Mar 2024", "promoters": 50.0},
     ]
     pair = _promoter_pair_as_of(rows, date(2024, 4, 15))
     assert pair is not None
-    # Latest visible is Dec 2023 (public ~mid-Feb), prev Sep 2023.
     assert pair["latest_quarter"] == "Dec 2023"
     assert pair["promoter_pct_latest"] == 42.0
     assert pair["promoter_pct_prev"] == 41.0
-    # The post-as_of Mar 2024 jump to 50% must not leak in.
     assert pair["promoter_pct_latest"] != 50.0
 
 
 def test_past_as_of_skips_latest_only_fundamentals_and_pledge(monkeypatch):
     bars, bench = _price_env()
-    # Evaluate well in the past: latest-only fundamentals/pledge loaders cannot
-    # be reconstructed point-in-time, so those pillars must be skipped (not
-    # silently scored with today's data).
     as_of = bars.index[120].date()
     assert (date.today() - as_of).days > 7
     fetcher = StubPriceFetcher({"RELIANCE.NS": bars, "^NSEI": bench})
@@ -255,8 +238,6 @@ def test_past_as_of_skips_latest_only_fundamentals_and_pledge(monkeypatch):
         "fetch",
         lambda *args, **kwargs: full_history,
     )
-    # If these latest-only loaders were ever called for a past as_of they would
-    # leak future data; assert they are not invoked instead.
     monkeypatch.setattr(
         conviction_mod,
         "_load_fundamentals",
@@ -275,9 +256,6 @@ def test_past_as_of_skips_latest_only_fundamentals_and_pledge(monkeypatch):
     assert str(as_of) in by_name["fundamentals"].reason
     assert by_name["risk"].status == "skipped"
     assert str(as_of) in by_name["risk"].reason
-    # Smart money still resolves, but only from quarters public by as_of.
     sm = by_name["smart_money"]
     if sm.status == "ok":
-        # The chosen quarter is carried in the evidence; it must be one whose
-        # period-end + filing lag is on or before as_of.
         assert "qtr" in sm.evidence

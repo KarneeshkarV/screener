@@ -1,32 +1,3 @@
-"""Reconstruct point-in-time index membership from web-archive crawls.
-
-The built-in NSE universes (:mod:`screener.universes`) can only fetch *today's*
-constituent list - NSE publishes no machine-readable membership history - so a
-backtest run over them is survivorship-biased and ``load_current_universe``
-says so out loud for any past ``as_of``.
-
-This module closes that gap without inventing data. NSE's constituent CSV lives
-at a stable URL that the Internet Archive has crawled for years, so every crawl
-is a dated, verbatim copy of the membership NSE published that day. Collecting
-the distinct crawls yields the ``symbol,effective_date`` snapshot CSV that a
-``type: snapshots`` custom universe consumes, and the rolling engine turns those
-into half-open eligibility windows.
-
-Two properties of this reconstruction matter for interpreting a backtest:
-
-* **It is lookahead-free.** A snapshot is dated at the crawl that observed it,
-  which is on or after the day NSE published that membership, never before. No
-  name becomes eligible earlier than it was really in the index.
-* **It is coarse, and errs toward late.** Crawls are irregular, so a membership
-  change is attributed to the first crawl that saw it rather than to its true
-  effective date. An addition therefore enters late (conservative), and a
-  deletion leaves late - the deleted name stays eligible until the next crawl.
-  It was still a real, tradeable listing over that stretch, so this is a
-  resolution limit rather than a bias toward names that turned out well. Read
-  the dates :func:`list_archived_snapshots` returns and check for gaps before
-  trusting a window.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -49,27 +20,11 @@ _CDX_ENDPOINT = "https://web.archive.org/cdx/search/cdx"
 # ``id_`` asks the replay server for the stored bytes rather than a rewritten
 # page, so the CSV comes back exactly as NSE served it on the crawl date.
 _REPLAY_TEMPLATE = "https://web.archive.org/web/{timestamp}id_/{url}"
-# The share of the previous membership a crawl must still contain to be read as
-# the same index. A semiannual Nifty 500 rebalance moves tens of names out of
-# 500, so half is far below any real turnover and only fires on a wrong file.
 _MIN_MEMBERSHIP_OVERLAP = 0.5
 
 
 @dataclass(frozen=True)
 class BackfillSource:
-    """How to find and parse the archived constituent CSVs for one universe.
-
-    ``urls`` lists every host the index has published the same list under over
-    the years. NSE moved between ``www1``, ``archives`` and ``nsearchives``,
-    and niftyindices.com serves its own copy; the Internet Archive crawled each
-    separately, so all of them have to be swept to recover the full history.
-
-    ``min_symbols`` is the smallest member count that is plausible for this
-    index. A truncated capture that still parses would otherwise be written as
-    a real snapshot and erase most of the index for its whole window, so the
-    floor has to be per-index rather than a global 1.
-    """
-
     label: str
     urls: tuple[str, ...]
     suffix: str = ""
@@ -106,12 +61,10 @@ BACKFILL_SOURCES: dict[str, BackfillSource] = {
 
 
 def backfillable_universes() -> tuple[str, ...]:
-    """Return the universe names this module can reconstruct."""
     return tuple(sorted(BACKFILL_SOURCES))
 
 
 def get_backfill_source(name: str) -> BackfillSource:
-    """Return the archived-CSV source for ``name``."""
     try:
         return BACKFILL_SOURCES[name.strip().lower()]
     except KeyError as exc:
@@ -124,8 +77,6 @@ def get_backfill_source(name: str) -> BackfillSource:
 
 @dataclass(frozen=True)
 class ArchivedSnapshot:
-    """One distinct archived copy of a constituent CSV."""
-
     observed: date
     timestamp: str
     url: str
@@ -138,8 +89,6 @@ class ArchivedSnapshot:
 
 @dataclass(frozen=True)
 class BackfillResult:
-    """Outcome of a backfill run."""
-
     path: Path
     snapshots: tuple[ArchivedSnapshot, ...]
     symbols: tuple[str, ...]
@@ -169,8 +118,6 @@ def _query_cdx(
     )
     response.raise_for_status()
     payload = response.json()
-    # The first row is the column header; an archive with no captures at all
-    # returns an empty body rather than a header-only table.
     return list(payload[1:]) if payload else []
 
 
@@ -182,19 +129,6 @@ def list_archived_snapshots(
     session: requests.Session | None = None,
     timeout: float = 60.0,
 ) -> tuple[tuple[ArchivedSnapshot, ...], tuple[str, ...]]:
-    """Return ``(snapshots, warnings)`` for one universe, oldest first.
-
-    Crawls are deduped by observation date and by consecutive content digest:
-    a date can carry only one membership, and re-crawling unchanged content
-    says nothing new. Both rules are deliberately local - the day keeps its
-    last crawl rather than its first, and a digest is compared only against the
-    crawl before it - so neither a same-day change nor a membership that
-    reverts to an earlier state is collapsed away.
-
-    A mirror whose archive index cannot be read yields a warning rather than an
-    error - the history is assembled from whichever mirrors do answer, and a
-    caller that silently lost one should be able to see that it did.
-    """
     source = get_backfill_source(name)
     owned = session is None
     session = session or requests.Session()
@@ -229,26 +163,14 @@ def list_archived_snapshots(
     finally:
         if owned:
             session.close()
-    # The url and digest break a timestamp tie. Two mirrors crawled in the same
-    # second would otherwise be ordered by the order the sources happen to be
-    # listed in, so editing BACKFILL_SOURCES could silently change which
-    # membership a date carries.
     candidates.sort(
         key=lambda snapshot: (snapshot.timestamp, snapshot.url, snapshot.digest)
     )
-    # One snapshot per calendar day, because a date can carry only one
-    # membership. Keep the *last* crawl of the day: when two mirrors disagree
-    # because NSE published a change partway through, the later crawl is the
-    # one that saw the change, and keeping the earlier one would hold removed
-    # names eligible and new names out until the next crawl.
     by_date: dict[date, ArchivedSnapshot] = {}
     for snapshot in candidates:
         by_date[snapshot.observed] = snapshot
     kept: list[ArchivedSnapshot] = []
     for _observed, snapshot in sorted(by_date.items()):
-        # Drop a crawl only when it repeats the digest immediately before it.
-        # Deduping against every digest ever seen would swallow a genuine
-        # A -> B -> A revert, and the window would then claim B forever.
         if kept and snapshot.digest == kept[-1].digest:
             continue
         kept.append(snapshot)
@@ -262,7 +184,6 @@ def fetch_snapshot_members(
     session: requests.Session | None = None,
     timeout: float = 60.0,
 ) -> tuple[str, ...]:
-    """Download one archived CSV and normalize it to universe symbols."""
     owned = session is None
     session = session or requests.Session()
     try:
@@ -302,22 +223,6 @@ def backfill_snapshots(
     session: requests.Session | None = None,
     timeout: float = 60.0,
 ) -> BackfillResult:
-    """Write a ``symbol,effective_date`` snapshot CSV from archived crawls.
-
-    Rows already in ``output`` are never touched, so this composes with
-    ``universes sync``, which appends today's live membership going forward.
-    A live snapshot is a first-hand observation and an archived crawl of the
-    same day is not, so a date the file already carries is left alone and
-    reported as a conflict. Pass ``replace_existing`` to overwrite those dates
-    instead, which is what you want after a bad backfill wrote wrong rows.
-
-    ``min_symbols`` rejects a crawl that parsed into an implausibly short list;
-    it defaults to the floor the source declares. A truncated or error-page
-    capture would otherwise erase most of the index for the entire window that
-    snapshot covers, which reads as a plausible result rather than as the fetch
-    failure it is. A crawl that keeps too little of the previous membership is
-    rejected for the same reason: it is a different document, not a rebalance.
-    """
     source = get_backfill_source(name)
     if min_symbols is None:
         min_symbols = source.min_symbols
@@ -330,9 +235,6 @@ def backfill_snapshots(
     owned = session is None
     session = session or requests.Session()
     accepted: list[tuple[ArchivedSnapshot, tuple[str, ...]]] = []
-    # Every date the crawl read a usable membership for, including the dates
-    # dropped below as unchanged. Those dates are covered by the window the
-    # previous snapshot opens, so ``replace_existing`` has to clear them too.
     covered_dates: set[str] = set()
     previous: frozenset[str] | None = None
     try:
@@ -353,12 +255,6 @@ def backfill_snapshots(
                 )
                 continue
             current = frozenset(members)
-            # A count check alone accepts a well-formed CSV of the wrong
-            # instruments: the archive can serve a different list of the same
-            # length from the same path. An index does not replace half its
-            # members between two crawls, so a collapse in overlap is a wrong
-            # document rather than a rebalance. The first snapshot has nothing
-            # to compare against and is taken on trust.
             if previous is not None:
                 overlap = len(current & previous) / len(previous)
                 if overlap < _MIN_MEMBERSHIP_OVERLAP:
@@ -369,8 +265,6 @@ def backfill_snapshots(
                     )
                     continue
             covered_dates.add(snapshot.observed.isoformat())
-            # Distinct bytes can still be the same membership (a reordered or
-            # recolumned CSV). Only a real change earns a new window boundary.
             if previous is not None and current == previous:
                 continue
             previous = current
@@ -386,12 +280,6 @@ def backfill_snapshots(
     path = Path(output).expanduser()
     existing = _read_existing(path)
     existing_dates = set(existing["effective_date"]) if not existing.empty else set()
-    # Dates whose existing rows the archive supersedes. Under
-    # ``replace_existing`` that is every date the crawl covered, not only the
-    # dates that survived the unchanged-membership dedupe: a date dropped as
-    # unchanged is still described by the earlier snapshot's window, so leaving
-    # its stale rows in place would let them reopen a membership the archive
-    # says ended.
     superseded = covered_dates if replace_existing else set()
     if existing_dates and not replace_existing:
         conflicting = [

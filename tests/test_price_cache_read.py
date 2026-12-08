@@ -1,5 +1,3 @@
-"""A cache read must return exactly the frame ``to_pandas`` would have."""
-
 from __future__ import annotations
 
 import json
@@ -95,7 +93,6 @@ def test_round_trip_through_the_cache(tmp_path):
 
 @pytest.mark.parametrize("interval", ["1d", "15m"])
 def test_timezone_cache_read_uses_canonical_dates(tmp_path, interval):
-    """Daily dates use local midnight; intraday stamps use naive UTC."""
     frame = _ohlcv().tz_localize("Asia/Kolkata")
     save_cached_frame("TZ", frame, cache_dir=tmp_path)
     expected = frame.copy()
@@ -117,7 +114,6 @@ def test_null_rows_are_dropped_on_read(tmp_path):
 
 
 def test_nan_stored_as_a_value_is_still_dropped(tmp_path):
-    """Parquet can hold NaN as a value, not a null; the guard must see it."""
     frame = _ohlcv()
     table = pa.Table.from_pandas(frame)
     close = pa.array(
@@ -132,13 +128,9 @@ def test_nan_stored_as_a_value_is_still_dropped(tmp_path):
 
 
 def test_a_clean_frame_is_not_copied(tmp_path):
-    """The guard must not drop rows, or pay for a copy, when nothing is missing."""
     frame = _ohlcv()
     table = pa.Table.from_pandas(frame)
     assert not _has_missing(table, ["open", "high", "low", "close", "volume"])
-
-
-# ── JSON sidecars are written atomically ─────────────────────────────
 
 
 def _record_empty(ticker: str, cache_dir: Path) -> None:
@@ -176,7 +168,6 @@ SIDECAR_RECORDERS = [
 def test_sidecar_recorders_commit_through_an_atomic_replace(
     tmp_path, monkeypatch, recorder, path_for
 ):
-    """A reader must see the old file or the new one, never a partial write."""
     destination = path_for("TEST", tmp_path)
     replacements: list[tuple[Path, Path]] = []
     real_replace = os.replace
@@ -194,7 +185,6 @@ def test_sidecar_recorders_commit_through_an_atomic_replace(
     assert source.parent == tmp_path
     assert source.name.startswith(f".{destination.name}.")
     assert source.suffix == ".tmp"
-    # The temporary file was renamed away, not left behind.
     assert not source.exists()
     assert list(tmp_path.glob("*.tmp")) == []
     assert json.loads(destination.read_text())
@@ -204,7 +194,6 @@ def test_sidecar_recorders_commit_through_an_atomic_replace(
 def test_sidecar_recorders_preserve_the_old_marker_when_a_write_fails(
     tmp_path, monkeypatch, recorder, path_for
 ):
-    """A failed write must leave the previous marker readable, not truncate it."""
     destination = path_for("TEST", tmp_path)
     recorder("TEST", tmp_path)
     original_bytes = destination.read_bytes()
@@ -213,14 +202,11 @@ def test_sidecar_recorders_preserve_the_old_marker_when_a_write_fails(
     real_write_text = Path.write_text
 
     def fail_mid_write(self, data, *args, **kwargs):
-        # Write a truncated prefix to whatever path the writer opens, then fail.
-        # Non-atomic writers corrupt the live marker; atomic writers only touch
-        # a temp file that gets unlinked before replace.
         real_write_text(self, data[: max(1, len(data) // 2)], *args, **kwargs)
         raise OSError("disk full")
 
     monkeypatch.setattr(Path, "write_text", fail_mid_write)
-    recorder("TEST", tmp_path)  # swallows the OSError by design
+    recorder("TEST", tmp_path)
 
     assert destination.read_bytes() == original_bytes
     assert json.loads(destination.read_text()) == original_payload

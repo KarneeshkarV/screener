@@ -1,25 +1,3 @@
-"""India EOD options position-P&L backtester.
-
-Point-in-time rule
-------------------
-An entry signal is evaluated on the underlying's day-D close (optionally with
-forward-filled options-panel columns). The structure is opened at day-D+1
-session EOD chain prices (``last``, with ``settle`` as fallback). This is
-strictly causal: day-D chain data is never used to fill a day-D signal.
-
-P&L always uses observed chain prices. Black-Scholes is used only inside
-strike selection (delta targeting) via :mod:`screener.options.structures`.
-
-Expiry settlement prefers the expiring leg's bhavcopy ``settle`` price, then
-intrinsic against the chain's (unadjusted) spot, and only then intrinsic
-against the underlying close. The underlying series may be split/bonus
-adjusted while NSE strikes are nominal, so it is deliberately the last resort.
-
-``screen_criterion`` is a thin alias: criterion names map to panel-column
-boolean Pine expressions (``CRITERION_EXPRS``). The full options screening
-pipeline is **not** replayed.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -56,8 +34,6 @@ LOG = logging.getLogger(__name__)
 
 ChainLoader = Callable[[date, set[str]], dict[str, OptionChain]]
 
-# Thin aliases: criterion name → panel-column boolean expression.
-# Documented limitation: does not replay the full options screening pipeline.
 CRITERION_EXPRS: dict[str, str] = {
     "unusual_options": "unusual_options_ratio >= 2",
     "high_iv_rank": "iv_rank >= 80",
@@ -75,8 +51,8 @@ class _OpenPosition:
     signal_date: date
     entry_date: date
     legs: list[LegFill]
-    entry_premium: float  # signed debit>0 / credit<0
-    gross_premium: float  # sum of |leg notional| at entry
+    entry_premium: float
+    gross_premium: float
     entry_costs: float
     hold_days: int = 0
     last_mark_premium: float = 0.0
@@ -122,17 +98,10 @@ def _find_contract(
 def _slip_price(
     price: float, side: int, slippage_pct: float, *, opening: bool
 ) -> float:
-    """Apply side-aware slippage.
-
-    Opening a long (side=+1) or closing a short pays up; opening a short or
-    closing a long receives less.
-    """
     if opening:
-        # Buy to open long / sell to open short
         if side > 0:
             return price * (1.0 + slippage_pct)
         return price * (1.0 - slippage_pct)
-    # Closing: reverse of open
     if side > 0:
         return price * (1.0 - slippage_pct)
     return price * (1.0 + slippage_pct)
@@ -148,7 +117,6 @@ def _signed_premium(legs: list[LegFill], *, use_exit: bool = False) -> float:
         px = leg.exit_price if use_exit else leg.entry_price
         if px is None:
             continue
-        # side +1 long contributes +price (debit); -1 short contributes -price (credit)
         total += leg.side * _leg_notional(px, leg.lots, leg.lot_size)
     return total
 
@@ -169,13 +137,6 @@ def _intrinsic(right: str, strike: float, spot: float) -> float:
 def _position_return_pct(
     entry_premium: float, mark_premium: float, gross_premium: float
 ) -> float:
-    """Premium-relative MTM return in percent.
-
-    Premiums are signed (debit > 0, credit < 0) so ``pnl = mark - entry``
-    holds for both sides: a long paying 10 now worth 15 gains +5, and a
-    short receiving 10 (entry -10) now worth 15 (mark -15) loses 5. The
-    denominator is gross entry premium, not exchange margin.
-    """
     if gross_premium <= 0:
         return 0.0
     pnl = mark_premium - entry_premium
@@ -302,9 +263,6 @@ def _mark_legs(
     underlying_close: float | None,
     carry: Mapping[tuple[str, float, date], float],
 ) -> tuple[list[float], dict[tuple[str, float, date], float], bool]:
-    """Return per-leg mark prices, an updated carry-forward map, and whether
-    every mark came from ``as_of`` data (a chain price or expiry intrinsic)
-    rather than a carried or entry price."""
     marks: list[float] = []
     updated = dict(carry)
     fresh = True
@@ -315,8 +273,6 @@ def _mark_legs(
         )
         px = _mark_price(contract)
         if px is None and leg.expiry <= as_of:
-            # On/after expiry use intrinsic. Prefer today's unadjusted chain
-            # spot; the underlying close may be split/bonus adjusted.
             spot = chain.spot if chain is not None else None
             if spot is not None and math.isfinite(spot) and spot > 0:
                 px = _intrinsic(leg.right, leg.strike, float(spot))
@@ -326,7 +282,7 @@ def _mark_legs(
             fresh = False
             px = updated.get(key)
         if px is None:
-            px = leg.entry_price  # last resort
+            px = leg.entry_price
         else:
             updated[key] = px
         marks.append(float(px))
@@ -341,19 +297,6 @@ def _expiry_settlement_marks(
     underlying_close: float | None,
     marks: list[float],
 ) -> tuple[list[float], bool]:
-    """Settle legs expiring on/before ``as_of`` and keep the rest at MTM.
-
-    An expiring leg is valued at, in order: today's bhavcopy ``settle`` for
-    that contract (a legitimate OTM settle of ``0.0`` included), intrinsic
-    against today's chain spot, then intrinsic against the underlying close.
-    The last fallback is weakest because the underlying series can be
-    split/bonus adjusted while NSE strikes are nominal. Legs with a later
-    expiry keep their MTM mark.
-
-    Returns the marks and whether any leg kept a carried or entry mark: an
-    expiring leg with no settle, spot, or underlying close, or a non-expiring
-    leg with no fresh quote on today's chain.
-    """
     settled = list(marks)
     carried = False
     spot = chain.spot if chain is not None else None
@@ -368,8 +311,6 @@ def _expiry_settlement_marks(
             chain, right=leg.right, strike=leg.strike, expiry=leg.expiry
         )
         if leg.expiry > as_of:
-            # This leg keeps its MTM mark from _mark_legs; flag a carried
-            # mark so the exit is not read as fully fresh.
             if _mark_price(contract) is None:
                 carried = True
             continue
@@ -402,14 +343,13 @@ def _close_position(
     exit_costs = 0.0
     for leg, mark in zip(pos.legs, marks, strict=True):
         if at_expiry:
-            exit_px = mark  # intrinsic/settle, no extra slip
+            exit_px = mark
         else:
             exit_px = _slip_price(mark, leg.side, cfg.slippage_pct, opening=False)
         exit_costs += cfg.commission_per_order
         closed_legs.append(replace(leg, exit_price=exit_px))
 
     exit_premium = _signed_premium(closed_legs, use_exit=True)
-    # pnl = mark_value change − entry costs − exit costs
     raw_pnl = exit_premium - pos.entry_premium
     pnl = raw_pnl - pos.entry_costs - exit_costs
     gross = pos.gross_premium if pos.gross_premium > 0 else 1.0
@@ -445,21 +385,13 @@ def _check_exit(
     exit_signal: bool,
     cfg: OptionsBacktestConfig,
 ) -> tuple[ExitReason, bool] | None:
-    """Return (reason, at_expiry) if the position should close today."""
-    # Nearest leg expiry drives expiry / DTE checks.
     nearest_expiry = min(leg.expiry for leg in pos.legs)
     dte = (nearest_expiry - day).days
 
     if dte <= 0:
-        # The position cannot be held past expiry. The caller settles at
-        # settle/spot intrinsic when it has one.
         return "expiry", True
 
     if day <= pos.entry_date:
-        # A structure opened on this bar cannot also be judged on it. The
-        # entry fill already paid slippage and commission, so marking to mid
-        # alone can look like a stop/target/DTE hit and churn the same bar.
-        # True expiry above is the only same-bar exit.
         return None
 
     mark_premium = _mtm_premium(pos.legs, marks)
@@ -486,7 +418,6 @@ def run_options_position_backtest(
     panel: pd.DataFrame | None = None,
     trading_day: Callable[[date], bool] = is_trading_day,
 ) -> OptionsBacktestResult:
-    """Simulate option structures over ``cfg.start``..``cfg.end`` (India EOD)."""
     if cfg.end < cfg.start:
         raise ValueError("end must be on or after start")
     if cfg.market != "india":
@@ -529,7 +460,6 @@ def run_options_position_backtest(
             return _default_chain_loader(day, syms, refresh=cfg.refresh)
 
     fetcher = price_fetcher or build_price_fetcher()
-    # Warmup for Pine expressions (sma etc.): pull a bit of history.
     price_start = cfg.start - timedelta(days=60)
     yf_by_nse = {sym: tv_to_yf(sym, "india") for sym in symbols}
     raw_prices = fetcher.fetch(
@@ -542,7 +472,6 @@ def run_options_position_backtest(
 
     opt_fields = referenced_options_fields(entry_ast, exit_ast)
     if opt_fields or cfg.screen_criterion:
-        # Ensure criterion panel fields are requested even if not in entry_expr.
         if cfg.screen_criterion:
             opt_fields |= OPTION_EXPRESSION_FIELDS
         join = merge_options_into_bars(
@@ -571,11 +500,11 @@ def run_options_position_backtest(
 
     days = _trading_days(cfg.start, cfg.end, trading_day=trading_day)
     open_positions: dict[str, _OpenPosition] = {}
-    pending_entries: dict[str, date] = {}  # symbol → signal date
+    pending_entries: dict[str, date] = {}
     carry_marks: dict[str, dict[tuple[str, float, date], float]] = {}
     trades: list[OptionPositionTrade] = []
     equity_points: list[tuple[date, float]] = []
-    cash_pnl = 0.0  # realized pnl accumulator
+    cash_pnl = 0.0
     last_chains: dict[str, OptionChain] = {}
 
     def _underlying_close(sym: str, day: date) -> float | None:
@@ -583,7 +512,6 @@ def run_options_position_backtest(
         if bars is None or bars.empty:
             return None
         ts = pd.Timestamp(day)
-        # Daily bars may be midnight-normalized.
         if ts in bars.index:
             return float(bars["close"].loc[ts])
         day_labels = cast(pd.DatetimeIndex, bars.index).normalize()
@@ -615,7 +543,7 @@ def run_options_position_backtest(
     for day in days:
         try:
             chains = loader(day, symbol_set)
-        except Exception as exc:  # noqa: BLE001 - archive gaps degrade per day
+        except Exception as exc:
             LOG.warning("options chain unavailable for %s: %s", day, exc)
             warnings.append(f"{day}: chain load failed ({exc})")
             chains = {}
@@ -623,16 +551,12 @@ def run_options_position_backtest(
         if chains:
             last_chains.update(chains)
 
-        # 1) Fill pending entries from prior-day signals at today's EOD chain.
         for sym, signal_date in list(pending_entries.items()):
             if sym in open_positions:
                 del pending_entries[sym]
                 continue
             chain = chains.get(sym)
             if chain is None:
-                # The entry fills on the session after the signal or not at
-                # all. Filling on a later session would act on a stale signal;
-                # step 3 re-evaluates the signal on this session instead.
                 warnings.append(
                     f"{sym}: no chain on {day}; entry from {signal_date} dropped"
                 )
@@ -667,10 +591,9 @@ def run_options_position_backtest(
             }
             del pending_entries[sym]
 
-        # 2) MTM + exits for open positions.
         for sym, pos in list(open_positions.items()):
             u_close = _underlying_close(sym, day)
-            chain = chains.get(sym)  # only today's chain for fresh marks
+            chain = chains.get(sym)
             marks, carry_marks[sym], _ = _mark_legs(
                 pos,
                 chain,
@@ -678,7 +601,6 @@ def run_options_position_backtest(
                 underlying_close=u_close,
                 carry=carry_marks.get(sym, {}),
             )
-            # Count sessions held after entry, so max_hold=N holds N sessions.
             if day > pos.entry_date:
                 pos.hold_days += 1
             pos.last_mark_premium = _mtm_premium(pos.legs, marks)
@@ -705,9 +627,6 @@ def run_options_position_backtest(
                         underlying_close=u_close,
                         marks=marks,
                     )
-                # No settle price, chain spot, or underlying close on expiry
-                # day: the exit uses a carried mark. Label it, so it is not
-                # read as a settle.
                 if carried_exit:
                     warnings.append(
                         f"{sym}: no settle price, chain spot, or underlying "
@@ -727,7 +646,6 @@ def run_options_position_backtest(
                 del open_positions[sym]
                 carry_marks.pop(sym, None)
 
-        # 3) New signals (for D+1 entry) when flat.
         for sym in symbols:
             if sym in open_positions or sym in pending_entries:
                 continue
@@ -736,7 +654,6 @@ def run_options_position_backtest(
 
         equity_points.append((day, _open_equity()))
 
-    # Force-close remaining positions at end of range.
     if open_positions:
         last_day = days[-1] if days else cfg.end
         for sym, pos in list(open_positions.items()):

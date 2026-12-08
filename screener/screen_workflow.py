@@ -1,12 +1,3 @@
-"""Screen workflow Module behind the Click Adapter.
-
-The workflow calls its collaborators (``scan``, history persistence, report
-rendering, earnings enrichment) directly as module-level names. Tests exercise
-edge cases by monkeypatching those names — the seams that actually touch the
-network, the history DB, or the filesystem — rather than threading a bag of
-injected callables through every call site.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -49,23 +40,16 @@ from screener.scoring import (
 
 LOG = logging.getLogger(__name__)
 
-#: Upper bound on the default-mode scan, which exists only to stop an
-#: unbounded vendor request - not to rank. The default field is unfiltered, and
-#: the US market lists more names than this cap, so the scan can be truncated
-#: (ordered by volume, the low-volume tail is dropped). :func:`_run_bar_screen`
-#: warns when that happens; ``--universe`` screens the exact field.
 _PREFILTER_CANDIDATE_CAP = 5000
 
 
 def temp_report_path(prefix: str) -> Path:
-    """Lazy wrapper so the CSV path skips reporting helpers."""
     from screener.reporting import temp_report_path as _impl
 
     return _impl(prefix)
 
 
 def render_screen_report(*args: Any, **kwargs: Any) -> Path:
-    """Lazy wrapper: the report renderer (ECharts pages) is only imported on use."""
     from screener.commands.screen_report import render_screen_report as _impl
 
     return _impl(*args, **kwargs)
@@ -111,13 +95,6 @@ class ScreenRequest:
     dynamic_size: int = 100
     dynamic_lookback: int = 60
     dynamic_rebalance: str = "monthly"
-    # Raise StaleDataError instead of serving stale cache when the live scan
-    # fails. When ranking by a bar-derived setup_score, the same flag is
-    # forwarded to the price fetcher, so a failed bar refresh also raises
-    # instead of scoring leftover parquet. That extra refusal only fires
-    # when refresh is also True; strict without refresh still only governs
-    # the scan snapshot. Off by default so existing callers keep the
-    # availability-first behaviour.
     strict: bool = False
     # Per-request socket timeout forwarded to requests.post by
     # tradingview_screener; None keeps the library's blocking default.
@@ -125,15 +102,7 @@ class ScreenRequest:
     # Retry attempts for this scan; attempts x timeout is the real wall-clock
     # budget, so callers cap both together. None keeps the resilience default.
     retries: int | None = None
-    # Hand the report back unrendered, as ``ScreenOutcome.render_report``, so
-    # the caller decides when it runs. Rendering builds the chart specs and lays out
-    # the whole page, which is about 0.4s the caller is otherwise blocked on
-    # before it can show a result it already has. The CLI sets this and renders
-    # after printing; every other caller keeps the report written for it.
     defer_report: bool = False
-    # Skip creating an unsolicited temp HTML report (used by the CLI in agent
-    # mode). Explicit ``report_path`` and ``open_report`` requests still render,
-    # and Python API callers keep the default False so ``persist=True`` renders.
     skip_temp_report: bool = False
     # The candidate gates the user actually typed, as
     # ``resolve_strategy_profile`` overrides. Empty means "whatever the
@@ -165,8 +134,6 @@ class SignalRow:
     close: float | None
 
 
-# Column spellings in the scan frame, mirroring how history.py maps the same
-# columns into its persisted rows.
 _TICKER_COLUMN = "ticker"
 _SCORE_COLUMN = "setup_score"
 _CLOSE_COLUMN = "close"
@@ -206,10 +173,6 @@ class ScreenOutcome:
             if raw_ticker is None or pd.isna(raw_ticker):
                 continue
             ticker = str(raw_ticker).strip()
-            # A row with no ticker has no identity, so it cannot be acted on:
-            # a consumer would carry a rank and a price for a name it cannot
-            # place an order in. Skip it rather than emit ``ticker=""``, and
-            # rank AFTER the skip so ranks stay dense and 1-based.
             if not ticker:
                 continue
             rows.append(
@@ -217,7 +180,6 @@ class ScreenOutcome:
                     ticker=ticker,
                     rank=len(rows) + 1,
                     score=_plain_float(record.get(_SCORE_COLUMN)),
-                    # A zero or negative price is a data hole, not a price.
                     close=_plain_float(record.get(_CLOSE_COLUMN), positive=True),
                 )
             )
@@ -225,7 +187,6 @@ class ScreenOutcome:
 
 
 def _plain_float(value: Any, *, positive: bool = False) -> float | None:
-    """Coerce a cell to ``float | None``, mirroring history's NULL handling."""
     if value is None:
         return None
     try:
@@ -244,15 +205,6 @@ def _run_bar_screen(
     strategy: ScreenStrategy,
     field: UniverseField | None = None,
 ) -> tuple[int, pd.DataFrame, datetime]:
-    """Screen by ``strategy``'s entry rule instead of by TradingView filters.
-
-    Two modes, differing only in where the field comes from. With
-    ``--universe`` the names come from ``screener.universes`` and no vendor
-    field is consulted at all. Without it TradingView supplies an unfiltered
-    field: live filters cannot cut completed-session candidates or change a
-    cross-sectional rank reference. The cap can still truncate that field,
-    so a short scan is warned about rather than reported as a whole one.
-    """
     warnings: list[str] = []
     signal_date = date.today()
 
@@ -271,18 +223,11 @@ def _run_bar_screen(
             warnings.append(field.note)
         scanned = None
         total = len(tickers)
-        # No vendor payload in this mode, so the freshness the outcome reports
-        # is the local bar read, which happens now.
         fetched_at = datetime.now(UTC)
     else:
         total, scanned, fetched_at = scan(
             market=request.market,
             filters=prefilter_filters(strategy),
-            # NOT ``request.limit``. The scan here is a field cut, not the
-            # result: cutting it to the top ``-n`` names by raw volume would
-            # drop names the bar rule keeps, which is precisely what a
-            # prefilter may never do (D21). ``--limit`` applies to the
-            # candidates the rule returns, and is applied there.
             limit=_PREFILTER_CANDIDATE_CAP,
             order_by="volume",
             detail=request.detail,
@@ -295,18 +240,7 @@ def _run_bar_screen(
             retries=request.retries,
         )
         tickers = [str(t) for t in scanned.get("ticker", pd.Series(dtype=str))]
-        # Against the cap, not against ``len(tickers)``: the scan payload is
-        # deduped (dual listings collapse) before it reaches here, so a row
-        # count below ``total`` is the ordinary answer on any field carrying
-        # one. The vendor returns ``min(total, cap)`` rows, so truncation
-        # happened exactly when the match count exceeded the cap.
         if total > _PREFILTER_CANDIDATE_CAP:
-            # The cap exists to bound the request, but a truncated scan still
-            # drops names the bar rule never saw, and they are also missing
-            # from any cross-sectional rank reference. The scan orders by
-            # volume, so what went missing is the low-volume tail, and nothing
-            # downstream can recover it. Say so rather than report a partial
-            # field as the whole one.
             warnings.append(
                 f"default-field scan returned {len(tickers)} of {total} matching "
                 f"names (cap {_PREFILTER_CANDIDATE_CAP}, ordered by volume), "
@@ -344,9 +278,6 @@ def _run_bar_screen(
     return total, df, fetched_at
 
 
-#: Request fields that only the bar path can honour, mapped to the flag that
-#: sets each. A snapshot screen ranks TradingView columns and never builds a
-#: candidate panel, so there is nothing there for a gate to gate.
 _BAR_PATH_ONLY: tuple[tuple[str, str], ...] = (
     ("gate_overrides", "gate flags"),
     ("interval", "--interval"),
@@ -355,24 +286,6 @@ _BAR_PATH_ONLY: tuple[tuple[str, str], ...] = (
 
 
 def _with_market_price_floor(filters: list, *, market: str) -> list:
-    """``filters`` plus the venue's minimum close, which is not optional.
-
-    The bar path floors candidates on ``StrategyProfile.min_price``, which
-    falls back to ``markets.py`` when the user types no ``--min-price`` (D24).
-    The TradingView-filter path had no equivalent, so a criteria-only screen
-    ranked whatever the vendor returned - including OTC and grey-market lines
-    carried at a flat sub-cent stub, where a halving inside one $0.0001 tick
-    prints as an exact ``change`` of +100.0% and takes a top slot on
-    ``intraday_breakout``. That is the same defect
-    :mod:`screener.tradeable` gates on the bar path, arriving through the
-    vendor's own daily-change column rather than through a ratio this package
-    computes, so no factor-level gate can reach it: the floor has to be part
-    of the question asked of the vendor.
-
-    Applied as a vendor-side filter rather than a post-scan cut so the field
-    the scan returns is already floored, and the ``-n`` rows reported are
-    ``-n`` real names instead of ``-n`` minus however many stubs matched.
-    """
     from tradingview_screener import col
 
     floor = get_market(market).screen_min_close
@@ -380,11 +293,6 @@ def _with_market_price_floor(filters: list, *, market: str) -> list:
 
 
 def _refuse_bar_path_options(request: ScreenRequest) -> None:
-    """Refuse bar-path options on a criteria set that has no bar rule.
-
-    Accepting them quietly would be the worse failure: the user would type
-    ``--min-price`` and get a result that ignored it, with nothing to say so.
-    """
     empty = ScreenRequest(
         market=request.market,
         criteria_names=request.criteria_names,
@@ -439,9 +347,6 @@ def run_screen_workflow(request: ScreenRequest) -> ScreenOutcome:
             request.criteria_names,
             strategy=strategy,
             universe=request.universe,
-            # The gates are part of the question, so they are part of the
-            # label: history must not diff a screen run with --min-price 50
-            # against one run without it.
             fingerprint=settings_fingerprint(
                 resolve_screen_gates(
                     strategy,
@@ -461,10 +366,6 @@ def run_screen_workflow(request: ScreenRequest) -> ScreenOutcome:
 
     selection = resolve_criteria(request.criteria_names)
     filters = _with_market_price_floor(selection.filters, market=request.market)
-    # Only the ``setup_score`` ranking consumes a scorer, and resolving one can
-    # refuse a criteria combination whose scores are incomparable. Skip the
-    # resolution when the run sorts by a TradingView column, so a refusal fires
-    # only for a run that would actually rank by the refused recipe.
     scorer = (
         resolve_scorer(request.criteria_names, strict=False)
         if request.order_by == OUTPUT_SCORE_COLUMN
@@ -496,22 +397,10 @@ def _finish_screen(
     df: pd.DataFrame,
     as_of: datetime,
 ) -> ScreenOutcome:
-    """Everything after the candidate set is decided: enrich, persist, report.
-
-    Shared by both paths on purpose. The two paths differ in how a name is
-    selected and in nothing else, so the earnings filter, the history diff and
-    the report must not be written twice.
-    """
-    # Legacy cache timestamps may be naive; they were written in UTC.
     as_of = as_of.replace(tzinfo=UTC) if as_of.tzinfo is None else as_of.astimezone(UTC)
-    # Earnings enrichment is opt-in and runs only on final result rows.
     if request.earnings or request.earnings_buffer is not None:
         df = enrich_days_to_earnings(df, request.market)
     if request.earnings_buffer is not None:
-        # Unknown dates are deliberately kept (a missing date is not a known
-        # imminent report). On India the upcoming-date source can be empty for
-        # every row, which would make the buffer look like it ran and matched
-        # nothing. Say so instead of silently passing everything through.
         no_known_dates = not df.empty and (
             "days_to_earnings" not in df.columns or df["days_to_earnings"].isna().all()
         )
@@ -543,11 +432,6 @@ def _finish_screen(
         added, removed = diff(df, prev)
         first_run = False
 
-    # Non-CSV always writes an HTML report (temp path when --report omitted).
-    # render_screen_report / temp_report_path are lazy wrappers so the CSV path
-    # (above) never imports the report renderer. An agent-mode run with neither
-    # --report nor --open-report requested skips the unsolicited temp file: the
-    # bounded digest already carries the result table.
     generated_report = request.report_path
     if generated_report is None and not (
         request.skip_temp_report and not request.open_report

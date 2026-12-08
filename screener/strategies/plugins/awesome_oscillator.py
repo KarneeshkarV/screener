@@ -1,5 +1,3 @@
-"""Awesome Oscillator strategy: trades momentum based on 5 and 34 SMA of (High+Low)/2."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -59,10 +57,6 @@ def strat_awesome_oscillator(df: pd.DataFrame) -> list[ResearchTrade]:
     return _walk(entries, exits, cl, df["date"].values)
 
 
-# The saucer legs need 1- and 2-bar lags of AO and of the bar colour, and Pine
-# has no shift operator, so each lag is a declared column. AO itself is a
-# column too: inlining it would repeat the same SMA pair four times across the
-# two expressions.
 register_expression_strategy(
     "awesome_oscillator",
     entry="ao > 0 or (open > close and green_p1 > 0 and green_p2 > 0 and ao_p1 > ao_p2 and ao_p1 < 0 and ao < 0)",

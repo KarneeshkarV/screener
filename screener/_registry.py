@@ -1,10 +1,3 @@
-"""Tiny plugin-registry primitive shared by strategies, criteria, and indicators.
-
-Each registry stores ``name -> value`` plus optional metadata. Plugin modules
-register entries with the ``register`` decorator; each package imports its plugin
-modules explicitly so those module-level decorators fire on first import.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable, ItemsView, Iterator
@@ -20,8 +13,6 @@ class Registry(Generic[T]):
         self._meta: dict[str, dict[str, Any]] = {}
 
     def register(self, name: str, **meta: Any) -> Callable[[T], T]:
-        """Decorator: ``@reg.register("foo", aliased=False)``."""
-
         def _wrap(value: T) -> T:
             self.add(name, value, **meta)
             return value
@@ -36,7 +27,6 @@ class Registry(Generic[T]):
             self._meta[name] = dict(meta)
 
     def remove(self, name: str) -> None:
-        """Drop an entry. The inverse of ``add``, for temporary registrations."""
         self._entries.pop(name, None)
         self._meta.pop(name, None)
 
@@ -72,5 +62,4 @@ class Registry(Generic[T]):
         return dict(self._meta.get(name, {}))
 
     def as_dict(self) -> dict[str, T]:
-        """Return a snapshot dict — handy for backwards-compat exports."""
         return dict(self._entries)

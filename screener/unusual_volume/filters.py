@@ -1,10 +1,3 @@
-"""Noise filters for unusual-volume detection.
-
-Drops illiquid names, sub-floor market caps, and India F&O ban-list tickers.
-The F&O ban-list is fetched from NSE archives via a primed requests session
-(jugaad-data does not expose this endpoint at the time of writing).
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -17,12 +10,6 @@ FNO_BAN_URL = "https://nsearchives.nseindia.com/content/fo/fo_secban.csv"
 
 
 def fetch_fno_ban_list(timeout: float = 8.0) -> set[str]:
-    """Return the symbols currently in the NSE F&O ban list.
-
-    Fetched through the shared primed/repriming NSE session. Returns an empty
-    set on any failure — callers should treat the filter as a soft guard, not
-    a load-bearing check.
-    """
     text = fetch_nse_text(FNO_BAN_URL, "fno ban list", timeout=timeout)
     if text is None:
         return set()
@@ -30,14 +17,6 @@ def fetch_fno_ban_list(timeout: float = 8.0) -> set[str]:
 
 
 def _parse_ban_csv(text: str) -> set[str]:
-    """The CSV looks like:
-
-        Securities in Ban For Trade Date 27-APR-2026:
-        1,SAIL
-        2,FOO
-
-    First line is a header sentence; subsequent lines are ``rank,symbol``.
-    """
     out: set[str] = set()
     for raw in text.splitlines():
         line = raw.strip()
@@ -52,7 +31,6 @@ def _parse_ban_csv(text: str) -> set[str]:
 
 
 def passes_volume_floor(bars: pd.DataFrame, min_avg_volume: float, as_of: date) -> bool:
-    """Reject tickers whose 20-day average daily volume is below the floor."""
     if bars is None or bars.empty:
         return False
     df = bars
@@ -67,18 +45,11 @@ def passes_volume_floor(bars: pd.DataFrame, min_avg_volume: float, as_of: date) 
         return False
     avg20 = df["volume"].rolling(20, min_periods=20).mean().shift(1).iloc[-1]
     if pd.isna(avg20):
-        # NaN volume inside the window leaves the rolling mean undefined;
-        # treat the ticker as ineligible instead of comparing against NaN.
         return False
     return float(avg20) >= min_avg_volume
 
 
 def passes_market_cap(market_cap: float | None, min_market_cap: float) -> bool:
-    """Reject tickers below the configured market-cap floor.
-
-    Returns True when ``market_cap`` is unknown — we'd rather emit an event
-    with a missing-cap note than silently drop it.
-    """
     if min_market_cap <= 0:
         return True
     if market_cap is None or pd.isna(market_cap):

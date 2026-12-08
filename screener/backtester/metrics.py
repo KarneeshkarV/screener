@@ -1,19 +1,3 @@
-"""Backtest performance metrics.
-
-All metrics derive from the portfolio equity curve and the aligned benchmark.
-Alpha/beta use a simple OLS fit via ``numpy.polyfit`` - no sklearn.
-
-``risk_free_rate`` is an annual *hurdle* for excess-return Sharpe, Sortino,
-PSR, and DSR. It is not cash interest credited to idle balances. The default
-is explicit ``0.0`` so legacy zero-hurdle outputs stay compatible; callers must
-pass a non-zero rate when they want a cash-rate comparison.
-
-``exposure`` remains the serialized key for average slot occupancy (open
-positions / slot count). It is not capital invested. Marked capital exposure
-(holdings mark-to-market / equity) uses the daily holdings series emitted
-by ``build_portfolio_curve``.
-"""
-
 from __future__ import annotations
 
 import math
@@ -31,11 +15,6 @@ from screener.regime import classify_regimes
 TRADING_DAYS_PER_YEAR = 252
 _EULER_MASCHERONI = 0.5772156649015329
 
-# Regular-session bars per trading day for each supported interval. Used to
-# scale the 252-trading-day annualization factor so intraday equity curves
-# annualize over the right number of periods. Daily is 1 bar/day, reproducing
-# the legacy 252 factor exactly. US: a 6.5h session (09:30-16:00). India: a
-# 6.25h NSE session (09:15-15:30); a partial last bar counts as one bar.
 _BARS_PER_SESSION = {"1d": 1, "1h": 7, "30m": 13, "15m": 26, "5m": 78, "1m": 390}
 _BARS_PER_SESSION_BY_MARKET = {
     "india": {"1d": 1, "1h": 7, "30m": 13, "15m": 25, "5m": 75, "1m": 375},
@@ -47,8 +26,6 @@ MetricKind = Literal["pct", "money", "ratio", "count", "int"]
 
 @dataclass(frozen=True)
 class ResultViewRow:
-    """One display-ready metric from a backtest result."""
-
     key: str
     label: str
     kind: MetricKind
@@ -56,7 +33,6 @@ class ResultViewRow:
     formatted: str
 
     def as_dict(self) -> dict[str, Any]:
-        """JSON-safe representation used by browser renderers."""
         return {
             "key": self.key,
             "label": self.label,
@@ -68,8 +44,6 @@ class ResultViewRow:
 
 @dataclass(frozen=True)
 class ResultView(Sequence[ResultViewRow]):
-    """Ordered display model shared by every backtest result renderer."""
-
     rows: tuple[ResultViewRow, ...]
 
     def __len__(self) -> int:
@@ -87,8 +61,6 @@ class ResultView(Sequence[ResultViewRow]):
         return self.rows[index]
 
 
-# The only ordered metric schema. Unknown metrics are deliberately appended by
-# ``result_view`` so adding a computed metric needs no renderer change.
 _RESULT_VIEW_ORDER: tuple[tuple[str, str, MetricKind], ...] = (
     ("starting_equity", "Starting Capital", "money"),
     ("final_equity", "Final Equity", "money"),
@@ -109,8 +81,6 @@ _RESULT_VIEW_ORDER: tuple[tuple[str, str, MetricKind], ...] = (
     ("hit_rate", "Hit Rate", "pct"),
     ("alpha_annual", "Alpha (ann.)", "pct"),
     ("beta", "Beta", "ratio"),
-    # Serialized key stays ``exposure`` for compatibility; the value is slot
-    # occupancy (open positions / slots), not capital invested.
     ("exposure", "Avg Slot Occupancy", "pct"),
     ("avg_capital_exposure", "Avg Capital Invested", "pct"),
     ("max_capital_exposure", "Max Capital Invested", "pct"),
@@ -126,9 +96,6 @@ _RESULT_VIEW_ORDER: tuple[tuple[str, str, MetricKind], ...] = (
     ("expectancy", "Expectancy", "pct"),
     ("winning_trades", "Winning Trades", "count"),
     ("losing_trades", "Losing Trades", "count"),
-    # Monte Carlo block-bootstrap of the equity curve. Only the
-    # backtest-monte-carlo command populates these; every other run
-    # omits the keys entirely and the rows simply do not render.
     ("mc_iterations", "MC Iterations", "int"),
     ("mc_block", "MC Block (bars)", "int"),
     ("mc_median_return", "MC Median Return", "pct"),
@@ -150,18 +117,6 @@ def sizing_comparison_rows(
     equal_slot: Mapping[str, Any],
     reinvested: Mapping[str, Any],
 ) -> tuple[tuple[str, ...], ...]:
-    """Return ``(label, *cells)`` per metric, one cell per sizing rule.
-
-    Every metric either run computed appears, ordered and labelled by
-    ``result_view``, so a compared run never shows a narrower picture than a
-    single-rule run does and a metric added to the schema reaches both columns
-    with no renderer edit. A metric only one rule produces still gets a row,
-    with ``-`` in the column that lacks it.
-
-    Each row is as wide as ``SIZING_COMPARISON_COLUMNS`` plus its label, so a
-    renderer can lay the body out from the row itself rather than naming the
-    two columns positionally.
-    """
     columns = (equal_slot, reinvested)
     merged: dict[str, Any] = {}
     for metrics in columns:
@@ -179,7 +134,6 @@ def sizing_comparison_rows(
 
 
 def format_result_value(value: Any, kind: MetricKind) -> str:
-    """Format a result metric once, independently of its output surface."""
     if is_missing(value):
         return "-"
     if kind == "pct":
@@ -196,7 +150,6 @@ def format_result_value(value: Any, kind: MetricKind) -> str:
 
 
 def _default_metric_spec(key: str, value: Any) -> tuple[str, MetricKind]:
-    """Give newly-computed metrics a useful view without renderer edits."""
     label = key.replace("_", " ").title()
     if key == "risk_adjusted_return":
         return label, "ratio"
@@ -227,7 +180,6 @@ def _default_metric_spec(key: str, value: Any) -> tuple[str, MetricKind]:
 
 
 def result_view(metrics: Mapping[str, Any]) -> ResultView:
-    """Return every metric in a stable order with labels, kinds, and formatting."""
     ordered_keys = [key for key, _, _ in _RESULT_VIEW_ORDER if key in metrics]
     ordered_keys.extend(key for key in metrics if key not in _RESULT_VIEW_SPECS)
     rows = []
@@ -241,7 +193,6 @@ def result_view(metrics: Mapping[str, Any]) -> ResultView:
 
 
 def result_view_columns(metric_sets: Iterable[Mapping[str, Any]]) -> ResultView:
-    """Return the ordered union of metrics for column-oriented result tables."""
     keys: dict[str, None] = {}
     for metrics in metric_sets:
         keys.update(dict.fromkeys(metrics))
@@ -249,19 +200,11 @@ def result_view_columns(metric_sets: Iterable[Mapping[str, Any]]) -> ResultView:
 
 
 def periods_per_year_for_interval(interval: str, market: str = "us") -> int:
-    """Return the annualization period count for ``interval`` in ``market``.
-
-    ``1d`` -> 252 (unchanged); intraday intervals scale 252 by the number of
-    regular-session bars per day in that market's session so Sharpe/vol/CAGR
-    annualize consistently.
-    """
     bars = _BARS_PER_SESSION_BY_MARKET.get(market.lower(), _BARS_PER_SESSION)
     return TRADING_DAYS_PER_YEAR * bars.get(interval, 1)
 
 
 def bar_returns(equity: pd.Series) -> pd.Series:
-    # A missing mark is skipped, not a break: the next valid point's return is
-    # taken against the last valid point, so one gap drops one return, not two.
     equity = equity.dropna()
     if len(equity) < 2:
         return pd.Series(dtype=float)
@@ -280,26 +223,14 @@ def _cagr(equity: pd.Series, periods_per_year: int = TRADING_DAYS_PER_YEAR) -> f
         return 0.0
     if end <= 0:
         return -1.0
-    # Annualize over the elapsed return periods (N-1 for an N-point curve), not
-    # the point count: an N-bar equity curve spans N-1 return periods, so the
-    # horizon is (N-1)/periods_per_year years. Using len(equity)/... overstated
-    # the horizon by one bar and understated CAGR; matches empyrical's convention.
     years = max((len(equity) - 1) / periods_per_year, 1e-9)
     try:
         return float((end / start) ** (1.0 / years) - 1.0)
     except OverflowError:
-        # A few intraday bars annualize to an exponent of thousands.
         return float("inf") if end > start else float("-inf")
 
 
 def _calendar_cagr(equity: pd.Series) -> float:
-    """CAGR from wall-clock elapsed time between the first and last equity stamp.
-
-    Distinct from :func:`_cagr`, which annualizes over ``periods_per_year`` bars
-    (252 for daily). Use this when comparing against cash rates quoted on a
-    calendar-year basis. Requires a ``DatetimeIndex``; integer/range indexes
-    return ``0.0`` so unit fixtures without dates do not overflow.
-    """
     if equity.empty or len(equity) < 2:
         return 0.0
     if not isinstance(equity.index, pd.DatetimeIndex):
@@ -331,7 +262,6 @@ def _max_drawdown(equity: pd.Series) -> float:
 
 
 def _max_drawdown_duration_days(equity: pd.Series) -> float:
-    """Longest underwater spell in calendar days (peak to recovery, or to end)."""
     if equity.empty or len(equity) < 2:
         return 0.0
     if not isinstance(equity.index, pd.DatetimeIndex):
@@ -343,8 +273,6 @@ def _max_drawdown_duration_days(equity: pd.Series) -> float:
         and times.is_monotonic_increasing
         and not times.hasnans
     ):
-        # Each new or equal high resets the peak timestamp. A completed
-        # drawdown ends at its recovery bar, not at its last underwater bar.
         at_peak = values >= np.maximum.accumulate(values)
         peak_positions = np.flatnonzero(at_peak)
         next_positions = np.append(peak_positions[1:], len(values) - 1)
@@ -381,15 +309,11 @@ def _max_drawdown_duration_days(equity: pd.Series) -> float:
 
 
 def _session_returns(equity: pd.Series) -> pd.Series:
-    """Per-calendar-day returns, so tail risk does not scale with bar size."""
     if equity.empty or not isinstance(equity.index, pd.DatetimeIndex):
         return bar_returns(equity)
     sessions = equity.index.normalize()
     last = equity.groupby(sessions).last()
     if len(equity) > 1 and sessions[0] == sessions[1]:
-        # The first session's return runs from its first mark to its last.
-        # Without that base an intraday run lost its first day, and a
-        # one-session run reported no tail risk at all.
         base = pd.Series(
             [float(equity.iloc[0])], index=[last.index[0] - pd.Timedelta(days=1)]
         )
@@ -398,29 +322,18 @@ def _session_returns(equity: pd.Series) -> pd.Series:
 
 
 def _expected_shortfall(daily: pd.Series, *, alpha: float = 0.95) -> float:
-    """Mean of the worst ``ceil((1 - alpha) * n)`` returns (CVaR)."""
     if daily.empty:
         return 0.0
     if not 0.0 < alpha < 1.0:
         raise ValueError(f"alpha must be in (0, 1), got {alpha!r}")
-    # Worst k returns, not "<= quantile": ties at the cutoff (flat days with
-    # exact 0.0 returns) would otherwise swell the tail and dilute the mean.
     k = max(1, math.ceil(round((1.0 - alpha) * len(daily), 9)))
     return float(daily.nsmallest(k).mean())
 
 
 def _is_constant(returns: pd.Series) -> bool:
-    """True when ``returns`` differ only by floating-point rounding.
-
-    A curve that compounds at a fixed rate yields returns that agree to about
-    1e-16, not exactly, and dividing by that noise reports a Sharpe near 1e14.
-    """
     values = returns.dropna().to_numpy(dtype=float)
     if values.size == 0:
         return True
-    # A return is a ratio near 1 minus 1, so its rounding error scales with
-    # 1 + |r|, not with |r|: measured at about 3 ulp. 16 ulp leaves margin and
-    # still keeps any variation a real book can produce.
     scale = 1.0 + float(np.abs(values).max())
     return bool(np.ptp(values) <= 16 * np.finfo(float).eps * scale)
 
@@ -434,9 +347,6 @@ def equity_curve_sharpe(
         return 0.0
     excess = daily - rf / periods_per_year
     if _is_constant(daily):
-        # No volatility: Sharpe is 0 only when the book also met the hurdle
-        # exactly. A constant shortfall (cash under a positive rf) or surplus
-        # has no finite ratio, so report it as undefined, not as 0.
         return 0.0 if float(excess.mean()) == 0.0 else float("nan")
     return float(excess.mean() / excess.std(ddof=0) * np.sqrt(periods_per_year))
 
@@ -452,15 +362,6 @@ def _vol_annual(
 def _paired_returns(
     equity: pd.Series, benchmark: pd.Series
 ) -> tuple[pd.Series, pd.Series]:
-    """Book and benchmark returns over the same intervals, for regression.
-
-    Each series' own :func:`bar_returns` skips its missing marks, so a gap in
-    one curve paired a two-bar return with a one-bar return of the other and
-    biased beta and alpha. Only one-bar intervals of the book's calendar where
-    both curves have a mark at each end are kept: the regression hurdle and
-    the alpha annualization are per bar, so a pair spanning a gap would be
-    charged one bar of hurdle for several bars of return.
-    """
     if equity.empty or benchmark.empty:
         return pd.Series(dtype=float), pd.Series(dtype=float)
     both = pd.concat([equity, benchmark.reindex(equity.index)], axis=1)
@@ -479,19 +380,12 @@ def _alpha_beta(
     aligned = pd.concat([daily, bench_daily], axis=1).dropna()
     if len(aligned) < 2:
         return 0.0, 0.0
-    # Jensen's alpha regresses excess returns on excess returns. On raw returns
-    # the intercept also carries rf * (1 - beta), so a non-zero hurdle would
-    # change alpha for every beta other than 1.
-    # A flat benchmark has no slope to fit. Test it before the hurdle is
-    # subtracted: the subtraction leaves rounding noise that is not zero.
     if _is_constant(aligned.iloc[:, 1]):
         return 0.0, 0.0
     rf_per_period = rf / periods_per_year
     x = aligned.iloc[:, 1].to_numpy() - rf_per_period
     y = aligned.iloc[:, 0].to_numpy() - rf_per_period
     slope, intercept = np.polyfit(x, y, 1)
-    # annualize alpha geometrically (intercept is per-period): (1+a)^ppy - 1.
-    # Matches empyrical/quantstats; arithmetic intercept*ppy ignored compounding.
     if intercept == -1.0:
         annualized_alpha = -1.0
     elif intercept < -1.0:
@@ -508,29 +402,6 @@ def _alpha_beta(
 def _position_intervals(
     trades: Sequence[Trade],
 ) -> tuple[list[pd.Timestamp], list[pd.Timestamp]]:
-    """Collapse a trade ledger into one inclusive interval per POSITION.
-
-    ``--partial-exit`` makes a single position emit one ``Trade`` per scale-out
-    tranche: every tranche repeats the position's ``entry_date`` and ends on its
-    own ``exit_date``, so the tranches overlap each other. Slot occupancy is a
-    property of the position, not of the fill, so all tranches of one position
-    collapse into ``[entry_date, last tranche's exit_date]``.
-
-    Tranches are identified by the portfolio lot key ``(ticker, open_seq,
-    entry_date)`` that ``Portfolio`` stamps on every trade it emits. Grouping on
-    the lot - not on the ticker alone - keeps genuinely separate positions
-    separate: ``--allow-reentry`` re-entries and pyramided lots each own a
-    distinct ``open_seq``. The ``entry_date`` is part of the key because a
-    stitched walk-forward ledger concatenates folds that each number their lots
-    from 1, so ``(ticker, open_seq)`` alone would merge the same slot across
-    disjoint folds into one continuous interval and inflate OOS exposure. All
-    tranches of one position share its ``entry_date``, so partial exits still
-    collapse together.
-
-    ``open_seq == 0`` marks a trade with no lot identity (hand-built, or
-    rebuilt from a CSV ledger that does not carry the column). Those are left
-    one interval each, which is exactly the pre-collapse behaviour.
-    """
     entries: list[pd.Timestamp] = []
     exits: list[pd.Timestamp] = []
     slot_of_lot: dict[tuple[str, int, pd.Timestamp], int] = {}
@@ -553,18 +424,9 @@ def _position_intervals(
 def _exposure(
     equity_index: pd.DatetimeIndex, trades: Iterable[Trade], slot_count: int
 ) -> float:
-    """Average slot occupancy: mean open positions / ``slot_count``.
-
-    Capital exposure uses daily holdings values from ``build_portfolio_curve``.
-    Same-day round trips have zero end-of-day holdings, even though they used
-    capital intraday; neither measure is an intraday peak exposure measure.
-    """
     trades = list(trades)
     if not trades or len(equity_index) == 0:
         return 0.0
-    # Convert inclusive position intervals into +1/-1 events, then scan once.
-    # ``left`` for entries and ``right`` for exits exactly preserve the prior
-    # ``entry <= session <= exit`` mask semantics, including off-calendar dates.
     changes = np.zeros(len(equity_index) + 1, dtype=np.int64)
     entry_stamps, exit_stamps = _position_intervals(trades)
     entries = pd.DatetimeIndex(entry_stamps)
@@ -586,8 +448,6 @@ def _sortino(
     if daily.empty:
         return 0.0
     excess = daily - rf / periods_per_year
-    # Canonical target-downside-deviation: RMS of min(excess, 0) over ALL N
-    # periods (target = per-period rf). Matches empyrical.sortino_ratio.
     downside_dev = float(np.sqrt(np.mean(np.minimum(excess, 0.0) ** 2)))
     if downside_dev == 0:
         return 0.0
@@ -608,7 +468,6 @@ def _phi(x: float) -> float:
 
 
 def _phi_inv(p: float) -> float:
-    """Standard-normal inverse CDF via bisection on erf. Good to ~1e-12."""
     if p <= 0.0:
         return -float("inf")
     if p >= 1.0:
@@ -625,8 +484,6 @@ def _phi_inv(p: float) -> float:
 
 @dataclass(frozen=True)
 class SharpeMoments:
-    """Moments needed to recompute PSR/DSR without the equity series."""
-
     sharpe_annual: float
     sr_per: float
     skew: float
@@ -646,7 +503,6 @@ class SharpeMoments:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> SharpeMoments:
-        # Strict JSON stores undefined moments as null, not NaN.
         moments = {
             key: float(data[key]) if data[key] is not None else float("nan")
             for key in ("sharpe_annual", "sr_per", "skew", "kurt_excess")
@@ -667,12 +523,6 @@ def sharpe_moments_from_returns(
     rf: float = 0.0,
     periods_per_year: int = TRADING_DAYS_PER_YEAR,
 ) -> SharpeMoments | None:
-    """Return Sharpe moments for a return series, or None when empty.
-
-    ``rf`` is the annual risk-free *hurdle* (not cash interest). Excess returns
-    feed Sharpe; for a constant hurdle, skew and excess kurtosis match the raw
-    series.
-    """
     if daily.empty:
         return None
     std0 = float(daily.std(ddof=0))
@@ -700,7 +550,6 @@ def sharpe_moments_from_equity(
     rf: float = 0.0,
     periods_per_year: int = TRADING_DAYS_PER_YEAR,
 ) -> SharpeMoments | None:
-    """Return Sharpe moments from an equity curve."""
     return sharpe_moments_from_returns(
         bar_returns(equity), rf=rf, periods_per_year=periods_per_year
     )
@@ -711,15 +560,9 @@ def _psr_from_moments(
     *,
     sr_benchmark_annual: float = 0.0,
 ) -> float:
-    """PSR from precomputed return moments.
-
-    Bailey / López de Prado use raw kurtosis γ₄ (normal = 3). With Fisher excess
-    kurtosis ``k`` from pandas ``.kurt()``, the variance term is ``(k + 2) / 4``.
-    """
     if moments.n_obs < 30:
         return 0.0
     sr_bench_per = sr_benchmark_annual / math.sqrt(moments.periods_per_year)
-    # (γ₄ - 1)/4 with γ₄ = k + 3  =>  (k + 2)/4
     denom_sq = (
         1.0
         - moments.skew * moments.sr_per
@@ -749,7 +592,6 @@ def dsr_unavailable_reason(
     n_trials: int,
     sr_trial_std_annual: float | None,
 ) -> str | None:
-    """Explain why search-corrected DSR cannot be computed, or None when ok."""
     if not isinstance(n_trials, int) or isinstance(n_trials, bool) or n_trials < 1:
         raise ValueError("n_trials must be an int >= 1")
     if n_trials == 1:
@@ -772,12 +614,6 @@ def dsr_from_moments(
     n_trials: int,
     sr_trial_std_annual: float | None,
 ) -> float:
-    """Deflated Sharpe from moments and trial context.
-
-    Primary formula: Bailey & López de Prado, "The Deflated Sharpe Ratio:
-    Correcting for Selection Bias, Backtest Overfitting and Non-Normality"
-    (2014), https://www.davidhbailey.com/dhbpapers/deflated-sharpe.pdf
-    """
     dispersion = _validate_trial_args(n_trials, sr_trial_std_annual)
     if moments is None or moments.n_obs < 30:
         return 0.0 if n_trials == 1 else float("nan")
@@ -799,12 +635,6 @@ def apply_trial_context_to_metrics(
     n_trials: int,
     sr_trial_std_annual: float | None,
 ) -> dict[str, float]:
-    """Return a copy of ``metrics`` with search-corrected DSR applied.
-
-    One trial cannot be deflated, so ``dsr`` and ``dsr_trials`` are omitted
-    there. A search writes both keys; ``dsr`` may be NaN when dispersion is
-    missing rather than assuming 0.5.
-    """
     out = {str(k): float(v) for k, v in metrics.items()}
     out.pop("dsr", None)
     out.pop("dsr_trials", None)
@@ -823,13 +653,6 @@ def _psr(
     *,
     rf: float = 0.0,
 ) -> float:
-    """Probabilistic Sharpe Ratio (López de Prado, 2012).
-
-    Probability that the *true* annualized Sharpe exceeds ``sr_benchmark_annual``,
-    corrected for sample size and non-normality (skew, excess kurtosis). Returns
-    a value in [0, 1]. ``rf`` is the annual excess-return hurdle used when
-    forming the observed Sharpe moments.
-    """
     moments = sharpe_moments_from_returns(
         daily, rf=rf, periods_per_year=periods_per_year
     )
@@ -846,20 +669,6 @@ def _dsr(
     *,
     rf: float = 0.0,
 ) -> float:
-    """Deflated Sharpe Ratio (Bailey & López de Prado, 2014).
-
-    Primary formula:
-    https://www.davidhbailey.com/dhbpapers/deflated-sharpe.pdf
-
-    Like PSR, but the benchmark Sharpe is the expected maximum across
-    ``n_trials`` strategies under the null. ``n_trials`` must be an ``int >= 1``
-    (bool rejected). For ``n_trials > 1``, pass the measured cross-trial std of
-    annualized Sharpes; when dispersion is unavailable the result is ``nan``
-    (no silent 0.5 assumption). ``n_trials == 1`` keeps the PSR(benchmark=0)
-    path and ignores dispersion. ``rf`` matches the hurdle used for the
-    objective Sharpe so search correction and selection use the same excess
-    returns.
-    """
     return dsr_from_moments(
         sharpe_moments_from_returns(daily, rf=rf, periods_per_year=periods_per_year),
         n_trials=n_trials,
@@ -875,13 +684,6 @@ def deflated_sharpe(
     periods_per_year: int = TRADING_DAYS_PER_YEAR,
     rf: float = 0.0,
 ) -> float:
-    """Deflated Sharpe of an equity curve, given the size of the search.
-
-    Post-hoc entry point for a caller that already holds a finished curve.
-    The 0.5 default is the Bailey/López de Prado equity-strategy placeholder
-    when measured cross-trial dispersion is not available. Grid search passes
-    the measured std instead. ``rf`` is the annual risk-free hurdle.
-    """
     return _dsr(
         bar_returns(equity),
         n_trials=n_trials,
@@ -892,14 +694,6 @@ def deflated_sharpe(
 
 
 def _invested_return(trades: Iterable[Trade]) -> float:
-    """Capital-deployed-only total return.
-
-    Ignores idle cash in the denominator: sums realized PnL across all closed
-    trades and divides by total capital that actually touched the market
-    (sum of entry_cost). Exposes the dead-cash gap even when the engine's
-    reinvestment path is on — a low ratio of equity_return to invested_return
-    indicates a large share of capital sat idle.
-    """
     trades = list(trades)
     total_cost = sum(float(t.entry_cost) for t in trades)
     total_pnl = sum(float(t.pnl) for t in trades)
@@ -909,14 +703,6 @@ def _invested_return(trades: Iterable[Trade]) -> float:
 
 
 def group_position_trades(trades: Iterable[Trade]) -> list[list[Trade]]:
-    """Group trade ledger rows into positions in ledger order of first tranche.
-
-    ``--partial-exit`` emits one ``Trade`` per scale-out tranche. Tranches are
-    joined on the lot key ``(ticker, open_seq, entry_date)``; a trade with
-    ``open_seq == 0`` has no lot identity and stays its own single-trade
-    position. The entry stamp is part of the key because a walk-forward ledger
-    joins folds that each number their lots from 1.
-    """
     groups: list[list[Trade]] = []
     slot_of_lot: dict[tuple[str, int, Any], int] = {}
     for trade in trades:
@@ -932,15 +718,6 @@ def group_position_trades(trades: Iterable[Trade]) -> list[list[Trade]]:
 
 
 def position_results(trades: Iterable[Trade]) -> list[tuple[float, float]]:
-    """``(pnl, entry_cost)`` per POSITION, in ledger order of first tranche.
-
-    ``--partial-exit`` emits one ``Trade`` per scale-out tranche. Counting
-    each tranche as a trade let one position add several wins to the hit
-    rate and pass a ``min_trades`` floor alone. Tranches are joined via
-    :func:`group_position_trades` on the lot key ``(ticker, open_seq,
-    entry_date)``; a trade with ``open_seq == 0`` has no lot identity and stays
-    one position.
-    """
     return [
         (
             sum(float(trade.pnl) for trade in group),
@@ -951,12 +728,10 @@ def position_results(trades: Iterable[Trade]) -> list[tuple[float, float]]:
 
 
 def position_count(trades: Iterable[Trade]) -> int:
-    """Number of positions in a trade ledger; see :func:`position_results`."""
     return len(position_results(trades))
 
 
 def positive_pnl_rate(trades: Iterable[Trade]) -> float:
-    """Return the fractional share of positions with positive cash PnL."""
     positions = position_results(trades)
     return (
         float(sum(1 for pnl, _cost in positions if pnl > 0) / len(positions))
@@ -966,12 +741,6 @@ def positive_pnl_rate(trades: Iterable[Trade]) -> float:
 
 
 def _trade_return_stats(trades: Iterable[Trade]) -> dict[str, float | int]:
-    """Return realized position-level diagnostics.
-
-    Every figure reads the same ``pnl``, dividends included. ``return_pct`` on
-    a ``Trade`` is capital-only, so in ``splits_only``/``none`` mode a trade
-    that won on its dividend counted as a winner here with a negative return.
-    """
     positions = position_results(trades)
     if not positions:
         return {
@@ -1012,14 +781,6 @@ def compute_cost_metrics(
     initial_capital: float,
     net_pnl: float,
 ) -> dict:
-    """Fee-attribution metrics from a portfolio's accumulated fee breakdown.
-
-    Returns ``total_fees`` (currency), one ``fee_<component>`` key per charged
-    component (e.g. ``fee_brokerage``, ``fee_stt``, ``fee_sec_fee``,
-    ``fee_taf``), plus ``fees_pct_capital`` (total fees / initial capital) and
-    ``fees_pct_net_pnl`` (total fees / realized net PnL, 0 when flat). All
-    ratios are fractions; the caller formats them as percentages.
-    """
     total = float(sum(float(v) for v in fees_paid.values()))
     out: dict[str, float] = {"total_fees": total}
     for name, amount in fees_paid.items():
@@ -1030,25 +791,6 @@ def compute_cost_metrics(
 
 
 def compute_regime_metrics(benchmark: pd.Series, trades: list[Trade]) -> dict:
-    """Per-regime POSITION stats keyed by each position's signal-date regime.
-
-    The regime is classified from the (point-in-time) benchmark close curve;
-    each position is bucketed by the benchmark regime in force on its signal
-    date (most recent benchmark date at or before the signal), the regime the
-    decision was made in. The rolling regime gate reads the same bar, so a
-    trade the gate admitted is never reported under a regime it would block.
-    Returns keys of the form ``regime_<label>_trades`` /
-    ``regime_<label>_win_rate`` / ``regime_<label>_avg_return`` for each label
-    with at least one position.
-
-    Counts are positions, not ledger rows, so a ``--partial-exit`` position's
-    scale-out tranches do not inflate the bucket. Tranches are joined on the
-    same lot identity :func:`position_results` uses; a trade with
-    ``open_seq == 0`` has no lot identity and stays one position. Returns are
-    total return ``pnl / entry_cost``, so dividends count the same way they do
-    in ``hit_rate`` and ``avg_trade_return``; ``Trade.return_pct`` is
-    capital-only and would disagree in ``splits_only``/``none`` mode.
-    """
     if benchmark is None or benchmark.empty or not trades:
         return {}
     regimes = classify_regimes(benchmark)
@@ -1082,19 +824,6 @@ def compute_metrics(
     holdings_value: pd.Series | None = None,
     benchmark_marks: pd.Series | None = None,
 ) -> dict:
-    """Compute portfolio metrics from an equity curve and trade ledger.
-
-    ``risk_free_rate`` is an annual excess-return hurdle for Sharpe, Sortino,
-    PSR, and DSR. It does not credit interest on cash. Default ``0.0`` preserves
-    legacy zero-hurdle numbers. ``cagr`` stays bar-count annualized; see
-    ``calendar_cagr`` for wall-clock years. ``exposure`` is slot occupancy.
-
-    ``benchmark`` is the display curve, usually forward-filled onto the book's
-    calendar. ``benchmark_marks`` is the same series without the fill. Alpha
-    and beta need it: a filled gap reads as a 0% benchmark bar followed by a
-    multi-bar one, and :func:`_paired_returns` cannot see a gap that was
-    filled before it ran.
-    """
     daily = bar_returns(equity)
     paired_daily, paired_bench = _paired_returns(
         equity, benchmark if benchmark_marks is None else benchmark_marks
@@ -1144,9 +873,6 @@ def compute_metrics(
         "trade_count": position_count(trades),
         "invested_return": _invested_return(trades),
     }
-    # One trial cannot be deflated. A search reports DSR; missing dispersion
-    # is NaN rather than a silent 0.5. :func:`deflated_sharpe` still uses 0.5
-    # when the caller wants the Bailey placeholder.
     if n_trials > 1:
         metrics["dsr"] = _dsr(
             daily,
@@ -1174,14 +900,6 @@ def no_trades_result(
     warnings: list[str],
     selection: pd.DataFrame | None = None,
 ) -> BacktestResult:
-    """Build the flat, no-trade result every engine falls back to.
-
-    Reached whenever a run never opens a position: no candidate survived
-    selection, or the rolling window contained no bars at all. Equity is
-    initial capital held flat across ``calendar`` and the benchmark is
-    forward-filled onto the same index, so the result still renders and
-    compares like any other.
-    """
     equity = pd.Series(cfg.initial_capital, index=calendar, dtype=float)
     benchmark_aligned = benchmark.reindex(calendar, method="ffill").dropna()
     metrics = compute_metrics(

@@ -1,5 +1,3 @@
-"""CLI smoke tests — offline, no network."""
-
 from __future__ import annotations
 
 import io
@@ -162,12 +160,6 @@ def test_screen_auto_temp_report(tmp_path, monkeypatch):
 
 
 def test_screen_prints_the_table_before_it_renders_the_report(tmp_path, monkeypatch):
-    """The report costs rendering work the terminal need not wait on.
-
-    Checked by when the file appears rather than by timing: at the moment the
-    table is printed the report must still be unwritten, and it must be there
-    by the time the command returns.
-    """
     import screener.commands.screen as screen_mod
 
     report = tmp_path / "screen.html"
@@ -193,12 +185,6 @@ def test_screen_prints_the_table_before_it_renders_the_report(tmp_path, monkeypa
 
 
 def test_screen_refuses_a_strategy_mixed_with_a_criterion_as_usage_error():
-    """``-c momentum_12_1 -c ema`` must fail as a usage error, not a traceback.
-
-    Since the stage 6 flip ``momentum_12_1`` names a strategy, so it carries a
-    whole entry rule rather than a filter set; two rules do not intersect into
-    one rule.
-    """
     res = CliRunner().invoke(
         cli, ["screen", "-c", "momentum_12_1", "-c", "value", "-n", "2"]
     )
@@ -248,12 +234,6 @@ def test_screen_earnings_flag_enables_enrichment(monkeypatch):
 
 
 def test_screen_price_adjustment_flag_reaches_the_bar_scorer(monkeypatch):
-    """``screen --price-adjustment`` must set the same auto_adjust a backtest gets.
-
-    The flag is passed scan -> shape_scan_results -> apply_score ->
-    apply_bar_score, which resolves it to ``build_price_fetcher(auto_adjust=...)``
-    the same way the backtester does. Snapshot scorers never build a fetcher.
-    """
     index = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=300)
     close = pd.Series([100.0 * 1.002**i for i in range(300)], index=index)
     bars = pd.DataFrame(
@@ -435,14 +415,12 @@ def test_rolling_compare_flag_prints_fixed_and_reinvested_slot_comparison():
 
 
 def test_rolling_comparison_covers_every_performance_metric():
-    """The comparison columns live in the Performance table, not a 5-row digest."""
     fetcher, bars_a = _stub_env()
     runner = CliRunner()
 
     result = runner.invoke(cli, _rolling_argv(bars_a), obj=fetcher)
 
     assert result.exit_code == 0, result.output
-    # Metrics the old five-row comparison table left out.
     for label in (
         "Sortino (rf hurdle)",
         "Calmar",
@@ -464,7 +442,6 @@ def test_rolling_compares_sizing_rules_by_default():
 
 
 def test_rolling_report_carries_the_sizing_comparison(tmp_path):
-    """The HTML report must show the same two sizing columns as the table."""
     fetcher, bars_a = _stub_env()
     report = tmp_path / "rolling.html"
     runner = CliRunner()
@@ -479,8 +456,6 @@ def test_rolling_report_carries_the_sizing_comparison(tmp_path):
     html = report.read_text(encoding="utf-8")
     assert 'id="sizing-comparison-table"' in html
     assert "Equal slots vs reinvested slots" in html
-    # Both column headers, not just the section heading: a table rendered with
-    # one value column would still match the heading.
     for column in SIZING_COMPARISON_COLUMNS:
         assert f"<th>{column}</th>" in html
 
@@ -501,11 +476,6 @@ def test_rolling_compounding_is_on_by_default():
 
 
 def test_rolling_header_says_na_when_the_rule_ignores_compounding():
-    """reinvested_equal_slot never reads Portfolio.compounding.
-
-    Printing on/off for it labels a mode the run does not honour, so a reader
-    comparing two tear-sheets would conclude compounding had no effect.
-    """
     fetcher, bars_a = _stub_env()
     runner = CliRunner()
 
@@ -608,7 +578,6 @@ def test_csv_flag_emits_trade_ledger():
         "return_pct",
     ]:
         assert col in df.columns
-    # rank must preserve selection ordering (1, 2)
     assert sorted(df["rank"].tolist()) == list(range(1, len(df) + 1))
 
 
@@ -790,11 +759,6 @@ optimize:
 
 
 def test_optimize_grid_honours_the_compounding_flag(tmp_path, monkeypatch):
-    """The optimizer must be tunable against the same capital model as a run.
-
-    Without a flag here, a baseline pinned with ``backtest-rolling
-    --no-compounding`` could only be tuned against a compounded book.
-    """
     captured = {}
 
     def fake_grid_search(cfg, fetcher, parameter_grid, **kwargs):
@@ -821,13 +785,6 @@ def test_optimize_grid_honours_the_compounding_flag(tmp_path, monkeypatch):
 
 
 def test_backtest_commands_reject_a_hold_below_one():
-    """``--hold 0`` and ``--hold -5`` used to run as a silent one-bar hold.
-
-    ``hold_limit_idx = entry_idx + cfg.hold`` and no exit check runs before
-    ``entry_idx + 1``, so every value at or below 1 collapsed to the same
-    trade. Nothing reads 0 as a "no time exit" sentinel, so both values are
-    user error and must fail at parse time on both commands.
-    """
     fetcher, bars_a = _stub_env()
     runner = CliRunner()
     as_of = bars_a.index[39].date().isoformat()
@@ -892,14 +849,6 @@ def test_backtest_historical_accepts_the_lowest_valid_hold():
 
 
 def test_candidates_help_does_not_claim_the_screen_gives_the_same_answer():
-    """The two paths run the same rule but report different signal bars.
-
-    ``_build_rolling_candidate_matrices`` is called with
-    ``require_next_bar=True`` from a backtest and ``False`` from a screen, so
-    against live data the backtest answers for the newest bar that HAS a next
-    bar to fill on - one behind the screen. The old help called them "the same
-    answer", which is only true on a closed window.
-    """
     res = CliRunner().invoke(cli, ["backtest-rolling", "--help"])
     assert res.exit_code == 0
     help_text = " ".join(res.output.split())

@@ -1,17 +1,3 @@
-"""``backtest-monte-carlo``: a rolling backtest plus a bootstrap of its risk.
-
-A single backtest is one draw from the distribution of outcomes the strategy
-could have produced. This command runs the same rolling simulation as
-``backtest-rolling`` (identical flags, identical engine), then resamples the
-resulting equity curve in blocks to answer what a *typical* and a *bad* run of
-the same strategy look like: the 5th-percentile return, the drawdown
-percentiles, and the odds of ending in profit or at half the starting capital.
-
-The equity curve is the thing resampled, not the trade list, because a rolling
-run holds ``--top`` positions at once. See ``EquityMonteCarloResult`` for why
-chaining overlapping trades would misstate the drawdown.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -28,10 +14,6 @@ from screener.backtester.workflow import BacktestRequest, resolve_backtest_run
 
 __all__ = ["backtest_monte_carlo"]
 
-# The engine states its bounds in terms of its own argument names, and every
-# message it raises starts with the name it rejected. Swapping that prefix for
-# the flag that carries it is the whole translation, so the bounds themselves
-# live in one place instead of being restated here.
 _FLAG_FOR_FIELD = {
     "iterations": "--iterations",
     "block": "--block",
@@ -121,8 +103,6 @@ def backtest_monte_carlo(**params: Any) -> None:
     keep_paths = params.pop("mc_keep_paths")
     json_path = params.pop("json_path")
 
-    # Checked before the backtest, not inside the simulation: the rolling run
-    # takes minutes, and a bad flag must not surface as a traceback after it.
     try:
         validate_equity_monte_carlo_flags(
             iterations=iterations,
@@ -157,10 +137,6 @@ def backtest_monte_carlo(**params: Any) -> None:
         end_date=run.end_date,
         fundamental_fetcher=run.fundamental_fetcher,
     )
-    # Whether the block fits, and whether the curve is resampleable at all,
-    # can only be known once the run has produced it. Raised as a plain error
-    # rather than a usage error: the flags were legal, and a usage dump after
-    # a multi-minute backtest buries the one line that says what to change.
     try:
         mc, mc_paths = simulate_equity_monte_carlo_paths(
             result.equity_curve,
@@ -172,8 +148,6 @@ def backtest_monte_carlo(**params: Any) -> None:
         )
     except ValueError as exc:
         raise click.ClickException(_flag_message(exc)) from exc
-    # Merge into the run's own metrics so the terminal table and the tear-sheet
-    # show the realized run and its bootstrap side by side, in one place.
     result.metrics.update(equity_monte_carlo_metrics(mc))
 
     generated_report = resolve_report_path(

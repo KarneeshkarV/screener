@@ -1,5 +1,3 @@
-"""Unit tests for the Ang-Hodrick-Xing-Zhang low-volatility strategy."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -17,7 +15,6 @@ _INDEX = pd.bdate_range("2022-01-03", periods=_N)
 
 
 def _noisy_trend(start: float, daily_growth: float, noise: float, volume: float):
-    """Deterministic drift + a fixed sawtooth wiggle controlling realized vol."""
     drift = start * (1.0 + daily_growth) ** np.arange(_N)
     wiggle = noise * start * np.sin(np.arange(_N))
     close = pd.Series(drift + wiggle, index=_INDEX)
@@ -54,8 +51,6 @@ def test_realized_vol_is_causal_and_ordered() -> None:
 
 
 def test_low_vol_selects_calmest_over_liquidity() -> None:
-    # CALM has the smallest wiggle (lowest realized vol) but the LOWEST volume;
-    # a dollar-volume ranker would skip it. The factor ranker must pick it.
     data = {
         "CALM": _noisy_trend(50.0, 0.0008, noise=0.002, volume=5_000.0),
         "CHOPPY": _noisy_trend(50.0, 0.0008, noise=0.05, volume=900_000.0),

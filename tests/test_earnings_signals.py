@@ -1,13 +1,3 @@
-"""Behavioral tests for earnings-backtest signals, engine, CLI, and PEAD.
-
-Covers the price-momentum / volume-surge / analyst / IV sentiment scorers and
-their hand-computed thresholds, symmetric bit-identical slippage, entry/exit
-bar selection, the drift and PEAD engines' event loop, and summary statistics
-(profit factor, Sharpe, holding-day edge cases). All offline and deterministic:
-every provider / fetcher / earnings source is monkeypatched and CLI paths use
-click's CliRunner.
-"""
-
 from __future__ import annotations
 
 import io
@@ -39,7 +29,6 @@ from screener.earnings_backtest.strategies import (
     volume_surge,
 )
 
-# Anchor synthetic data to today so the years-cutoff filter never bites.
 IDX = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=60)
 
 
@@ -71,20 +60,13 @@ def _event(ticker: str, ed: date, surprise: float = 10.0) -> dict:
     }
 
 
-# ── execution slippage ───────────────────────────────────────────────────
-
-
 def test_apply_slippage_is_symmetric_and_bit_identical():
     from screener.backtester.slippage import fixed_bps_round_trip
 
     entry, exit_ = fixed_bps_round_trip(100.0, 110.0, 5.0)
     assert entry == 100.0 * (1 + 5 / 10_000)
     assert exit_ == 110.0 * (1 - 5 / 10_000)
-    # bps=0 is a pure passthrough.
     assert fixed_bps_round_trip(100.0, 110.0, 0.0) == (100.0, 110.0)
-
-
-# ── strategies.py ────────────────────────────────────────────────────────
 
 
 def test_price_momentum_insufficient_total_bars():
@@ -95,7 +77,6 @@ def test_price_momentum_insufficient_total_bars():
 
 
 def test_price_momentum_insufficient_signal_bars():
-    # 60 bars total (passes first guard) but as_of cuts to < 21 bars.
     res = price_momentum("AAA", IDX[59], _bars(), as_of_date=IDX[10])
     assert res.details["reason"] == "insufficient_data"
 
@@ -124,13 +105,11 @@ def test_volume_surge_zero_avg_volume():
 
 
 def test_volume_surge_surge_and_partial_credit():
-    # Spike on last bar -> ratio >= surge_factor -> score path.
     bars = _bars()
     bars.iat[-1, bars.columns.get_loc("volume")] = 100_000.0
     surged = volume_surge("AAA", IDX[59], bars)
     assert surged.score > 0.5
 
-    # Flat volume -> ratio ~1 < surge_factor 1.5 -> partial-credit branch.
     flat = volume_surge("AAA", IDX[59], _bars())
     assert 0.0 < flat.score < 0.5
 
@@ -150,7 +129,7 @@ def test_analyst_sentiment_positive_net():
 def test_iv_sentiment_no_data_is_neutral():
     res = iv_sentiment("AAA", IDX[59], None, threshold=0.5)
     assert res.score == 0.5
-    assert res.passed is True  # threshold <= 0.5
+    assert res.passed is True
     assert res.details["reason"] == "no_options_data"
 
 
@@ -161,13 +140,11 @@ def test_iv_sentiment_bullish_low_pc_high_iv():
 
 
 def test_iv_sentiment_mid_pc_moderate_iv():
-    # 0.7 <= pc < 1.0 branch and 20 <= iv < 50 branch.
     res = iv_sentiment("AAA", IDX[59], {"pc_ratio": 0.85, "median_iv": 35.0})
     assert 0.0 < res.score < 1.0
 
 
 def test_iv_sentiment_bearish_high_pc_low_iv():
-    # pc >= 1.0 branch and iv < 20 branch (bearish relative to the bullish case).
     res = iv_sentiment("AAA", IDX[59], {"pc_ratio": 1.5, "median_iv": 10.0})
     bullish = iv_sentiment("AAA", IDX[59], {"pc_ratio": 0.5, "median_iv": 60.0})
     assert res.score < bullish.score
@@ -179,7 +156,6 @@ def test_iv_sentiment_nan_iv_uses_neutral():
 
 
 def test_iv_sentiment_missing_median_iv_key():
-    # median_iv defaults to NaN when absent.
     res = iv_sentiment("AAA", IDX[59], {"pc_ratio": 0.5})
     assert res.details["median_iv_pct"] is None
 
@@ -187,11 +163,10 @@ def test_iv_sentiment_missing_median_iv_key():
 def test_combined_score_skips_unknown_and_neutral_iv():
     scores = {
         "price_momentum": 1.0,
-        "iv_sentiment": 0.5,  # neutral skip
-        "not_a_strategy": 0.9,  # not in weights -> skipped
+        "iv_sentiment": 0.5,
+        "not_a_strategy": 0.9,
     }
     out = combined_score(scores)
-    # Only price_momentum contributes -> weighted avg == its score.
     assert out == 1.0
 
 
@@ -202,9 +177,6 @@ def test_combined_score_empty_returns_zero():
 def test_signal_result_is_frozen_dataclass():
     sr = SignalResult("AAA", IDX[0], "x", 0.5, True, {})
     assert sr.ticker == "AAA"
-
-
-# ── engine.py ────────────────────────────────────────────────────────────
 
 
 def test_resolve_strategies_variants():
@@ -229,7 +201,6 @@ def test_find_entry_exit_no_bar_on_or_before():
 
 def test_find_entry_exit_exit_idx_below_days_before():
     bars = _bars()
-    # earnings on the first bar -> exit_idx 0 < days_before -> (None, None)
     assert _find_entry_exit(bars, bars.index[0], 2) == (None, None)
 
 
@@ -282,7 +253,6 @@ def test_run_backtest_skips_ticker_without_price_data(monkeypatch):
         "collect_earnings_events",
         lambda *a, **kw: _events([_event("AAA", ed), _event("ZZZ", ed)]),
     )
-    # ZZZ has empty frame -> filtered out by the engine's non-empty keep.
     monkeypatch.setattr(
         engine_module,
         "fetch_price_data",
@@ -293,7 +263,6 @@ def test_run_backtest_skips_ticker_without_price_data(monkeypatch):
 
 
 def test_run_backtest_skips_event_without_entry_exit(monkeypatch):
-    # Earnings on the very first bar -> _find_entry_exit returns (None, None).
     ed = IDX[0].date()
     monkeypatch.setattr(
         engine_module,
@@ -326,7 +295,6 @@ def test_run_backtest_single_strategy_in_scores(monkeypatch):
 
 
 def test_run_backtest_uses_live_snapshots_when_pit_safe(monkeypatch):
-    """Force the current-snapshot path (analyst + iv) by allowing today entries."""
     ed = IDX[30].date()
     monkeypatch.setattr(
         engine_module,
@@ -336,7 +304,6 @@ def test_run_backtest_uses_live_snapshots_when_pit_safe(monkeypatch):
     monkeypatch.setattr(
         engine_module, "fetch_price_data", lambda *a, **kw: {"AAA": _bars()}
     )
-    # Make every entry date "current" so the live-snapshot branch executes.
     monkeypatch.setattr(engine_module, "_can_use_current_snapshot", lambda d: True)
 
     analyst_calls = {"n": 0}
@@ -362,13 +329,10 @@ def test_run_backtest_uses_live_snapshots_when_pit_safe(monkeypatch):
         "analyst_sentiment",
         "iv_sentiment",
     }
-    assert analyst_calls["n"] == 1  # cached: fetched once
+    assert analyst_calls["n"] == 1
 
 
 def test_run_backtest_single_strategy_skipped_falls_back_to_combined(monkeypatch):
-    # strategy is a single (valid) strategy, but for a historical entry the
-    # analyst snapshot is skipped -> scores is empty -> strategy not in scores
-    # -> the final `else: combined_score(scores)` fallback runs (engine line 211).
     ed = IDX[30].date()
     monkeypatch.setattr(
         engine_module,
@@ -378,14 +342,13 @@ def test_run_backtest_single_strategy_skipped_falls_back_to_combined(monkeypatch
     monkeypatch.setattr(
         engine_module, "fetch_price_data", lambda *a, **kw: {"AAA": _bars()}
     )
-    # Historical entry -> analyst_sentiment branch is skipped (not PIT-safe).
     monkeypatch.setattr(engine_module, "_can_use_current_snapshot", lambda d: False)
     trades = run_earnings_backtest(
         "us", tickers=["AAA"], strategy="analyst_sentiment", min_score=0.0
     )
     assert len(trades) == 1
     assert trades[0].details["scores"] == {}
-    assert trades[0].score == 0.0  # combined_score of empty
+    assert trades[0].score == 0.0
 
 
 def test_compute_summary_empty_trades():
@@ -430,7 +393,6 @@ def test_compute_summary_profit_factor_inf_all_winners():
 
 
 def test_compute_summary_zero_holding_days_branch():
-    # entry == exit -> avg_holding == 0 -> sharpe annualization guards hit.
     same = date(2024, 1, 1)
     trades = [
         _trade(1.0, entry=same, exit_=same),
@@ -438,9 +400,6 @@ def test_compute_summary_zero_holding_days_branch():
     ]
     s = compute_backtest_summary(trades, strategy="x")
     assert s["avg_holding_days"] == 0.0
-
-
-# ── pead.py (remaining gaps: 71, 133, 144, 205-206) ──────────────────────
 
 
 def test_pead_loads_universe_when_no_tickers(monkeypatch):
@@ -459,7 +418,6 @@ def test_pead_loads_universe_when_no_tickers(monkeypatch):
 
 
 def test_pead_skips_event_with_no_post_bars(monkeypatch):
-    # Earnings on the very last bar -> no bars strictly after -> skipped (line 133).
     ed = IDX[-1].date()
     monkeypatch.setattr(
         pead_module,
@@ -478,7 +436,6 @@ def test_pead_skips_event_with_no_post_bars(monkeypatch):
 def test_pead_skips_non_positive_entry_price(monkeypatch):
     ed = IDX[9].date()
     bars = _bars()
-    # Force the next-open entry bar to <= 0 (line 144 branch).
     bars.iat[10, bars.columns.get_loc("open")] = 0.0
     monkeypatch.setattr(
         pead_module,
@@ -493,7 +450,6 @@ def test_pead_skips_non_positive_entry_price(monkeypatch):
 
 
 def test_pead_surprise_quintiles_qcut_value_error(monkeypatch):
-    # qcut raising ValueError -> early empty return (lines 205-206).
     def boom(*a, **kw):
         raise ValueError("forced")
 
@@ -513,9 +469,6 @@ def test_pead_surprise_quintiles_qcut_value_error(monkeypatch):
         for i in range(6)
     ]
     assert pead_module.surprise_quintiles(trades) == {}
-
-
-# ── cli.py (earnings-backtest + earnings-pead rich/csv/no-trade paths) ────
 
 
 def _patch_backtest(monkeypatch, trades):
@@ -567,7 +520,6 @@ def test_cli_earnings_backtest_rich_summary_and_table(monkeypatch):
 
 
 def test_cli_earnings_backtest_summary_without_taken(monkeypatch):
-    # All trades fail the filter -> summary prints but trade table is skipped.
     _patch_backtest(monkeypatch, [_cli_trade(5.0, passed=False)])
     res = CliRunner().invoke(
         cli, ["earnings-backtest", "--tickers", "AAA"], catch_exceptions=False
@@ -596,7 +548,6 @@ def test_cli_earnings_backtest_csv(monkeypatch):
 
 
 def test_cli_earnings_pead_quintiles_table(monkeypatch):
-    # Enough trades with surprise dispersion -> quintile table renders.
     ed = IDX[9].date()
     events = _events([_event("S%d" % i, ed, float(i * 3 + 6)) for i in range(8)])
     monkeypatch.setattr(pead_module, "collect_earnings_events", lambda *a, **kw: events)
@@ -613,5 +564,4 @@ def test_cli_earnings_pead_quintiles_table(monkeypatch):
 
 
 def test_print_pead_quintiles_empty_is_noop():
-    # Directly exercise the early-return on empty quintiles.
     cli_module._print_pead_quintiles({})

@@ -1,5 +1,3 @@
-"""Shared backtest result-view tests."""
-
 from screener.backtester.metrics import (
     SIZING_COMPARISON_COLUMNS,
     result_view,
@@ -8,7 +6,6 @@ from screener.backtester.metrics import (
 
 
 def test_result_view_omits_the_deflated_sharpe_row_when_it_was_not_deflated():
-    """A single-trial run reports no DSR key, so the table shows no DSR row."""
     view = result_view({"sharpe": 1.082, "psr": 0.9841})
 
     assert [row.label for row in view] == [
@@ -18,7 +15,6 @@ def test_result_view_omits_the_deflated_sharpe_row_when_it_was_not_deflated():
 
 
 def test_result_view_renders_the_deflated_sharpe_with_its_trial_count():
-    """When a search deflated it, the row appears with the count it used."""
     view = result_view(
         {"sharpe": 1.082, "psr": 0.9841, "dsr": 0.7412, "dsr_trials": 48}
     )
@@ -66,7 +62,6 @@ def test_result_view_includes_new_metrics_without_renderer_configuration():
 
 
 def test_sizing_comparison_covers_every_metric_in_result_view_order():
-    """The comparison must not show a narrower picture than a single run does."""
     fixed = {
         "starting_equity": 100_000.0,
         "final_equity": 110_000.0,

@@ -75,7 +75,7 @@ def test_panel_schema_covers_all_expression_fields():
 def test_point_in_time_join_never_backfills_future_rows():
     index = pd.bdate_range("2026-07-01", periods=6)
     bars = make_bars(start="2026-07-01", n=6)
-    bars["pcr"] = 0.9  # injected fallback before canonical coverage begins
+    bars["pcr"] = 0.9
     panel = pd.DataFrame(
         [
             {"as_of": index[2], "SYMBOL": "AAPL", "pcr": 0.7, "iv_rank": 20},
@@ -96,7 +96,6 @@ def test_point_in_time_join_never_backfills_future_rows():
     assert joined.loc[index[4], "pcr"] == 1.2
     assert result.covered_symbols == ("NASDAQ:AAPL",)
 
-    # Adding a future observation cannot alter any prior joined value.
     future = pd.concat(
         [
             panel,

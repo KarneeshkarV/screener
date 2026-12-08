@@ -1,15 +1,3 @@
-"""The snapshot scorers ported to bars: RSI, relative volume and Perf.Y.
-
-These three used to read a TradingView snapshot column, which carries only
-today's value and so cannot be replayed through history. Computing them from
-bars is what lets one number serve both the screen and the backtest.
-
-The tests below pin the two things the port has to get right: the *unit* must
-match what the vendor column reported, because the snapshot scorers compare
-against thresholds calibrated in those units, and the value at bar ``t`` must
-not move when later bars change.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -71,7 +59,6 @@ class TestUnits:
 
         got = relative_volume_10d(volume)
 
-        # Window mean = (9 * 1000 + 2000) / 10 = 1100, so 2000 / 1100.
         assert got.iloc[-1] == pytest.approx(2_000.0 / 1_100.0)
 
     def test_perf_y_is_a_percent_not_a_fraction(self):
@@ -118,8 +105,6 @@ class TestRegistration:
 
         assert spec.aux_column == aux_column
         assert spec.required_lookback == lookback
-        # These three are *inputs* to a shaped score, not levels that make a
-        # name tradeable, so none of them declares an eligibility floor.
         assert spec.eligible_above is None
 
     @pytest.mark.parametrize("name", ["rsi_14", "relative_volume_10d", "perf_y"])

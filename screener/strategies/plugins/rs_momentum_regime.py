@@ -1,5 +1,3 @@
-"""Relative-strength momentum regime: RS trending up while price is above its 200-EMA."""
-
 from __future__ import annotations
 
 import pandas as pd
@@ -19,7 +17,6 @@ def _prepare_rs_momentum_regime(ctx: PrepareCtx) -> dict[str, pd.DataFrame]:
         )
         return ctx.bars_by_tv
 
-    # Bars are indexed by date (no "date" column), so align on the index.
     benchmark_close = benchmark_bars["close"]
 
     prepared: dict[str, pd.DataFrame] = {}

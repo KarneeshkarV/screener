@@ -1,9 +1,3 @@
-"""Parabolic SAR (Stop and Reverse) indicator, Wilder's recursion.
-
-Matches TA-Lib ``SAR`` and ``pandas_ta_classic.psar``. Pine ``ta.sar`` tests
-the reversal before the two-bar clamp, so it can flip a bar earlier or later.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -17,14 +11,6 @@ END_AF = 0.2
 
 @indicator("sar")
 def sar(high: np.ndarray, low: np.ndarray, close: np.ndarray) -> np.ndarray:
-    """Parabolic SAR over one series each, or a ``(bars, symbols)`` panel of them.
-
-    The recursion cannot be vectorised along time, but it is independent across
-    symbols, so the panel form runs the loop over *bars* only. The two forms
-    agree exactly, which ``tests/test_bar_column_panel.py`` pins; they are
-    written out separately because a row of numpy work per bar is worth it for
-    a panel and several times too expensive for a lone series.
-    """
     if np.ndim(close) > 1:
         return _sar_panel(high, low, close)
     n_len = len(close)
@@ -58,7 +44,6 @@ def sar(high: np.ndarray, low: np.ndarray, close: np.ndarray) -> np.ndarray:
             ep[i] = max(high[i], ep[i - 1]) if trend[i] != 1 else high[i]
 
         if abs(trend[i]) == 1:
-            # A reversal restarts the recursion from the old extreme point.
             calc_sar[i] = ep[i - 1]
             real_sar[i] = ep[i - 1]
             af[i] = INITIAL_AF
@@ -73,15 +58,6 @@ def sar(high: np.ndarray, low: np.ndarray, close: np.ndarray) -> np.ndarray:
 
 
 def _sar_panel(high: np.ndarray, low: np.ndarray, close: np.ndarray) -> np.ndarray:
-    """:func:`sar` over a ``(bars, symbols)`` panel.
-
-    Each column starts at its own first observed bar, not at row 0: a panel
-    holds symbols whose histories begin on different dates, so the shorter ones
-    arrive padded with leading NaN, and starting where the data starts is what
-    gives such a column exactly what its own frame would have given. Rows
-    outside a column's history stay 0, as the bars before the seed are in the
-    one-series form.
-    """
     high = np.asarray(high, dtype=np.float64)
     low = np.asarray(low, dtype=np.float64)
     close = np.asarray(close, dtype=np.float64)
@@ -101,8 +77,6 @@ def _sar_panel(high: np.ndarray, low: np.ndarray, close: np.ndarray) -> np.ndarr
     first_bar = np.argmax(observed, axis=0)
 
     for i in range(1, n_len):
-        # The second bar of a column seeds its trend; the third onwards runs
-        # the recursion.
         seeding = has_bars & (first_bar == i - 1)
         running = has_bars & (first_bar <= i - 2)
         rising = close[i] > close[i - 1]
@@ -125,7 +99,6 @@ def _sar_panel(high: np.ndarray, low: np.ndarray, close: np.ndarray) -> np.ndarr
                 np.where(step_trend != 1, np.maximum(high[i], ep[i - 1]), high[i]),
             )
             reversing = np.abs(step_trend) == 1
-            # A reversal restarts the recursion from the old extreme point.
             step_sar = np.where(reversing, ep[i - 1], step_sar)
             step_af = np.where(
                 reversing,

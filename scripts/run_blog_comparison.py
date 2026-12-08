@@ -35,7 +35,6 @@ STRATEGIES = (
 
 
 def run_blog_comparison(years: list[int]) -> None:
-    """Preserve histories and membership, and compare fixed rule parameters."""
     base = ROOT / "reports/blog_momentum"
     for year in years:
         out = base / f"window_{year}y"

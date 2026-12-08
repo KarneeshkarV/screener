@@ -1,10 +1,3 @@
-"""Scanner behaviour that is specific to bar-derived scorers.
-
-Two regressions are pinned here: ``--refresh`` must reach the bar cache, not
-only the TradingView snapshot fetch, and the over-fetch that widens the field
-for scoring must stay small when every extra row costs a price download.
-"""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -37,7 +30,6 @@ def _scan_frame() -> pd.DataFrame:
 
 
 def _run_scan(monkeypatch, *, refresh: bool, strict: bool = False) -> dict[str, object]:
-    """Drive ``scan`` with the network seams faked; return what scoring saw."""
     captured: dict[str, object] = {}
 
     def fake_fetch(
@@ -105,7 +97,6 @@ def test_scan_strict_refresh_reaches_the_bar_score_not_only_tradingview(monkeypa
 
 
 def test_scan_strict_without_refresh_still_forwards_strict_to_scoring(monkeypatch):
-    """strict without refresh still reaches scoring so the fetcher can no-op it."""
     captured = _run_scan(monkeypatch, refresh=False, strict=True)
 
     assert captured["snapshot_strict"] is True
@@ -188,8 +179,6 @@ def test_bar_derived_scorer_over_fetches_far_less_than_a_snapshot_scorer():
     bars = _plan_limit(BAR_SCORER, limit=limit, order_by=OUTPUT_SCORE_COLUMN)
     snapshot = _plan_limit(SNAPSHOT_SCORER, limit=limit, order_by=OUTPUT_SCORE_COLUMN)
 
-    # Each bar-path row is one price download, so the field is only wide
-    # enough to survive the eligibility floor, price-fetch outages, and dedupe.
     assert bars == 250
     assert snapshot == 500
     assert bars > limit
@@ -250,7 +239,6 @@ def test_score_scan_ranks_all_vendor_matches_across_pages(monkeypatch):
 
 
 def test_raw_aux_column_is_hidden_unless_detail(monkeypatch):
-    """``mom_12_1`` is a diagnostic; the default table already has setup_score."""
 
     def fake_apply_score(
         df: pd.DataFrame,

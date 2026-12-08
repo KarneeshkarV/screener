@@ -1,5 +1,3 @@
-"""Publish compact backtest tables and a PR-ready result digest, without price data."""
-
 from __future__ import annotations
 
 import json
@@ -12,7 +10,6 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def export_blog_comparison() -> Path:
-    """Save all available study metrics and matched reference differences."""
     base = ROOT / "reports/blog_momentum"
     rows = []
     for path in sorted(base.glob("*/summary.json")):

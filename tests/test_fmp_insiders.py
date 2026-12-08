@@ -23,8 +23,6 @@ def _txn(
     transaction_type: str | None = None,
 ) -> dict:
     date = (pd.Timestamp.now().normalize() - pd.Timedelta(days=days_ago)).date()
-    # Default to a genuine open-market purchase/sale so existing tests keep
-    # exercising the buy/sell paths under the stricter transactionType logic.
     if transaction_type is None:
         transaction_type = "P-Purchase" if disposition == "A" else "S-Sale"
     return {
@@ -70,8 +68,6 @@ def test_aggregate_returns_none_when_no_dated_rows():
 
 
 def test_aggregate_excludes_awards_and_non_purchase_acquisitions():
-    # An "A" acquisition that is an Award/Gift/Option-exercise must NOT count
-    # as a buy — only P-Purchase rows are genuine open-market buys.
     agg = _aggregate_fmp_transactions(
         [
             _txn(5, "A", 5000, transaction_type="A-Award"),
@@ -90,8 +86,6 @@ def test_aggregate_excludes_awards_and_non_purchase_acquisitions():
 
 
 def test_aggregate_excludes_non_sale_dispositions_and_handles_missing_type():
-    # An "D" disposition that is not an S-Sale (e.g. F-Payment of Exercise)
-    # must not count as a sell; a missing transactionType is skipped, not raised.
     agg = _aggregate_fmp_transactions(
         [
             _txn(5, "D", 4000, transaction_type="F-Payment of Exercise"),
@@ -175,7 +169,6 @@ def test_fetch_fmp_warns_when_page_cap_may_truncate(monkeypatch, tmp_path, caplo
 
     assert out is not None
     assert "may be truncated at 10 pages" in caplog.text
-    # Truncation is surfaced to callers as a flagged field, not just a log.
     assert out["fmp_truncated"] is True
 
 
@@ -205,7 +198,6 @@ def test_fetch_fmp_stops_after_out_of_window_page(monkeypatch, tmp_path):
 
 
 def test_tv_to_yf_bse_maps_to_bo_not_ns():
-    """BSE-prefixed tickers must resolve to .BO, not the old insiders .NS bug."""
     assert tv_to_yf("BSE:TCS", "india") == "TCS.BO"
 
 
@@ -232,13 +224,9 @@ def test_tv_to_yf_lowercases_input():
 def test_us_filter_prefers_fmp_and_falls_back_to_yfinance():
     df = pd.DataFrame(
         [
-            # FMP positive -> kept on FMP signal
             {"name": "AAA", "fmp_net_shares_6m": 500.0, "yf_net_shares_6m": -10.0},
-            # FMP negative -> dropped despite positive yfinance
             {"name": "BBB", "fmp_net_shares_6m": -100.0, "yf_net_shares_6m": 50.0},
-            # FMP missing -> falls back to yfinance (positive -> kept)
             {"name": "CCC", "fmp_net_shares_6m": None, "yf_net_shares_6m": 20.0},
-            # FMP zero is no signal -> falls back to yfinance (positive -> kept)
             {"name": "DDD", "fmp_net_shares_6m": 0.0, "yf_net_shares_6m": 30.0},
         ]
     )
@@ -272,6 +260,5 @@ def test_screener_in_scrape_maps_tv_underscore_and_404_spares_breaker(
     )
 
     assert out is None
-    # One request, to screener.in's real slug; a 404 is a miss, not an outage.
     assert urls == ["https://www.screener.in/company/BAJAJ-AUTO/"]
     assert resilience.get_breaker("screener-in")._failures == 0

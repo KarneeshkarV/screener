@@ -1,5 +1,3 @@
-"""Registry completeness and per-criterion ranking philosophy tests."""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -23,10 +21,6 @@ from screener.vendor_columns import DIVIDEND_YIELD_COLUMN
 
 
 def test_every_criterion_has_a_scorer() -> None:
-    # ``-c`` accepts a TradingView criterion name or a strategy alias, so a
-    # bar scorer may be registered against a strategy that has no vendor
-    # filter set at all (``ha_momentum``). The reverse stays strict: a
-    # criterion with no scorer cannot be ranked.
     from screener.strategies.spec import discover_plugins
     from screener.strategies.spec import registry as strategy_registry
 
@@ -153,8 +147,6 @@ def test_breakout_ranks_closer_to_52w_high() -> None:
 
 
 def test_composite_value_quality_average() -> None:
-    # Two rows identical on liquidity; CHEAP has better PE, QUAL has better ROE/DE.
-    # Blended scorer should produce a finite score for both.
     df = pd.DataFrame(
         [
             {
@@ -189,8 +181,6 @@ def test_composite_value_quality_average() -> None:
 
 
 def test_negative_debt_to_equity_does_not_win_low_debt_rank() -> None:
-    # Negative D/E means negative shareholder equity, not a pristine balance
-    # sheet — it must not outrank a genuinely low-debt name.
     df = pd.DataFrame(
         [
             {
@@ -259,9 +249,6 @@ def test_zero_debt_still_earns_top_low_debt_rank() -> None:
 
 
 def test_missing_rvol_is_not_ranked_below_the_worst_observed_rvol() -> None:
-    # Partial RVOL coverage: the row without RVOL falls back to change energy
-    # rather than being pushed under the lowest actual RVOL in the frame, which
-    # is what the old frame-level ``percentile(rvol)`` switch did.
     def _row(name: str, rvol: float, change: float) -> dict[str, object]:
         return {
             "name": name,
@@ -325,8 +312,6 @@ def test_full_rvol_coverage_still_ranks_by_rvol() -> None:
 
 
 def test_momentum_value_ignores_unrelated_extra_columns() -> None:
-    # EMA100 is declared by the scorer, so adding columns from another
-    # criterion must not change the momentum_value ranking recipe.
     rows = [
         {
             "name": "A",
@@ -379,7 +364,6 @@ def test_resolve_scorer_non_strict_falls_back_to_default() -> None:
         resolve_scorer(["definitely_not_a_criterion"])
     spec = resolve_scorer(["definitely_not_a_criterion"], strict=False)
     assert spec.name == DEFAULT_SCORER_NAME
-    # A valid name still resolves normally in non-strict mode.
     assert resolve_scorer(["value"], strict=False).name == "value"
 
 
@@ -409,9 +393,6 @@ def test_negative_pe_does_not_win_value_rank() -> None:
 
 
 def test_momentum_12_1_is_bar_derived_not_a_snapshot_recipe() -> None:
-    # The 12-1 recipe moved to the shared price-only layer so the screen and
-    # the backtest report one number; see tests/test_score_unification.py for
-    # the parity check. Nothing here may read TradingView's Perf.* snapshot.
     spec = get_scorer("momentum_12_1")
     assert spec.bar_score is not None
     assert spec.columns == ()
@@ -469,9 +450,6 @@ _AS_OF = datetime(2026, 8, 1, 12, 0, tzinfo=UTC)
 
 
 def test_screen_sorted_by_a_column_never_resolves_a_scorer(monkeypatch) -> None:
-    # `--sort volume` computes no score at all, so a scoring refusal must not
-    # fire: the run has no ranking recipe to refuse. Both names here are
-    # filters-only criteria, which is what makes combining them legal.
     captured: dict[str, object] = {}
 
     def fake_scan(**kwargs: object) -> tuple[int, pd.DataFrame, datetime]:
@@ -492,11 +470,6 @@ def test_screen_sorted_by_a_column_never_resolves_a_scorer(monkeypatch) -> None:
 def test_screen_refuses_a_strategy_alias_combined_with_a_filter_criterion(
     monkeypatch, order_by
 ) -> None:
-    # Since the stage 6 flip, ``momentum_12_1`` names a strategy: a whole entry
-    # rule, not a filter set. Two rules do not intersect into one rule, so the
-    # combination is refused before anything runs - and unlike the older
-    # scorer-blend refusal it does not depend on --sort, because the objection
-    # is to the rule, not to the ranking.
     def unexpected_scan(**kwargs: object) -> tuple[int, pd.DataFrame]:
         raise AssertionError("scan must not run once the combination is refused")
 
@@ -509,9 +482,6 @@ def test_screen_refuses_a_strategy_alias_combined_with_a_filter_criterion(
 
 
 def test_apply_score_on_an_empty_frame_returns_an_empty_scored_frame() -> None:
-    # A bar-derived spec must behave like every snapshot spec here: with no
-    # rows there is no price history to resolve, so the missing `market` is
-    # not yet an error.
     for spec in (get_scorer("momentum_12_1"), get_scorer("value")):
         scored = apply_score(pd.DataFrame(), spec)
         assert scored.empty

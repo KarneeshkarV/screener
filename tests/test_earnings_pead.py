@@ -1,5 +1,3 @@
-"""Tests for the PEAD (post-earnings-announcement drift) backtest."""
-
 from __future__ import annotations
 
 from datetime import date, timedelta
@@ -26,12 +24,10 @@ EVENT_COLUMNS = [
     "surprise_pct",
 ]
 
-# Anchor synthetic data to today so the years-based cutoff never bites.
 IDX = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=60)
 
 
 def _frame(idx: pd.DatetimeIndex) -> pd.DataFrame:
-    """Deterministic bars: open[i] = 100 + i, close[i] = open[i] + 1."""
     opens = [100.0 + i for i in range(len(idx))]
     closes = [o + 1.0 for o in opens]
     return pd.DataFrame(
@@ -87,16 +83,13 @@ def _run(
     return run_pead_backtest(**defaults)
 
 
-# ── Engine ───────────────────────────────────────────────────────────────
-
-
 def test_pead_filters_by_surprise_and_enters_next_open(monkeypatch):
     ed = IDX[9].date()
     events = _events(
         [
-            _event("AAA", ed, 10.0),  # taken
-            _event("BBB", ed, 2.0),  # below threshold
-            _event("CCC", ed, None),  # no surprise data
+            _event("AAA", ed, 10.0),
+            _event("BBB", ed, 2.0),
+            _event("CCC", ed, None),
         ]
     )
     data = {t: _frame(IDX) for t in ("AAA", "BBB", "CCC")}
@@ -105,8 +98,6 @@ def test_pead_filters_by_surprise_and_enters_next_open(monkeypatch):
     assert [t.ticker for t in trades] == ["AAA"]
     trade = trades[0]
     assert trade.earnings_date == ed
-    # Entry at the open of the next trading day; exit at the close 5
-    # sessions later (entry day counts as day 1).
     assert trade.entry_date == IDX[10].date()
     assert trade.exit_date == IDX[14].date()
     assert trade.entry_price == pytest.approx(110.0)
@@ -130,7 +121,7 @@ def test_pead_weekend_announcement_enters_next_trading_day(monkeypatch):
 
 
 def test_pead_skips_incomplete_drift_window(monkeypatch):
-    ed = IDX[-3].date()  # only two bars left after the announcement
+    ed = IDX[-3].date()
     events = _events([_event("AAA", ed, 50.0)])
     trades = _run(monkeypatch, events, {"AAA": _frame(IDX)}, hold_days=40)
 
@@ -160,8 +151,6 @@ def test_pead_applies_slippage_and_commission(monkeypatch):
 
     entry = 110.0 * (1 + 5 / 10_000)
     exit_ = 115.0 * (1 - 5 / 10_000)
-    # commission_bps is per fill: 10 bps at entry plus 10 bps at exit, booked
-    # as Portfolio does - proceeds after fees over cost including fees.
     expected = ((exit_ * (1 - 10 / 10_000)) / (entry * (1 + 10 / 10_000)) - 1.0) * 100
     assert trades[0].return_pct == pytest.approx(expected, abs=1e-3)
     assert trades[0].details["raw_return_pct"] > trades[0].return_pct
@@ -201,14 +190,11 @@ def test_pead_rejects_unknown_exit_mode(monkeypatch):
         run_pead_backtest("us", exit_mode="hodl", tickers=["AAA"])
 
 
-# ── Dynamic exit mode ─────────────────────────────────────────────────────
-
-
 def test_pead_dynamic_holds_until_criteria_fails(monkeypatch):
     events = _events(
         [
-            _event("AAA", IDX[9].date(), 10.0),  # beat -> enter next open
-            _event("AAA", IDX[20].date(), 2.0),  # miss -> exit next open
+            _event("AAA", IDX[9].date(), 10.0),
+            _event("AAA", IDX[20].date(), 2.0),
         ]
     )
     trades = _run(monkeypatch, events, {"AAA": _frame(IDX)}, exit_mode="dynamic")
@@ -218,24 +204,22 @@ def test_pead_dynamic_holds_until_criteria_fails(monkeypatch):
     assert t.earnings_date == IDX[9].date()
     assert t.entry_date == IDX[10].date()
     assert t.exit_date == IDX[21].date()
-    assert t.entry_price == pytest.approx(110.0)  # open[10]
-    assert t.exit_price == pytest.approx(121.0)  # open[21]
+    assert t.entry_price == pytest.approx(110.0)
+    assert t.exit_price == pytest.approx(121.0)
     assert t.return_pct == pytest.approx((121.0 / 110.0 - 1.0) * 100, abs=1e-3)
     assert t.surprise_pct == pytest.approx(10.0)
-    # Trading days inclusive of entry (10) and exit (21).
     assert t.holding_days == 12
     assert t.details["exit_reason"] == "criteria_failed"
 
 
 def test_pead_dynamic_force_exits_at_end_of_data(monkeypatch):
-    events = _events([_event("AAA", IDX[9].date(), 10.0)])  # never sells
+    events = _events([_event("AAA", IDX[9].date(), 10.0)])
     trades = _run(monkeypatch, events, {"AAA": _frame(IDX)}, exit_mode="dynamic")
 
     assert len(trades) == 1
     t = trades[0]
     assert t.entry_date == IDX[10].date()
     assert t.exit_date == IDX[-1].date()
-    # Exit at the last bar's close.
     assert t.exit_price == pytest.approx(float(_frame(IDX).iloc[-1]["close"]))
     assert t.details["exit_reason"] == "end_of_data"
     assert t.holding_days == len(IDX) - 10
@@ -244,9 +228,9 @@ def test_pead_dynamic_force_exits_at_end_of_data(monkeypatch):
 def test_pead_dynamic_holds_through_consecutive_beats(monkeypatch):
     events = _events(
         [
-            _event("AAA", IDX[5].date(), 10.0),  # enter IDX[6]
-            _event("AAA", IDX[15].date(), 30.0),  # still beating -> keep holding
-            _event("AAA", IDX[25].date(), 1.0),  # miss -> exit IDX[26]
+            _event("AAA", IDX[5].date(), 10.0),
+            _event("AAA", IDX[15].date(), 30.0),
+            _event("AAA", IDX[25].date(), 1.0),
         ]
     )
     trades = _run(monkeypatch, events, {"AAA": _frame(IDX)}, exit_mode="dynamic")
@@ -255,7 +239,6 @@ def test_pead_dynamic_holds_through_consecutive_beats(monkeypatch):
     t = trades[0]
     assert t.entry_date == IDX[6].date()
     assert t.exit_date == IDX[26].date()
-    # The position keeps the ORIGINAL entry surprise, not the later beat's.
     assert t.surprise_pct == pytest.approx(10.0)
     assert t.details["exit_reason"] == "criteria_failed"
 
@@ -296,9 +279,9 @@ def test_pead_us_uses_default_surprise_source(monkeypatch):
 def test_pead_dynamic_reenters_after_exit(monkeypatch):
     events = _events(
         [
-            _event("AAA", IDX[5].date(), 10.0),  # enter IDX[6]
-            _event("AAA", IDX[15].date(), 1.0),  # exit IDX[16] (criteria_failed)
-            _event("AAA", IDX[25].date(), 20.0),  # re-enter IDX[26]; never sells
+            _event("AAA", IDX[5].date(), 10.0),
+            _event("AAA", IDX[15].date(), 1.0),
+            _event("AAA", IDX[25].date(), 20.0),
         ]
     )
     trades = _run(monkeypatch, events, {"AAA": _frame(IDX)}, exit_mode="dynamic")
@@ -314,11 +297,10 @@ def test_pead_dynamic_reenters_after_exit(monkeypatch):
 
 
 def test_pead_dynamic_failing_report_without_post_bars(monkeypatch):
-    # A miss on the very last bar has no next open: exit at that bar's close.
     events = _events(
         [
-            _event("AAA", IDX[9].date(), 10.0),  # enter
-            _event("AAA", IDX[-1].date(), 0.0),  # miss on last bar -> exit at close
+            _event("AAA", IDX[9].date(), 10.0),
+            _event("AAA", IDX[-1].date(), 0.0),
         ]
     )
     trades = _run(monkeypatch, events, {"AAA": _frame(IDX)}, exit_mode="dynamic")
@@ -333,8 +315,8 @@ def test_pead_dynamic_failing_report_without_post_bars(monkeypatch):
 def test_pead_dynamic_below_threshold_never_enters(monkeypatch):
     events = _events(
         [
-            _event("AAA", IDX[9].date(), 2.0),  # below min_surprise
-            _event("AAA", IDX[20].date(), 3.0),  # still below
+            _event("AAA", IDX[9].date(), 2.0),
+            _event("AAA", IDX[20].date(), 3.0),
         ]
     )
     trades = _run(
@@ -349,7 +331,6 @@ def test_pead_dynamic_below_threshold_never_enters(monkeypatch):
 
 
 def test_pead_dynamic_skips_entry_when_no_post_bars(monkeypatch):
-    # Beat on the last bar: no next open to enter on -> no trade.
     events = _events([_event("AAA", IDX[-1].date(), 10.0)])
     trades = _run(monkeypatch, events, {"AAA": _frame(IDX)}, exit_mode="dynamic")
 
@@ -358,7 +339,7 @@ def test_pead_dynamic_skips_entry_when_no_post_bars(monkeypatch):
 
 def test_pead_dynamic_skips_non_positive_entry_price(monkeypatch):
     frame = _frame(IDX)
-    frame.iat[10, frame.columns.get_loc("open")] = 0.0  # entry bar open is 0
+    frame.iat[10, frame.columns.get_loc("open")] = 0.0
     events = _events([_event("AAA", IDX[9].date(), 10.0)])
     trades = _run(monkeypatch, events, {"AAA": frame}, exit_mode="dynamic")
 
@@ -393,14 +374,9 @@ def test_pead_dynamic_applies_slippage_and_commission(monkeypatch):
 
     entry = 110.0 * (1 + 5 / 10_000)
     exit_ = 121.0 * (1 - 5 / 10_000)
-    # commission_bps is per fill: 10 bps at entry plus 10 bps at exit, booked
-    # as Portfolio does - proceeds after fees over cost including fees.
     expected = ((exit_ * (1 - 10 / 10_000)) / (entry * (1 + 10 / 10_000)) - 1.0) * 100
     assert trades[0].return_pct == pytest.approx(expected, abs=1e-3)
     assert trades[0].details["raw_return_pct"] > trades[0].return_pct
-
-
-# ── Summary / quintiles ──────────────────────────────────────────────────
 
 
 def _trade(surprise: float, ret: float) -> PeadTrade:
@@ -430,7 +406,6 @@ def test_surprise_quintiles_orders_buckets_by_surprise():
 def test_surprise_quintiles_degrades_gracefully():
     assert surprise_quintiles([]) == {}
     assert surprise_quintiles([_trade(5.0, 1.0)] * 4) == {}
-    # Identical surprises: qcut cannot form bins
     assert surprise_quintiles([_trade(5.0, 1.0)] * 10) == {}
 
 
@@ -446,9 +421,6 @@ def test_compute_pead_summary_reports_drift_stats():
     assert summary["avg_return_pct"] == pytest.approx(2.5)
     assert summary["median_return_pct"] == pytest.approx(2.5)
     assert "surprise_quintiles" in summary
-
-
-# ── CLI ──────────────────────────────────────────────────────────────────
 
 
 def _patch_cli_inputs(monkeypatch) -> date:

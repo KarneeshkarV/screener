@@ -1,5 +1,3 @@
-"""Global sector report metadata, provenance, escaping, and filter contracts."""
-
 from __future__ import annotations
 
 import json
@@ -34,8 +32,6 @@ class _ReportElement:
 
 
 class _ReportParser(HTMLParser):
-    """Collect decoded report metadata without adding an HTML parser dependency."""
-
     def __init__(self, text: str):
         super().__init__(convert_charrefs=True)
         self.elements: list[_ReportElement] = []
@@ -84,7 +80,6 @@ def _group(**overrides) -> SectorGroup:
         "sources": ("https://www.census.gov/manufacturing/",),
     }
     data.update(overrides)
-    # Report security must also cover unvalidated model copies.
     return SectorGroup.model_construct(**data)
 
 
@@ -154,7 +149,6 @@ def _report_result(*groups, **catalogue_overrides) -> SectorRotationResult:
 
 
 def _markup_outside_scripts(text: str) -> str:
-    """Page markup with inline scripts removed (the vendored ECharts bundle is trusted code)."""
     return re.sub(r"<script\b.*?</script>", "", text, flags=re.DOTALL)
 
 
@@ -314,7 +308,6 @@ def test_all_metadata_is_escaped_in_text_attributes_and_links(tmp_path):
     )
     text, parsed = _render_report(tmp_path, result)
     assert not parsed.tagged("img")
-    # ECharts bundle, theme runtime, one JSON spec per chart, and the filter script.
     assert len(parsed.tagged("script")) == 4
     assert not any(
         name.startswith("on") for element in parsed.elements for name in element.attrs

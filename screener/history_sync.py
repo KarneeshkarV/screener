@@ -1,13 +1,3 @@
-"""Back up local screen-run history to Turso/libSQL (and restore it back).
-
-The local store (:mod:`screener.history`) is a single-machine SQLite file. This
-module mirrors it into two remote tables — ``screen_runs`` and
-``screen_run_rows`` — so history survives a lost laptop and can be pulled onto a
-fresh machine. Pushes and pulls are idempotent: runs are keyed on their natural
-``(run_ts, market, criteria)`` tuple and rows additionally on ``ticker``, so
-repeating a backup never duplicates data.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -34,8 +24,6 @@ _ROW_COLUMNS = (
 
 
 class SyncClient(Protocol):
-    """The subset of the libsql sync client this module relies on."""
-
     def execute(self, stmt: str, args: list[object] | None = None) -> Any: ...
 
     def batch(self, stmts: list[tuple[str, list[object]]]) -> Any: ...
@@ -59,11 +47,6 @@ class RestoreSummary:
 
 
 def connect() -> SyncClient | None:
-    """Return a Turso client, or ``None`` when credentials are absent.
-
-    Reuses :mod:`screener.usage`'s env resolution — including the
-    ``libsql://`` -> ``https://`` rewrite the account's endpoint needs.
-    """
     url = usage._database_url()
     token = usage._env_value("TURSO_AUTH_TOKEN")
     if not url or not token:
@@ -75,7 +58,6 @@ def connect() -> SyncClient | None:
 
 
 def ensure_remote_tables(client: SyncClient) -> None:
-    """Create the mirror tables if they do not yet exist (idempotent)."""
     client.execute(
         f"""
         CREATE TABLE IF NOT EXISTS {REMOTE_RUNS_TABLE} (
@@ -93,7 +75,6 @@ def ensure_remote_tables(client: SyncClient) -> None:
         f"SELECT name FROM pragma_table_info('{REMOTE_RUNS_TABLE}')"
     ).rows
     if "digest" not in {str(c[0]) for c in columns}:
-        # Tables created before the digest existed; NULL digests re-push once.
         client.execute(f"ALTER TABLE {REMOTE_RUNS_TABLE} ADD COLUMN digest TEXT")
     client.execute(
         f"""
@@ -124,7 +105,6 @@ def _run_batches(
 
 
 def _remote_digests(client: SyncClient) -> dict[tuple[str, str, str], str | None]:
-    """Remote ``{run key: digest of the snapshot its rows hold}``."""
     result = client.execute(
         f"SELECT run_ts, market, criteria, digest FROM {REMOTE_RUNS_TABLE}"
     )
@@ -135,7 +115,6 @@ def _remote_digests(client: SyncClient) -> dict[tuple[str, str, str], str | None
 
 
 def _snapshot_digest(total: int, rows: list[tuple[object, ...]]) -> str:
-    """Fingerprint of one run's header total and its ranked rows."""
     payload = json.dumps([total, [list(row) for row in rows]], default=str)
     return hashlib.sha256(payload.encode()).hexdigest()
 
@@ -147,7 +126,6 @@ def _remote_totals(client: SyncClient) -> tuple[int, int]:
 
 
 def _local_runs() -> list[tuple[int, str, str, str, int, int]]:
-    """Local runs as ``(id, run_ts, market, criteria, total, saved_rows)``."""
     conn = history._connect()
     try:
         return [
@@ -179,15 +157,6 @@ def _local_rows(run_id: int) -> list[tuple[object, ...]]:
 
 
 def backup_history(client: SyncClient, *, batch_size: int = 200) -> BackupSummary:
-    """Push every local run whose snapshot the remote does not hold.
-
-    A run counts as backed up only when its remote header carries the digest
-    of the local snapshot. The header is queued after the run's rows, so a
-    backup that dies part way leaves the old (or no) digest and the next
-    backup pushes the run again. A run that ``history.save_run`` re-saved
-    under the same key gets a new digest, so its remote rows are replaced
-    too, including tickers that left the screen.
-    """
     ensure_remote_tables(client)
     remote_digests = _remote_digests(client)
     to_push = []
@@ -263,27 +232,17 @@ def _local_run_keys() -> set[tuple[str, str, str]]:
 
 
 def restore_history(client: SyncClient) -> RestoreSummary:
-    """Pull remote runs whose natural key is missing locally into the local DB.
-
-    Every remote row fetch happens *before* the local SQLite write transaction
-    opens. Doing them interleaved (as an older version did) held the local
-    write lock across N Turso HTTPS round-trips, starving concurrent
-    ``screener screen`` writers until they hit ``database is locked``. Fetching
-    first also means a network failure mid-restore leaves the local DB untouched.
-    """
     ensure_remote_tables(client)
     local_keys = _local_run_keys()
 
     remote_runs = client.execute(
         f"SELECT run_ts, market, criteria, total_matches FROM {REMOTE_RUNS_TABLE}"
     ).rows
-    # Insert oldest first so local ids among restored runs follow run_ts.
     missing = sorted(
         (r for r in remote_runs if (str(r[0]), str(r[1]), str(r[2])) not in local_keys),
         key=lambda r: str(r[0]),
     )
 
-    # Collect all remote payloads first — no local write lock is held here.
     fetched: list[tuple[str, str, str, int, list[tuple[object, ...]]]] = []
     for run in missing:
         run_ts, market, criteria, total = (

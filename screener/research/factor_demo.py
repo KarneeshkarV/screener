@@ -1,23 +1,3 @@
-"""Deterministic, fully-offline demonstration harness for the factor strategies.
-
-Both ``scripts/run_strategy_report.py`` (which writes ``results/strategy_report.md``)
-and ``tests/test_strategy_report.py`` (which asserts hardcoded metrics) build their
-numbers from this single source of truth, so the report is reproducible by one
-command and the test pins exactly what the report shows.
-
-The price panel is a closed-form synthetic dataset — geometric drift plus a fixed
-sinusoidal wiggle — so every metric is bit-stable across runs and machines. It is
-engineered so the three factor strategies select genuinely different baskets:
-
-* momentum favours the strongest trends (MOMA / MOMB / WILD),
-* low-volatility favours the calmest names (CALM / STDY),
-* the combo favours strong-but-calm names (MOMB / STDY).
-
-This is a research/demonstration dataset, NOT real market data — it exists to
-prove the *machinery* (causal factor signals, cross-sectional ranking, metrics)
-deterministically. It is not evidence about live factor returns.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -30,9 +10,8 @@ import pandas as pd
 from screener.backtester.models import BacktestConfig, BacktestResult
 from screener.backtester.rolling_simulation import run_rolling_backtest
 
-# ── panel geometry ───────────────────────────────────────────────────
 _PANEL_START = "2022-01-03"
-_PANEL_BARS = 470  # ~22 months of business days; >252 warmup before the window
+_PANEL_BARS = 470
 _INDEX = pd.bdate_range(_PANEL_START, periods=_PANEL_BARS)
 
 BACKTEST_START = date(2023, 1, 2)
@@ -42,15 +21,12 @@ BENCHMARK = "SPY"
 
 @dataclass(frozen=True)
 class _Profile:
-    """One synthetic symbol: geometric daily ``growth`` + sinusoidal ``noise``."""
-
     ticker: str
     growth: float
     noise: float
     volume: float
 
 
-# Distinct (growth, noise) profiles so the factors disagree on the ranking.
 _PROFILES: tuple[_Profile, ...] = (
     _Profile("MOMA", growth=0.0018, noise=0.020, volume=820_000.0),
     _Profile("MOMB", growth=0.0016, noise=0.010, volume=760_000.0),
@@ -88,15 +64,12 @@ def _frame(profile: _Profile) -> pd.DataFrame:
 
 
 def build_demo_panel() -> dict[str, pd.DataFrame]:
-    """Return the fixed OHLCV panel keyed by ticker (includes the benchmark)."""
     panel = {p.ticker: _frame(p) for p in _PROFILES}
     panel[_BENCHMARK_PROFILE.ticker] = _frame(_BENCHMARK_PROFILE)
     return panel
 
 
 class _PanelFetcher:
-    """Minimal in-memory ``PriceFetcher`` over the demo panel (offline)."""
-
     def __init__(self, panel: dict[str, pd.DataFrame]) -> None:
         self._panel = panel
 
@@ -117,8 +90,6 @@ class _PanelFetcher:
 
 @dataclass(frozen=True)
 class StrategySpec:
-    """Report metadata for one strategy run."""
-
     name: str
     title: str
     paper: str
@@ -153,7 +124,6 @@ DEMO_HOLD = 21
 def run_demo_backtest(
     strategy_name: str, *, top: int = DEMO_TOP, hold: int = DEMO_HOLD
 ) -> BacktestResult:
-    """Run one strategy on the fixed demo panel and return its result."""
     panel = build_demo_panel()
     cfg = BacktestConfig(
         market="us",
@@ -161,7 +131,7 @@ def run_demo_backtest(
         benchmark=BENCHMARK,
         tickers=DEMO_TICKERS,
         strategy_name=strategy_name,
-        entry_expr="",  # filled from the registry below
+        entry_expr="",
         exit_expr=None,
         hold=hold,
         stop_loss=None,

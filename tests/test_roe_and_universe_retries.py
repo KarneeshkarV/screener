@@ -56,7 +56,6 @@ def test_fmp_roe_is_a_decimal_ratio_even_above_200_percent(
         _fmp_payload(raw_roe), fields=("roe_ttm",), lag_days=1
     )
 
-    # The ratio row is dated from both statements of its fiscal period.
     assert frame.loc[pd.Timestamp("2024-02-21"), "roe_ttm"] == pytest.approx(expected)
 
 

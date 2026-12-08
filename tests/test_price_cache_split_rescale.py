@@ -73,7 +73,6 @@ def test_overlap_rescaled_accepts_an_unchanged_scale() -> None:
 def test_overlap_rescaled_needs_an_overlap_to_judge() -> None:
     cached = _frame("2026-01-05", 5, 2.0)
     fresh = _frame("2026-02-02", 5, 250.0)
-    # Disjoint windows say nothing about scale; a plain merge is correct.
     assert not overlap_rescaled(cached, fresh)
 
 
@@ -95,12 +94,9 @@ def test_has_price_seam_ignores_an_ordinary_series() -> None:
 
 
 def test_rescaled_cache_is_discarded_not_merged(tmp_path, monkeypatch) -> None:
-    """The stale scale loses, and the ticker is re-downloaded whole."""
     import yfinance as yf
 
     ticker = "SPLITCO"
-    # Cached on the pre-split scale, and already scale-verified so the legacy
-    # seam repair is not what this test exercises.
     _save_cache(_full_key(ticker), _frame("2026-01-05", 40, 2.0), tmp_path)
     scale_verified_path(_full_key(ticker), tmp_path).write_text("{}")
 
@@ -108,7 +104,6 @@ def test_rescaled_cache_is_discarded_not_merged(tmp_path, monkeypatch) -> None:
 
     def fake_download(tickers, **kwargs):
         windows.append((kwargs["start"], kwargs["end"]))
-        # The vendor now serves everything on the post-split scale.
         return _download_frame(250.0, kwargs["start"], kwargs["end"])
 
     monkeypatch.setattr(yf, "download", fake_download)
@@ -124,16 +119,13 @@ def test_rescaled_cache_is_discarded_not_merged(tmp_path, monkeypatch) -> None:
     frames = fetcher.fetch([ticker], date(2026, 1, 5), date(2026, 3, 2))
     close = frames[ticker]["close"]
 
-    # No bar is left on the old scale, so no seam survives into the result.
     assert not close.empty
     assert (close == 250.0).all()
     assert not has_price_seam(frames[ticker])
-    # The retry pass asked for the whole window, not just the tail.
     assert len(windows) >= 2
 
 
 def test_unchanged_scale_keeps_the_ordinary_merge(tmp_path, monkeypatch) -> None:
-    """A tail refresh that agrees with the cache must not trigger a re-download."""
     import yfinance as yf
 
     ticker = "CALMCO"
@@ -154,12 +146,10 @@ def test_unchanged_scale_keeps_the_ordinary_merge(tmp_path, monkeypatch) -> None
     fetcher = YFinancePriceFetcher(cache_dir=tmp_path)
     frames = fetcher.fetch([ticker], date(2026, 1, 5), date(2026, 3, 2))
     assert (frames[ticker]["close"] == 10.0).all()
-    # One tail request only: nothing was re-downloaded.
     assert len(calls) == 1
 
 
 def test_legacy_seam_entry_is_repaired_once(tmp_path, monkeypatch) -> None:
-    """An entry stitched before detection existed re-downloads exactly once."""
     import yfinance as yf
 
     ticker = "LEGACY"
@@ -184,7 +174,6 @@ def test_legacy_seam_entry_is_repaired_once(tmp_path, monkeypatch) -> None:
     first_calls = len(calls)
     assert first_calls >= 1
 
-    # Second run: the marker is set, so a clean cache serves with no download.
     fetcher.fetch([ticker], date(2026, 1, 5), date(2026, 3, 2))
     assert len(calls) == first_calls
 
@@ -223,7 +212,6 @@ def test_dividend_rebase_under_the_split_tolerance_is_not_stitched(
 
 
 def test_a_revised_newest_bar_is_not_a_rebase(tmp_path, monkeypatch) -> None:
-    """The vendor revising its newest print must not re-download the entry."""
     import yfinance as yf
 
     ticker = "REVCO"

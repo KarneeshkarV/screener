@@ -10,7 +10,6 @@ import pytest
 from click.testing import CliRunner
 
 from screener import cache
-from screener.cli import cli as _root_cli
 from screener.options import cli as options_cli
 from screener.options.cboe import (
     CboeOptionsProvider,
@@ -181,7 +180,7 @@ def test_cboe_provider_cache_seam_and_validation(cboe_raw):
     fake_cache = FakeProvider()
     provider = CboeOptionsProvider(
         session=session,
-        cache_provider=fake_cache,  # type: ignore[arg-type]
+        cache_provider=fake_cache,
         now=lambda: datetime(2026, 7, 10, tzinfo=UTC),
     )
     chain = provider.fetch_chain("aapl", "us", refresh=True)
@@ -195,7 +194,7 @@ def test_cboe_provider_cache_seam_and_validation(cboe_raw):
 
     bad = CboeOptionsProvider(
         session=_Session([]),
-        cache_provider=FakeProvider(),  # type: ignore[arg-type]
+        cache_provider=FakeProvider(),
     )
     assert bad.fetch_chain("AAPL", "us") is None
 
@@ -370,7 +369,6 @@ def test_fallback_provider_and_snapshot_batch(panel_root: Path):
 
 
 def test_snapshot_cli_paths(monkeypatch, panel_root: Path):
-    assert _root_cli is not None
     runner = CliRunner()
     summary = SnapshotResult(
         panel=pd.DataFrame(),

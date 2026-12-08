@@ -26,14 +26,6 @@ from screener.vendor_columns import DIVIDEND_YIELD_COLUMN
 
 LOG = logging.getLogger(__name__)
 
-# The scan payload is a frame plus TradingView's total match count, which the
-# frame cannot carry, so the entry is a parquet plus a JSON sidecar that expire
-# together. Routing it through the seam (instead of hand-wiring cache lookup +
-# resilience here) is what gives the scanner stale-serve on a provider outage.
-# Named separately from the spec because the sidecar path is resolved from it
-# directly: tests swap SCANNER_PROVIDER for a FakeProvider whose ``spec`` is
-# None, and reading the namespace through the provider would break under the
-# double.
 SCANNER_NAMESPACE = "tradingview_scanner"
 
 SCANNER_PROVIDER: CachedProvider = CachedProvider(
@@ -57,7 +49,6 @@ DEFAULT_COLUMNS = [
     "market_cap_basic",
 ]
 
-# Backward-compatible alias: columns the legacy EMA setup score fetches.
 SETUP_SCORE_COLUMNS = list(get_scorer("ema").columns)
 
 DETAIL_COLUMNS = [
@@ -98,10 +89,6 @@ def build_scanner_plan(
     if order_by == OUTPUT_SCORE_COLUMN:
         active_scorer = scorer if scorer is not None else default_scorer()
         columns.extend(c for c in active_scorer.columns if c not in columns)
-        # The fetch limit is a page size. ``scan`` requests every page before
-        # scoring so a high-scoring, low-volume name cannot be cut by the
-        # vendor's volume sort. Bar-derived scores download bars for every
-        # matching name, so their pages stay smaller than snapshot pages.
         if active_scorer.bar_score is not None:
             fetch_limit = max(limit * 5, 200)
         else:
@@ -123,8 +110,6 @@ def build_scanner_plan(
 
 
 class TradingViewScannerAdapter:
-    """Adapter for TradingView query construction, cache keys, and resilience."""
-
     def fetch(
         self,
         plan: ScannerPlan,
@@ -152,7 +137,7 @@ class TradingViewScannerAdapter:
                 "scanner",
                 plan.market,
                 # Query.where() joins filters with AND, so their order does not
-                # change TradingView semantics — sort so semantically identical
+                # change TradingView semantics - sort so semantically identical
                 # filter lists hash to the same cache key.
                 sorted(repr(f) for f in plan.filters),
                 plan.columns,
@@ -172,9 +157,6 @@ class TradingViewScannerAdapter:
 TRADINGVIEW_SCANNER = TradingViewScannerAdapter()
 
 
-# Metadata sidecar key holding the wall-clock time the payload was fetched
-# from TradingView. It rides the frame_meta JSON so it survives the parquet
-# round-trip: a cached frame's ``as_of`` stays its original fetch time.
 FETCHED_AT_META_KEY = "fetched_at"
 
 
@@ -185,21 +167,6 @@ def _now_utc() -> datetime:
 def _fetched_at_from_meta(
     meta: dict[str, Any], sidecar: Path | None = None
 ) -> datetime:
-    """Recover the fetch timestamp from a frame_meta sidecar.
-
-    Falls back to the sidecar file's mtime, NOT to "now". Entries written
-    before this key existed carry no timestamp, and "now" would have called
-    them fresh. That is safe on the TTL-gated path, where a served entry really
-    is within the TTL, but wrong on the stale path: ``_read_stale`` ignores the
-    TTL by design, so an arbitrarily old legacy frame would have reported
-    ``as_of=now`` and looked freshly fetched to a caller sizing real orders.
-    The sidecar is written in the same breath as the payload, so its mtime is
-    the fetch time for both paths.
-
-    A naive timestamp is refused for the same reason: comparing it against an
-    aware "now" either raises or silently comes out wrong, and a cache file is
-    not a trustworthy enough source to guess an offset for.
-    """
     raw = meta.get(FETCHED_AT_META_KEY)
     if isinstance(raw, str):
         try:
@@ -228,7 +195,6 @@ def get_scanner_data_cached(
     retries: int | None = None,
     strict: bool = False,
 ) -> tuple[int, pd.DataFrame]:
-    """Scanner fetch without the fetch timestamp; see :func:`_scanner_entry`."""
     count, df, _as_of = _scanner_entry(
         query,
         key_parts=key_parts,
@@ -256,9 +222,6 @@ def _scanner_entry(
     strict: bool = False,
 ) -> tuple[int, pd.DataFrame, datetime]:
     def fetch() -> FrameWithMeta:
-        # Forward only an explicit timeout: requests treats ``timeout=None``
-        # the same as absent, and passing nothing keeps stub queries that
-        # declare plain ``get_scanner_data(self)`` working.
         request_kwargs: dict[str, Any] = (
             {"timeout": timeout} if timeout is not None else {}
         )
@@ -268,8 +231,6 @@ def _scanner_entry(
             FETCHED_AT_META_KEY: _now_utc().isoformat(),
         }
 
-    # The real wall-clock budget for a hung socket is attempts x timeout, so
-    # the caller can cap either side independently.
     retry = RetryConfig(attempts=retries) if retries is not None else None
     result: FrameWithMeta | None = SCANNER_PROVIDER.fetch(
         key_parts,
@@ -282,16 +243,11 @@ def _scanner_entry(
         strict=strict,
     )
     if result is None:
-        # No live data and no cache entry to fall back on. A stale entry would
-        # already have been served (with its own warning) by the provider -
-        # unless strict mode raised first.
         LOG.warning(
             "tradingview scan failed for %s; returning empty results "
             "(not cached) - rerun with --refresh once connectivity is back",
             operation,
         )
-        # Nothing was fetched, so there is no honest fetch time; "now" marks
-        # the moment this empty payload was assembled.
         return 0, pd.DataFrame(columns=columns), _now_utc()
     frame, meta = result
     _, meta_path = frame_meta_paths(SCANNER_NAMESPACE, key_parts)
@@ -302,7 +258,6 @@ def _scanner_entry(
     )
 
 
-# Re-export for correctness tests that still import from scanner.
 _log_percentile = log_percentile
 
 
@@ -315,18 +270,6 @@ def _add_setup_score(
     price_adjustment: PriceAdjustment = DEFAULT_PRICE_ADJUSTMENT,
     strict: bool = False,
 ) -> pd.DataFrame:
-    """Apply a ranking recipe and write ``setup_score``.
-
-    Defaults to the EMA trend setup for backward compatibility with tests and
-    call sites that still invoke this helper directly. ``market`` and
-    ``refresh`` are only read by bar-derived recipes, which resolve price
-    history for the scanned rows. ``refresh`` forces a bar download so a
-    fresh snapshot is not ranked on a cache that was never asked to update.
-    A failed download still merges leftover cache (availability-first) unless
-    ``strict`` is also set, in which case the call raises rather than score
-    the leftover bars. ``price_adjustment`` is bar-only too. It must match
-    the backtest's ``--price-adjustment`` so both sides score the same closes.
-    """
     active = scorer if scorer is not None else default_scorer()
     return apply_score(
         df,
@@ -364,17 +307,11 @@ def _helper_columns_to_drop(
     *,
     detail: bool,
 ) -> list[str]:
-    """Drop score-only helper columns; keep DEFAULT / DETAIL display columns."""
     keep = set(DEFAULT_COLUMNS)
     if detail:
         keep.update(DETAIL_COLUMNS)
     keep.add(OUTPUT_SCORE_COLUMN)
     helpers = list(scorer.columns)
-    # A bar-derived recipe also writes its raw value under ``aux_column`` (the
-    # number the backtester ranks on) beside the 0-100 ``setup_score``. That is
-    # a diagnostic, not a display column, so it rides along only under
-    # ``--detail``; otherwise it would push the table past the width at which
-    # ``display`` starts hiding ``description``.
     aux = scorer.bar_score.aux_column if scorer.bar_score is not None else None
     if aux is not None and not detail:
         helpers.append(aux)
@@ -393,12 +330,6 @@ def shape_scan_results(
     price_adjustment: PriceAdjustment = DEFAULT_PRICE_ADJUSTMENT,
     strict: bool = False,
 ) -> pd.DataFrame:
-    """Shape raw scanner rows after Adapter fetch without provider access.
-
-    Scoring happens here, *after* the TradingView filters have already cut the
-    field, so a bar-derived recipe only ever fetches price history for the rows
-    the scan returned rather than for the whole market.
-    """
     shaped = df
     if order_by == OUTPUT_SCORE_COLUMN and not shaped.empty:
         active = scorer if scorer is not None else default_scorer()
@@ -432,19 +363,6 @@ def scan(
     retries: int | None = None,
     strict: bool = False,
 ) -> tuple[int, pd.DataFrame, datetime]:
-    """Run one scan and return ``(total_matches, frame, as_of)``.
-
-    ``as_of`` is when the payload was fetched from TradingView, not when this
-    call returned - a cache hit reports the original fetch time. ``timeout``
-    caps each underlying request (forwarded to ``requests.post``);
-    ``retries`` overrides the resilience retry attempts for this scan.
-    ``strict=True`` raises :class:`StaleDataError` instead of serving stale
-    cache when the live fetch fails. When ranking by a bar-derived
-    ``setup_score``, ``strict`` is also forwarded to the price fetcher, so a
-    failed bar refresh raises the same error instead of scoring leftover
-    cache. That extra refusal only fires when ``refresh=True`` as well;
-    ``strict`` without ``refresh`` still only governs the scan snapshot.
-    """
     plan = build_scanner_plan(
         market=market,
         filters=filters,

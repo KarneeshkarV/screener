@@ -1,5 +1,3 @@
-"""Static, self-contained HTML tear-sheet rendering for backtest results."""
-
 from __future__ import annotations
 
 import html
@@ -69,7 +67,6 @@ def _heatmap_cell(value: float, max_abs: float) -> str:
 
 
 def _monthly_heatmap_html(monthly: pd.DataFrame) -> str:
-    """Render monthly returns as a year x month table with diverging cells."""
     if monthly.empty:
         return '<p class="empty">No monthly returns.</p>'
     frame = monthly.copy()
@@ -126,7 +123,6 @@ def _winners_losers_frames(trades: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataF
 
 
 def _trade_ledger_frame(trades: pd.DataFrame) -> pd.DataFrame:
-    """Return display-ready trade ledger rows without dropping columns."""
     ledger = trades.copy()
     if ledger.empty:
         return ledger
@@ -142,17 +138,10 @@ def _trade_ledger_frame(trades: pd.DataFrame) -> pd.DataFrame:
 
 
 def _trade_timeline_html(trades: pd.DataFrame) -> str:
-    """Horizontal entry-to-exit bar per trade, coloured by the trade's return.
-
-    A transparent offset bar stacked under each visible bar puts it at the entry
-    date on a time axis, so the bar spans the holding period.
-    """
     if trades.empty:
         return '<p class="empty">No trades.</p>'
     frame = trades.copy().sort_values(["entry_date", "exit_date", "ticker"])
     returns = frame["return_pct"].tolist()
-    # The category label carries the return, because an ECharts string tooltip
-    # can only show the category name (no JS formatter is allowed in a spec).
     labels = [
         f"{ticker} #{rank}  {format_result_value(ret, 'pct')}"
         for ticker, rank, ret in zip(
@@ -215,7 +204,6 @@ def _sizing_comparison_html(
     equal_slot: BacktestResult,
     reinvested: BacktestResult,
 ) -> str:
-    """Render the equal-slot vs reinvested-slot metric table."""
     header = "".join(
         f"<th>{html.escape(name)}</th>" for name in SIZING_COMPARISON_COLUMNS
     )
@@ -256,18 +244,8 @@ def _config_rows(result: BacktestResult) -> str:
     return "".join(rows)
 
 
-# How many simulated paths the fan chart draws. The bootstrap keeps more than
-# this so the percentile bands stay smooth, but a browser cannot render (or a
-# reader read) a thousand overlapping lines, and each one costs file size.
 _FAN_LINES = 200
-# How many x positions each drawn path gets. The fan is a texture rather than a
-# readout, so its resolution is bounded by the pixels the chart has, not by the
-# bar count: at 2,520 bars every drawn bar costs 4.4 MB of HTML against 0.7 MB
-# here. The bands and the realized run stay at full resolution, because those
-# are the traces a reader takes numbers off.
 _FAN_BAR_POINTS = 400
-# Label and colour token per percentile, looked up by the band's own percentile
-# so a change to ``band_percentiles`` cannot silently mislabel a line.
 _FAN_BAND_STYLE = {
     5: ("p05", "series-2"),
     50: ("median", "series-1"),
@@ -279,42 +257,19 @@ def _fan_chart_html(
     equity: pd.Series,
     paths: "EquityMonteCarloPaths",
 ) -> str:
-    """Draw the simulated equity paths, their percentile bands, and the real run.
-
-    The x axis is the bar number, not the date. A resampled path draws its
-    returns out of calendar order, so no bar of it belongs to any date; plotting
-    against the real index would also repeat the date array once per line.
-
-    The bands come from ``paths.bands``, which the bootstrap took over every
-    iteration. Recomputing them here from the retained sample would answer a
-    different question from the summary table on the same page, and at
-    ``--paths 1`` would collapse all three onto one arbitrary path.
-
-    Paths and bands live in separate ECharts datasets. The paths share one
-    thinned row set, so the page carries each drawn x position once rather than
-    once per line.
-    """
-    # Empty bands mean the curve had no bar to resample. Retaining no paths is
-    # a different case, and it still has bands to draw.
     if paths.bands.size == 0:
         return '<p class="empty">No bars to simulate.</p>'
 
     datasets: list[dict[str, Any]] = []
     series: list[dict[str, Any]] = []
     sample = paths.paths
-    # ``--paths 0`` retains nothing, and that is a request to skip the fan, not
-    # to drop the bands with it.
     if sample.size:
-        # Every synthetic path starts at the same capital as the real run, so
-        # prepending it puts bar 0 of a path on bar 0 of the realized curve.
         start = np.full((sample.shape[0], 1), paths.initial_capital, dtype=sample.dtype)
         curves = np.hstack([start, sample])
         drawn = curves[:: max(1, curves.shape[0] // _FAN_LINES)][:_FAN_LINES]
         bars = drawn.shape[1]
         points = min(_FAN_BAR_POINTS, bars)
         if points < bars and points > 1:
-            # ``linspace`` keeps the first and last bar exactly, so the fan ends
-            # on the same bar as the realized run.
             columns = np.round(np.linspace(0, bars - 1, points)).astype(int)
             drawn = drawn[:, columns]
         else:
@@ -339,9 +294,6 @@ def _fan_chart_html(
     band_index = {pct: i for i, pct in enumerate(paths.band_percentiles)}
     stacked = 5 in band_index and 95 in band_index
     table_columns = [np.arange(paths.bands.shape[1], dtype=float), *band_rows, realized]
-    # When both p05 and p95 exist, the p05 line is the base of a stack and the
-    # band series stacks the p95 - p05 width on top, so its area fills exactly
-    # between the two.
     band_dataset = len(datasets)
     datasets.append({"source": np.column_stack(table_columns).tolist()})
 
@@ -361,8 +313,6 @@ def _fan_chart_html(
             "itemStyle": {"color": f"token:{token}"},
         }
         if stacked and pct == 5:
-            # ECharts only stacks series that carry their own data, not
-            # dataset-encoded ones, so the band base and width are inlined.
             del line["datasetIndex"], line["encode"]
             line["stack"] = "band"
             line["data"] = [[float(x), y] for x, y in enumerate(band_rows[i].tolist())]
@@ -428,25 +378,17 @@ def _distribution_html(
     realized: float,
     label: str,
 ) -> str:
-    """Histogram of a per-iteration outcome, with the realized run marked."""
     bins = 60
     option = histogram_chart(
         values, bins=bins, name=label, value_format="pct1", signed=False
     )
-    # One vectorized call rather than three: each ``np.percentile`` sorts the
-    # whole array, and these three want the same sort.
     p05, median, p95 = (float(v) for v in np.percentile(values, [5, 50, 95]))
-    # The category axis holds bin lower edges, and bar ``i`` is centred on index
-    # ``i``. A value's fractional bin position places its marker line on the
-    # bar it falls in.
     edges = np.histogram(np.asarray(values, dtype=float), bins=bins)[1]
     span = float(edges[-1] - edges[0]) or 1.0
 
     def bin_position(value: float) -> float:
         return (value - float(edges[0])) / span * bins - 0.5
 
-    # Each marker gets its own (position, distance) pair, so labels for values
-    # that sit close together land on separate rows instead of overprinting.
     markers = [
         ("p05", p05, "token:series-2", "insideStartTop", 4),
         ("median", median, "token:series-1", "insideStartTop", 22),
@@ -482,9 +424,6 @@ _OUTCOME_PERCENTILES = (1, 5, 25, 50, 75, 95, 99)
 
 
 def _monte_carlo_percentile_rows(paths: "EquityMonteCarloPaths") -> str:
-    # One call per array rather than one per cell: ``np.percentile`` sorts the
-    # array it is given, and the loop sorted the same two 5,000-element arrays
-    # seven times each to fill seven rows.
     returns = np.percentile(paths.terminal_returns, _OUTCOME_PERCENTILES)
     drawdowns = np.percentile(paths.drawdowns, _OUTCOME_PERCENTILES)
     return "".join(
@@ -498,15 +437,11 @@ def _monte_carlo_sections(
     mc: "EquityMonteCarloResult",
     paths: "EquityMonteCarloPaths",
 ) -> str:
-    """Render the Monte Carlo tab: the fan of paths, the outcome distributions."""
     if paths.terminal_returns.size == 0:
         return _empty_section(
             "monte-carlo-paths", "Simulated Equity Paths", "No equity curve data."
         )
     equity = result.equity_curve
-    # Read rather than recompute: ``metrics`` owns this definition, and the
-    # Overview tab's Total Return row prints the same key. Two formulas here
-    # would let the two rows drift apart.
     realized_return = float(result.metrics.get("total_return", 0.0))
     realized_drawdown = float(result.metrics.get("max_drawdown", 0.0))
     strided = (
@@ -582,7 +517,6 @@ def render_tearsheet(
     sizing_comparison: tuple[BacktestResult, BacktestResult] | None = None,
     monte_carlo: tuple["EquityMonteCarloResult", "EquityMonteCarloPaths"] | None = None,
 ) -> Path:
-    """Render a static, self-contained HTML tear-sheet and return its path."""
     output_path = Path(output_file)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -693,8 +627,6 @@ def render_tearsheet(
     monte_carlo_html = (
         "" if monte_carlo is None else _monte_carlo_sections(result, *monte_carlo)
     )
-    # The tab only exists on a Monte Carlo run. Its CSS rules stay in the sheet
-    # unconditionally; a selector for an absent id is inert.
     monte_carlo_input = (
         ""
         if monte_carlo is None

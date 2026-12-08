@@ -1,31 +1,3 @@
-"""The single visual system every HTML report renders with ("Slate").
-
-All self-contained report pages (tear-sheets, the rolling dashboard, the screen
-report, optimization reports, sector rotation) share one colour system and one
-charting library so they read as one product:
-
-* **Colour** lives only in the CSS custom properties of :data:`THEME_CSS`, with
-  a light and a dark step of every token. The page follows the OS colour
-  scheme unless ``<html data-theme="light|dark">`` overrides it (a toggle). Page CSS and chart specs refer to roles (``--series-1``, ``--pos``),
-  never raw hex, so a theme change is a token change.
-* **Charts** are Apache ECharts, vendored under ``screener/assets`` so a report
-  opens offline exactly like the old inlined Plotly bundle did. Python builds a
-  plain JSON option per chart; a small runtime (:data:`_RUNTIME_JS`) resolves
-  theme tokens and named formatters, applies the shared axis/tooltip styling and
-  re-renders when the colour scheme flips.
-
-Inside a chart option, two string prefixes are resolved in the browser:
-
-* ``"token:<name>"`` -> the current value of CSS variable ``--<name>``;
-  ``"token:<name>/<alpha>"`` adds transparency (``"token:series-1/0.2"``).
-* ``"fmt:<name>"`` -> a formatter function from :data:`FORMATTERS` (usable for
-  any ``formatter`` / ``valueFormatter`` key).
-
-The categorical order and every step below were checked with the dataviz
-palette validator (lightness band, chroma floor, CVD separation, contrast) on
-the light (``#fcfcfb``) and dark (``#1a1a19``) chart surfaces.
-"""
-
 from __future__ import annotations
 
 import json
@@ -39,18 +11,17 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-# Named JS formatters the runtime understands (see ``fmt:`` above).
 FORMATTERS = (
-    "pct0",  # fraction -> "12%"
-    "pct1",  # fraction -> "12.3%"
-    "pct2",  # fraction -> "12.34%"
-    "pctv0",  # already-percent value -> "12%"
-    "pctv1",  # already-percent value -> "12.3%"
-    "num0",  # 12,345
-    "num1",  # 12,345.6
-    "num2",  # 12,345.67
-    "compact",  # 12.3k / 1.2M
-    "date",  # YYYY-MM-DD from a time-axis value
+    "pct0",
+    "pct1",
+    "pct2",
+    "pctv0",
+    "pctv1",
+    "num0",
+    "num1",
+    "num2",
+    "compact",
+    "date",
 )
 
 _LIGHT = {
@@ -111,7 +82,6 @@ _DARK = {
     "status-critical": "#d03b3b",
 }
 
-#: Every colour token a page or chart may reference (``--<name>``).
 TOKENS: tuple[str, ...] = tuple(_LIGHT)
 
 
@@ -446,17 +416,10 @@ def echarts_js() -> str:
 
 
 def chart_scripts() -> str:
-    """``<script>`` tags for the ECharts bundle plus the theme runtime."""
     return f"<script>{echarts_js()}</script>\n<script>{_RUNTIME_JS}</script>"
 
 
-# ---------------------------------------------------------------------------
-# JSON helpers
-# ---------------------------------------------------------------------------
-
-
 def _clean(value: Any) -> Any:
-    """Make ``value`` strict-JSON safe: NaN/inf -> None, numpy/pandas -> builtins."""
     if isinstance(value, Mapping):
         return {str(k): _clean(v) for k, v in value.items()}
     if isinstance(value, (list, tuple, np.ndarray, pd.Series, pd.Index)):
@@ -485,11 +448,6 @@ def _clean(value: Any) -> Any:
 
 
 def _json_for_script(option: Mapping[str, Any]) -> str:
-    """Serialize for an inline ``<script type="application/json">`` block.
-
-    ``<``, ``>`` and ``&`` are escaped so data (ticker names, notes) can never
-    close the script element or be parsed as markup.
-    """
     text = json.dumps(_clean(option), separators=(",", ":"), allow_nan=False)
     return text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
@@ -501,12 +459,6 @@ def chart_html(
     height: int = 320,
     group: str | None = None,
 ) -> str:
-    """Return a sized chart container plus its JSON option.
-
-    ``chart_id`` becomes the container's DOM id (tests and anchors use it).
-    Charts sharing a ``group`` get a connected tooltip/crosshair (e.g. equity
-    and drawdown over the same dates).
-    """
     group_attr = f' data-echart-group="{group}"' if group else ""
     return (
         f'<div class="echart" id="{chart_id}" data-echart="{chart_id}-spec"'
@@ -516,22 +468,11 @@ def chart_html(
     )
 
 
-# ---------------------------------------------------------------------------
-# Option builders. Each returns a plain dict; callers may extend it before
-# passing it to :func:`chart_html`.
-# ---------------------------------------------------------------------------
-
-
 def _series_values(x: Sequence[Any], values: Iterable[Any]) -> list[list[Any]]:
     return [[_clean(a), _clean(b)] for a, b in zip(x, values, strict=False)]
 
 
 def _ends_apart(series: Sequence[Mapping[str, Any]], min_gap: float = 0.06) -> bool:
-    """Whether the series' last values are far enough apart to label them.
-
-    The gap is relative to the plotted range; closer than ``min_gap`` and the
-    end labels would print on top of each other (the legend still names them).
-    """
     lasts, everything = [], []
     for spec in series:
         vals = [v for v in (_clean(x) for x in spec["values"]) if v is not None]
@@ -553,12 +494,6 @@ def line_chart(
     y_scale: bool = True,
     end_labels: bool = True,
 ) -> dict[str, Any]:
-    """Line/area chart over a shared x axis (dates by default).
-
-    Each ``series`` entry: ``name``, ``values``, optional ``color`` (a token
-    name, default ``series-<n>``), ``area`` (fill to the baseline), ``width``
-    and ``dashed``.
-    """
     show_end_labels = end_labels and len(series) > 1 and _ends_apart(series)
     out_series: list[dict[str, Any]] = []
     for i, spec in enumerate(series):
@@ -631,11 +566,6 @@ def drawdown_chart(
     *,
     name: str = "Drawdown",
 ) -> dict[str, Any]:
-    """Underwater curve (fractions <= 0) as a ``neg`` area pinned to ``[deepest, 0]``.
-
-    A flat-zero curve keeps a -1% floor so the axis never collapses or jumps to
-    an auto-scaled 0..100%.
-    """
     values = [v for v in (_clean(d) for d in drawdown) if v is not None]
     deepest = min([0.0, *values])
     option = line_chart(
@@ -649,7 +579,6 @@ def drawdown_chart(
 
 
 def signed_colors(values: Iterable[Any]) -> list[str]:
-    """Per-bar colour tokens: ``pos`` for >= 0, ``neg`` for < 0."""
     out = []
     for v in values:
         cleaned = _clean(v)
@@ -668,10 +597,6 @@ def bar_chart(
     colors: Sequence[str] | None = None,
     labels: bool = False,
 ) -> dict[str, Any]:
-    """Single-series bar chart. ``colors`` (e.g. :func:`signed_colors`) wins over ``color``.
-
-    Horizontal charts draw the first category at the top.
-    """
     cats = [_clean(c) for c in categories]
     vals = [_clean(v) for v in values]
     bar_colors = list(colors) if colors is not None else [f"token:{color}"] * len(vals)
@@ -727,8 +652,6 @@ def bar_chart(
         "series": [series],
     }
     if labels and horizontal:
-        # Value labels sit outside the bar ends; leave room so the longest
-        # one is not clipped at the plot edge.
         option["grid"] = {
             "left": 8,
             "right": 56,
@@ -747,10 +670,6 @@ def histogram_chart(
     value_format: str = "num1",
     signed: bool = True,
 ) -> dict[str, Any]:
-    """Histogram of ``values`` (NaN dropped). ``signed`` colours bins below 0 with ``neg``.
-
-    ``value_format`` formats the bin edges on the x axis.
-    """
     arr = np.asarray(
         [v for v in (_clean(x) for x in values) if v is not None], dtype=float
     )
@@ -777,7 +696,6 @@ def histogram_chart(
         "xAxis": {
             "type": "category",
             "name": "",
-            # Category = the bin's lower edge; the label formatter renders it.
             "data": [float(lo) for lo in edges[:-1]],
             "axisLabel": {"formatter": f"fmt:{value_format}"},
             "splitLine": {"show": False},
@@ -788,11 +706,6 @@ def histogram_chart(
 
 
 def diverging_cell_style(value: Any, max_abs: float) -> tuple[str, str]:
-    """Background style + extra class for a diverging heatmap table cell.
-
-    Mixes the ``pos``/``neg`` pole into the neutral ``div-mid`` token by
-    magnitude. Returns ``("", "")`` for missing values.
-    """
     v = _clean(value)
     if v is None or not max_abs:
         return "", ""

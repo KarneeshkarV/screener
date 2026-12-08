@@ -1,9 +1,3 @@
-"""Every scorer declares where its inputs come from, and only bars replay.
-
-TradingView snapshot columns carry one as-of-today value, so ranking a past
-day by them is lookahead. These tests pin the classification and the refusal.
-"""
-
 from __future__ import annotations
 
 import pytest
@@ -73,8 +67,6 @@ def test_snapshot_scorer_is_refused_in_the_backtest_path(name: str) -> None:
 
 
 def test_resolving_a_snapshot_scorer_as_a_strategy_explains_why() -> None:
-    # ``value`` is a criterion/scorer name but never a strategy, so the
-    # backtest path must say *why* rather than "unknown strategy".
     with pytest.raises(SnapshotOnlyScorerError, match="value"):
         resolve_strategy_spec("value")
 

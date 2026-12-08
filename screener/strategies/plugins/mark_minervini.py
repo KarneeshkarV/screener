@@ -1,5 +1,3 @@
-"""Mark Minervini Trend Template strategy."""
-
 from __future__ import annotations
 
 import pandas as pd
@@ -29,7 +27,5 @@ register_expression_strategy(
     exit=MINERVINI_EXIT_EXPR,
     prepare_bars=_prepare_mark_minervini,
     required_lookback=required_history_bars,
-    # Even a wider trend cut changes the cross-sectional RS reference field.
-    # Rank the full declared field, then let the local rule select candidates.
     profile=StrategyProfile(tv_prefilter=None),
 )

@@ -1,13 +1,3 @@
-"""Behavioral tests for earnings-date & IV-sentiment acquisition.
-
-Covers ``screener.earnings_backtest.earnings_dates`` and ``.sentiment``: the
-point-in-time date resolution across yfinance/NSE/openscreener/FMP sources, the
-Indian filing-lag floor, multi-source de-duplication and enrichment, and the
-implied-volatility / analyst sentiment scoring. All provider access (yfinance,
-jugaad_data, openscreener, requests, NSELive) is stubbed via monkeypatch or
-injected fakes so the tests are deterministic and never touch the network.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -23,8 +13,6 @@ from screener.earnings_backtest import data as ebd
 from screener.earnings_backtest import earnings_dates, sentiment
 from screener.earnings_backtest.common import jsonable as _jsonable
 
-# ── helpers ──────────────────────────────────────────────────────────────
-
 
 def _earnings_df(dates, eps_est=None, reported=None, surprise=None):
     idx = pd.to_datetime(dates)
@@ -37,8 +25,6 @@ def _earnings_df(dates, eps_est=None, reported=None, surprise=None):
 
 
 class _FakeTicker:
-    """Configurable stand-in for ``yfinance.Ticker``."""
-
     def __init__(
         self,
         *,
@@ -84,7 +70,6 @@ class _Chain:
 
 @pytest.fixture(autouse=True)
 def _no_yf_patch(monkeypatch):
-    """Neutralise side-effecting yfinance global helpers for every test."""
     monkeypatch.setattr(earnings_dates, "_configure_yfinance", lambda: None)
     monkeypatch.setattr(sentiment, "_configure_yfinance", lambda: None)
 
@@ -98,9 +83,6 @@ def no_disk_cache(monkeypatch):
     monkeypatch.setattr(sentiment, "cached_json_call", direct)
 
 
-# ── _jsonable ────────────────────────────────────────────────────────────
-
-
 def test_jsonable_variants():
     assert _jsonable(None) is None
     assert _jsonable("s") == "s"
@@ -110,18 +92,13 @@ def test_jsonable_variants():
     assert _jsonable(float("nan")) is None
     assert _jsonable({"k": 1, 2: "v"}) == {"k": 1, "2": "v"}
     assert _jsonable([1, (2, 3)]) == [1, [2, 3]]
-    # numpy scalar has .item()
     assert _jsonable(np.int64(5)) == 5
 
-    # fallback to str()
     class Weird:
         def __str__(self):
             return "weird"
 
     assert _jsonable(Weird()) == "weird"
-
-
-# ── _earnings_to_records / _earnings_from_records ────────────────────────
 
 
 def test_earnings_records_roundtrip():
@@ -137,9 +114,6 @@ def test_earnings_records_roundtrip():
 
 def test_earnings_from_records_empty():
     assert earnings_dates._earnings_from_records([]) is None
-
-
-# ── Universe loaders ─────────────────────────────────────────────────────
 
 
 def test_load_sp500(monkeypatch):
@@ -167,9 +141,6 @@ def test_load_nifty500_delegates_to_universes(monkeypatch):
     assert ebd.load_nifty500() == ["AAA.NS", "BBB.NS"]
 
 
-# ── fetch_earnings_dates_yf ──────────────────────────────────────────────
-
-
 def test_fetch_earnings_dates_yf_cache_hit(monkeypatch):
     recs = earnings_dates._earnings_to_records(_earnings_df(["2024-01-15"]))
     monkeypatch.setattr(earnings_dates, "cached_json_call", lambda *a, **kw: recs)
@@ -187,7 +158,6 @@ def test_fetch_earnings_dates_yf_success(monkeypatch, no_disk_cache):
     monkeypatch.setattr(yf, "Ticker", lambda tk: _FakeTicker(earnings_dates=df))
     out = earnings_dates.fetch_earnings_dates_yf("AAPL", years=3)
     assert out is not None
-    # Old row beyond cutoff dropped.
     assert pd.Timestamp(recent) in out.index
     assert pd.Timestamp(old) not in out.index
 
@@ -216,9 +186,6 @@ def test_fetch_earnings_dates_yf_exception(monkeypatch, no_disk_cache):
         yf, "Ticker", lambda tk: _FakeTicker(raise_on={"earnings_dates"})
     )
     assert earnings_dates.fetch_earnings_dates_yf("AAPL") is None
-
-
-# ── fetch_earnings_dates_nse ─────────────────────────────────────────────
 
 
 def _inject_nselive(monkeypatch, instance):
@@ -254,19 +221,19 @@ def test_fetch_earnings_dates_nse_success(monkeypatch, no_disk_cache):
             "desc": "irrelevant board meeting",
             "symbol": "X",
             "sort_date": "2024-05-01",
-        },  # filtered out
+        },
         {
             "desc": "earnings",
             "attchmntText": "",
             "symbol": "",
             "sort_date": "2024-05-01",
-        },  # missing symbol
+        },
         {
             "desc": "quarterly result",
             "attchmntText": "",
             "symbol": "TCS",
             "sort_date": "notadate",
-        },  # unparseable date -> skipped
+        },
     ]
     nse = types.SimpleNamespace(corporate_announcements=lambda: anns)
     _inject_nselive(monkeypatch, nse)
@@ -289,7 +256,6 @@ def test_fetch_earnings_dates_nse_no_matching_rows(monkeypatch, no_disk_cache):
 
 
 def test_fetch_earnings_dates_nse_exception(monkeypatch, no_disk_cache):
-    # NSELive() raises -> warning + None.
     module = types.ModuleType("jugaad_data.nse")
 
     def boom():
@@ -299,9 +265,6 @@ def test_fetch_earnings_dates_nse_exception(monkeypatch, no_disk_cache):
     monkeypatch.setitem(sys.modules, "jugaad_data.nse", module)
     monkeypatch.setitem(sys.modules, "jugaad_data", types.ModuleType("jugaad_data"))
     assert earnings_dates.fetch_earnings_dates_nse() is None
-
-
-# ── _earnings_rows_for_ticker / _fetch_yf_earnings_rows ──────────────────
 
 
 def test_earnings_rows_for_ticker_none(monkeypatch):
@@ -336,9 +299,6 @@ def test_fetch_yf_earnings_rows_handles_future_exception(monkeypatch):
     monkeypatch.setattr(earnings_dates, "_earnings_rows_for_ticker", boom)
     rows = earnings_dates._fetch_yf_earnings_rows(["AAA"], 3, 50)
     assert rows == []
-
-
-# ── fetch_earnings_dates_openscreener ────────────────────────────────────
 
 
 def _inject_openscreener(monkeypatch, stock_cls):
@@ -381,10 +341,10 @@ def test_openscreener_success(monkeypatch, no_disk_cache):
     payload = {
         "quarterly_results": [
             {"date": "Mar 2024", "eps": 12.0},
-            {"date": "bad-label", "eps": 1.0},  # unparseable -> skipped
-            {"eps": 9.0},  # no date -> skipped
-            "not a dict",  # skipped
-            {"date": "Jan 2000", "eps": 0.0},  # before cutoff -> skipped
+            {"date": "bad-label", "eps": 1.0},
+            {"eps": 9.0},
+            "not a dict",
+            {"date": "Jan 2000", "eps": 0.0},
         ]
     }
     _inject_openscreener(monkeypatch, _stock_factory(payload))
@@ -419,9 +379,6 @@ def test_openscreener_exception(monkeypatch, no_disk_cache):
 
     _inject_openscreener(monkeypatch, _Boom)
     assert earnings_dates.fetch_earnings_dates_openscreener("R.NS") is None
-
-
-# ── _openscreener_earnings_rows_for_ticker / _fetch_openscreener_rows ─────
 
 
 def test_openscreener_rows_for_ticker_none(monkeypatch):
@@ -481,11 +438,7 @@ def test_fetch_openscreener_rows_exception(monkeypatch):
     assert rows == []
 
 
-# ── fetch_earnings_dates_fmp ─────────────────────────────────────────────
-
-
 def _inject_fmp(monkeypatch, *, api_key="k", payload=None, boom=False):
-    """Patch screener.fmp key resolution + client for the FMP earnings source."""
     from screener import fmp
 
     monkeypatch.setattr(fmp, "resolve_api_key", lambda: api_key)
@@ -517,13 +470,13 @@ def test_fetch_earnings_dates_fmp_success(monkeypatch, no_disk_cache):
     recent = (date.today() - timedelta(days=30)).isoformat()
     old = (date.today() - timedelta(days=5000)).isoformat()
     payload = [
-        {"date": recent, "eps": 1.2, "epsEstimated": 1.0},  # surprise 20%
-        {"date": recent, "eps": 1.2, "epsEstimated": 0},  # zero estimate -> None
-        {"date": recent, "eps": None, "epsEstimated": 1.0},  # no eps -> None
-        {"date": old, "eps": 2.0, "epsEstimated": 1.0},  # before cutoff
-        {"date": "", "eps": 1.0, "epsEstimated": 1.0},  # missing date
-        {"date": "not-a-date", "eps": 1.0, "epsEstimated": 1.0},  # unparseable
-        "not a dict",  # skipped
+        {"date": recent, "eps": 1.2, "epsEstimated": 1.0},
+        {"date": recent, "eps": 1.2, "epsEstimated": 0},
+        {"date": recent, "eps": None, "epsEstimated": 1.0},
+        {"date": old, "eps": 2.0, "epsEstimated": 1.0},
+        {"date": "", "eps": 1.0, "epsEstimated": 1.0},
+        {"date": "not-a-date", "eps": 1.0, "epsEstimated": 1.0},
+        "not a dict",
     ]
     _inject_fmp(monkeypatch, payload=payload)
     out = earnings_dates.fetch_earnings_dates_fmp("RELIANCE.NS", years=3)
@@ -539,7 +492,6 @@ def test_fetch_earnings_dates_fmp_negative_estimate_surprise(
     monkeypatch, no_disk_cache
 ):
     recent = (date.today() - timedelta(days=30)).isoformat()
-    # eps 0.5 vs estimate -1.0: (0.5 - -1.0)/|-1.0| = +150% (abs denominator).
     payload = [{"date": recent, "eps": 0.5, "epsEstimated": -1.0}]
     _inject_fmp(monkeypatch, payload=payload)
     out = earnings_dates.fetch_earnings_dates_fmp("RELIANCE.NS")
@@ -572,9 +524,6 @@ def test_fetch_earnings_dates_fmp_cache_exception(monkeypatch):
 
     monkeypatch.setattr(earnings_dates, "cached_json_call", raise_cache)
     assert earnings_dates.fetch_earnings_dates_fmp("RELIANCE.NS") is None
-
-
-# ── _fmp_earnings_rows_for_ticker / _fetch_fmp_earnings_rows ─────────────
 
 
 def test_fmp_rows_for_ticker_none(monkeypatch):
@@ -611,9 +560,6 @@ def test_fetch_fmp_earnings_rows_handles_future_exception(monkeypatch):
 
     monkeypatch.setattr(earnings_dates, "_fmp_earnings_rows_for_ticker", boom)
     assert earnings_dates._fetch_fmp_earnings_rows(["A.NS"], 3, 50) == []
-
-
-# ── collect_earnings_events ──────────────────────────────────────────────
 
 
 def test_collect_us(monkeypatch):
@@ -660,7 +606,6 @@ def test_collect_india_with_nse_and_dedup(monkeypatch):
         }
     )
     monkeypatch.setattr(earnings_dates, "fetch_earnings_dates_nse", lambda: nse_df)
-    # openscreener returns Mar-2024 (deduped) and Dec-2023 (kept) for RELIANCE.
     osc_rows = [
         {
             "ticker": "RELIANCE.NS",
@@ -685,7 +630,7 @@ def test_collect_india_with_nse_and_dedup(monkeypatch):
             "eps_estimate": float("nan"),
             "reported_eps": 1.0,
             "surprise_pct": float("nan"),
-        },  # pe None branch
+        },
     ]
     monkeypatch.setattr(
         earnings_dates,
@@ -698,11 +643,8 @@ def test_collect_india_with_nse_and_dedup(monkeypatch):
     rel = out[out["ticker"] == "RELIANCE.NS"]
     dates = set(pd.to_datetime(rel["earnings_date"]))
     assert nse_date in dates
-    # Mar-2024 quarter osc estimate deduped away.
     assert pd.Timestamp("2024-05-30") not in dates
-    # Dec-2023 estimate retained.
     assert pd.Timestamp("2024-02-29") in dates
-    # pe-None row retained.
     assert pd.Timestamp("2024-01-01") in dates
 
 
@@ -726,14 +668,10 @@ def test_collect_india_no_nse(monkeypatch):
     assert "R.NS" in set(out["ticker"])
 
 
-# ── collect_earnings_events (India, surprise_source="fmp") ───────────────
-
-
 def _recent_quarter_dates():
-    """Two announcement dates in the recent past reporting different quarters."""
     today = pd.Timestamp(date.today()).normalize()
     ann = today - pd.Timedelta(days=90)
-    prior_ann = ann - pd.Timedelta(days=95)  # previous fiscal quarter
+    prior_ann = ann - pd.Timedelta(days=95)
     return ann, prior_ann
 
 
@@ -747,8 +685,6 @@ def test_collect_india_fmp_enriches_nse_dates(monkeypatch):
         }
     )
     monkeypatch.setattr(earnings_dates, "fetch_earnings_dates_nse", lambda: nse_df)
-    # FMP: same fiscal quarter as the RELIANCE NSE announcement (a few days
-    # earlier) plus an FMP-only prior quarter. Nothing for NOFMP.NS.
     fmp_rows = [
         {
             "ticker": "RELIANCE.NS",
@@ -775,23 +711,18 @@ def test_collect_india_fmp_enriches_nse_dates(monkeypatch):
     )
 
     rel = out[out["ticker"] == "RELIANCE.NS"]
-    # Same-quarter row: NSE announcement date preferred, FMP surprise attached.
     enriched = rel[pd.to_datetime(rel["earnings_date"]) == ann]
     assert len(enriched) == 1
     assert enriched["surprise_pct"].iloc[0] == 20.0
-    # FMP's own (earlier) date for the matched quarter is NOT double-counted.
     assert pd.Timestamp(ann - pd.Timedelta(days=4)) not in set(
         pd.to_datetime(rel["earnings_date"])
     )
-    # FMP-only prior quarter kept with FMP's date and surprise.
     fmp_only = rel[pd.to_datetime(rel["earnings_date"]) == prior_ann]
     assert len(fmp_only) == 1
     assert fmp_only["surprise_pct"].iloc[0] == -10.0
-    # NSE announcement without any FMP match keeps a NaN surprise.
     nofmp = out[out["ticker"] == "NOFMP.NS"]
     assert len(nofmp) == 1
     assert pd.isna(nofmp["surprise_pct"].iloc[0])
-    # OTHER.NS is outside the requested ticker universe -> excluded.
     assert "OTHER.NS" not in set(out["ticker"])
 
 
@@ -850,9 +781,6 @@ def test_collect_us_ignores_surprise_source(monkeypatch):
     assert set(out["ticker"]) == {"AAA"}
 
 
-# ── fetch_analyst_sentiment ──────────────────────────────────────────────
-
-
 def test_analyst_sentiment_india_none():
     assert sentiment.fetch_analyst_sentiment("X.NS", market="india") is None
 
@@ -866,7 +794,7 @@ def test_analyst_sentiment_action_col(monkeypatch, no_disk_cache):
     ud = pd.DataFrame({"Action": ["up", "up", "reit", "down"]})
     monkeypatch.setattr(yf, "Ticker", lambda tk: _FakeTicker(upgrades=ud))
     out = sentiment.fetch_analyst_sentiment("AAPL")
-    assert out["upgrades"] == 2.5  # 2 up + 0.5*1 reit
+    assert out["upgrades"] == 2.5
     assert out["downgrades"] == 1
     assert out["net"] == 1.5
     assert out["grade_counts"]
@@ -900,9 +828,6 @@ def test_analyst_sentiment_none_ud(monkeypatch, no_disk_cache):
 def test_analyst_sentiment_exception(monkeypatch, no_disk_cache):
     monkeypatch.setattr(yf, "Ticker", lambda tk: _FakeTicker(raise_on={"upgrades"}))
     assert sentiment.fetch_analyst_sentiment("AAPL") is None
-
-
-# ── fetch_iv_sentiment_yf ────────────────────────────────────────────────
 
 
 def _opt_df(volume=None, oi=None, iv=None, n=2):
@@ -943,10 +868,9 @@ def test_iv_yf_success_with_volume(monkeypatch, no_disk_cache):
 
 def test_iv_yf_no_volume_uses_oi(monkeypatch, no_disk_cache):
     today = date.today()
-    near = today.isoformat()  # < 5 days -> target_expiry stays None, uses dates[0]
-    calls = _opt_df(oi=[0, 0])  # no volume col, total_calls = len(calls) = 2
+    near = today.isoformat()
+    calls = _opt_df(oi=[0, 0])
     puts = _opt_df(oi=[5, 6])
-    # Force total_calls path: volume col absent -> total_calls = len(calls)=2 (>0)
     chain = _Chain(calls, puts)
     monkeypatch.setattr(
         yf, "Ticker", lambda tk: _FakeTicker(options=[near], chain=chain)
@@ -958,7 +882,6 @@ def test_iv_yf_no_volume_uses_oi(monkeypatch, no_disk_cache):
 def test_iv_yf_zero_calls_oi_branch(monkeypatch, no_disk_cache):
     today = date.today()
     far = (today + timedelta(days=10)).isoformat()
-    # volume present but all zero -> total_calls == 0 -> OI-based pc_ratio.
     calls = _opt_df(volume=[0, 0], oi=[10, 20])
     puts = _opt_df(volume=[0, 0], oi=[5, 5])
     chain = _Chain(calls, puts)
@@ -994,15 +917,12 @@ def test_iv_yf_no_iv_cols(monkeypatch, no_disk_cache):
         yf, "Ticker", lambda tk: _FakeTicker(options=[far], chain=chain)
     )
     out = sentiment.fetch_iv_sentiment_yf("AAPL")
-    assert out["median_iv"] != out["median_iv"] or np.isnan(out["median_iv"])  # nan
+    assert out["median_iv"] != out["median_iv"] or np.isnan(out["median_iv"])
 
 
 def test_iv_yf_exception(monkeypatch, no_disk_cache):
     monkeypatch.setattr(yf, "Ticker", lambda tk: _FakeTicker(raise_on={"options"}))
     assert sentiment.fetch_iv_sentiment_yf("AAPL") is None
-
-
-# ── fetch_iv_sentiment_nse ───────────────────────────────────────────────
 
 
 def test_iv_nse_cache_hit(monkeypatch):
@@ -1035,7 +955,7 @@ def test_iv_nse_success(monkeypatch, no_disk_cache):
                         "impliedVolatility": 0,
                     },
                     "PE": {},
-                },  # empty PE
+                },
             ]
         }
     }
@@ -1060,8 +980,8 @@ def test_iv_nse_zero_ce_oi(monkeypatch, no_disk_cache):
     }
     monkeypatch.setattr(sentiment, "fetch_option_chain", lambda s: oc)
     out = sentiment.fetch_iv_sentiment_nse("RELIANCE")
-    assert out["pc_ratio"] == 1.0  # ce oi == 0 -> default 1.0
-    assert out["median_iv"] is None  # no iv vals -> nan -> None
+    assert out["pc_ratio"] == 1.0
+    assert out["median_iv"] is None
 
 
 def test_iv_nse_iv_outlier_filtered(monkeypatch, no_disk_cache):
@@ -1085,7 +1005,7 @@ def test_iv_nse_iv_outlier_filtered(monkeypatch, no_disk_cache):
     }
     monkeypatch.setattr(sentiment, "fetch_option_chain", lambda s: oc)
     out = sentiment.fetch_iv_sentiment_nse("RELIANCE")
-    assert out["median_iv"] is None  # 600 filtered out (>=500)
+    assert out["median_iv"] is None
 
 
 def test_iv_nse_no_oc(monkeypatch, no_disk_cache):
@@ -1113,9 +1033,6 @@ def test_iv_nse_exception(monkeypatch, no_disk_cache):
     assert sentiment.fetch_iv_sentiment_nse("RELIANCE") is None
 
 
-# ── fetch_iv_sentiment dispatch ──────────────────────────────────────────
-
-
 def test_iv_dispatch_india(monkeypatch):
     monkeypatch.setattr(
         sentiment, "fetch_iv_sentiment_nse", lambda symbol: {"sym": symbol}
@@ -1132,9 +1049,6 @@ def test_iv_dispatch_us(monkeypatch):
     assert sentiment.fetch_iv_sentiment("AAPL") == {"t": "AAPL"}
 
 
-# ── fetch_price_data ─────────────────────────────────────────────────────
-
-
 def test_fetch_price_data_with_fetcher():
     from tests.conftest import StubPriceFetcher, make_bars
 
@@ -1148,7 +1062,6 @@ def test_fetch_price_data_with_fetcher():
         batch_size=1,
     )
     assert "AAA" in out
-    # Empty frame kept in all_data (update happens before the cleanup of local).
     assert "EMPTY" in out
 
 
@@ -1168,15 +1081,11 @@ def test_fetch_price_data_default_fetcher(monkeypatch):
     assert captured["auto_adjust"] is True
 
 
-# ── release time against the session close ─────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("stamp", "ticker", "expected"),
     [
         (pd.Timestamp("2024-01-25 06:00", tz="America/New_York"), "JPM", True),
         (pd.Timestamp("2024-01-25 16:00", tz="America/New_York"), "AAPL", False),
-        # 10:30 UTC is 16:00 Kolkata: after the 15:30 NSE close.
         (pd.Timestamp("2024-01-25 10:30", tz="UTC"), "TCS.NS", False),
         (pd.Timestamp("2024-01-25 09:00"), "RELIANCE.NS", True),
         (pd.Timestamp("2024-01-25 19:30"), "RELIANCE.NS", False),
@@ -1284,13 +1193,9 @@ def test_the_earliest_nse_filing_of_a_day_sets_the_release_flag(
     )
 
     assert len(out) == 1
-    # The 10:00 filing came before the 15:30 close, so that close priced it.
     assert earnings_dates._release_flag(out["released_before_close"].iloc[0]) is True
 
 
 def test_a_release_between_an_early_and_the_regular_close_reads_as_before():
-    # NYSE closed at 13:00 on 2024-11-29. A 14:00 release missed that close,
-    # but the regular-close table reads it as before: the backtest then exits a
-    # bar early, which is the safe side, never holding through a priced report.
     stamp = pd.Timestamp("2024-11-29 14:00", tz="America/New_York")
     assert earnings_dates._released_before_close(stamp, "AAPL") is True

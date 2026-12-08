@@ -161,8 +161,6 @@ def test_dynamic_universe_ranks_with_prior_bars_only() -> None:
         dynamic_universe_rebalance="daily",
     )
 
-    # BBB's day-2 volume spike cannot affect membership until day 3 because
-    # dynamic ADV is shifted by one bar before rolling.
     assert bool(matrices.signal_mat.loc[index[2], "AAA"])
     assert not bool(matrices.signal_mat.loc[index[2], "BBB"])
     assert not bool(matrices.signal_mat.loc[index[3], "AAA"])
@@ -200,8 +198,6 @@ def test_snapshot_sync_is_idempotent_and_appends_changes(monkeypatch, tmp_path) 
 
 
 def test_resolve_universe_does_not_cap_dynamic_or_snapshot_pools() -> None:
-    """Dynamic/snapshot selection runs downstream; max_universe must not
-    silently truncate the candidate pool first (regression)."""
     tickers = tuple(f"NSE:T{i}" for i in range(500))
 
     dynamic_cfg = SimpleNamespace(
@@ -226,7 +222,6 @@ def test_resolve_universe_does_not_cap_dynamic_or_snapshot_pools() -> None:
     assert len(symbols) == 500
     assert warnings == []
 
-    # Plain universes keep the existing cap + warning behavior.
     plain_cfg = SimpleNamespace(
         tickers=tickers,
         universe_file=None,
@@ -240,7 +235,6 @@ def test_resolve_universe_does_not_cap_dynamic_or_snapshot_pools() -> None:
 
 
 def _register_probe_universe(monkeypatch, tmp_path, loader) -> str:
-    """Register a throwaway universe backed by ``loader`` in an isolated cache."""
     monkeypatch.setattr(universes, "CACHE_DIR", tmp_path)
     name = "probe_universe"
     definition = universes.UniverseDefinition(
@@ -264,8 +258,6 @@ def test_universe_cache_for_today_expires_and_refetches(monkeypatch, tmp_path) -
 
     first = universes.load_current_universe(name, as_of=today)
     assert calls["n"] == 1
-    # Age the entry past the today-dated TTL: the snapshot is live data, so it
-    # must be refetched rather than served for the rest of the process's life.
     stale_mtime = time.time() - universes._UNIVERSE_CACHE_TTL_SECONDS - 60
     os.utime(first.cached_path, (stale_mtime, stale_mtime))
 
@@ -289,8 +281,6 @@ def test_universe_cache_for_a_past_date_is_pinned(monkeypatch, tmp_path) -> None
     ancient = time.time() - 400 * 86400
     os.utime(first.cached_path, (ancient, ancient))
 
-    # A finished day cannot be re-derived more accurately, so age never expires
-    # the entry.
     with pytest.warns(UserWarning):
         universes.load_current_universe(name, as_of=as_of)
     assert calls["n"] == 1
@@ -334,13 +324,6 @@ def test_universe_fetch_failure_without_cache_still_raises(
 
 
 def test_snapshot_observation_coverage_flags_309_and_495_day_gaps() -> None:
-    """The known India PIT gap pattern must be visible without editing the CSV.
-
-    Offline synthetic dates reproduce the 309-day and 495-day observation gaps
-    measured on the shipped Nifty 500 archive history. The warning threshold is
-    documented as ``SNAPSHOT_OBSERVATION_GAP_WARN_DAYS``; a long gap is incomplete
-    coverage, not a claim the index was wrong.
-    """
     dates = [
         date(2023, 4, 4),
         date(2024, 2, 7),
@@ -414,7 +397,6 @@ def test_snapshot_observation_date_column_role_is_preferred(tmp_path: Path) -> N
         as_of=date(2024, 2, 1),
         config_path=config,
     )
-    # Gaps below the warning threshold produce no coverage note.
     assert selection.warnings == ()
     assert "observation gap" not in selection.source
 
@@ -445,14 +427,6 @@ def test_stale_final_snapshot_observation_is_warned(tmp_path: Path) -> None:
 
 
 def test_shipped_nifty500_pit_config_yields_delisted_members() -> None:
-    """The committed snapshot history must still resolve into real PIT windows.
-
-    ``nifty500_pit`` exists to undo the survivorship bias of the built-in
-    ``nifty500`` loader, so the guard that matters is that names NSE has since
-    dropped are eligible on the dates they were in the index and closed out
-    afterwards. A regenerated or truncated CSV that quietly collapsed to
-    today's membership would still load; it would just stop being point-in-time.
-    """
     repo_root = Path(__file__).resolve().parents[1]
     config = repo_root / "universes.yaml"
 
@@ -468,7 +442,6 @@ def test_shipped_nifty500_pit_config_yields_delisted_members() -> None:
     boundaries = sorted({window[1] for window in selection.membership_windows})
     assert len(boundaries) >= 10
     assert boundaries[0].year <= 2019
-    # Shipped archive history includes the measured 309d and 495d observation gaps.
     gap_days = {
         (boundaries[index + 1] - boundaries[index]).days
         for index in range(len(boundaries) - 1)
@@ -478,12 +451,8 @@ def test_shipped_nifty500_pit_config_yields_delisted_members() -> None:
     assert any("495d" in warning for warning in selection.warnings)
 
     open_members = {w[0] for w in selection.membership_windows if w[2] is None}
-    # Ever-members far exceed current members only if delisted and demoted
-    # names survived the reconstruction.
     assert len(selection.symbols) > len(open_members) + 100
 
-    # Allahabad Bank was merged away in 2020; it must be selectable in 2019 and
-    # never afterwards.
     albk = [w for w in selection.membership_windows if w[0] == "ALBK.NS"]
     assert albk, "expected a delisted 2019-era constituent in the history"
     assert all(window[2] is not None for window in albk)
@@ -491,11 +460,6 @@ def test_shipped_nifty500_pit_config_yields_delisted_members() -> None:
 
 
 def test_universe_note_flags_a_start_before_the_first_snapshot(tmp_path) -> None:
-    """A run that begins before the history exists trades nothing; say so.
-
-    Without the note the empty stretch reads as a strategy result rather than
-    as missing membership history.
-    """
     from datetime import datetime
 
     from screener.backtester.workflow import BacktestRequest, resolve_backtest_run
@@ -566,16 +530,10 @@ def test_universe_note_flags_a_start_before_the_first_snapshot(tmp_path) -> None
     early = run_note("2020-01-01")
     assert "membership history starts 2024-01-01" in early
     assert "2020-01-01" in early
-    # A start inside the history has nothing to warn about.
     assert "membership history starts" not in run_note("2024-02-01")
 
 
 def test_the_live_sp500_table_is_scraped_once_a_day(monkeypatch, tmp_path) -> None:
-    """The only reason a fully cached sp500 rolling backtest touched the network.
-
-    ``load_sp500_membership_windows`` reaches ``_fetch_sp500`` for its final,
-    present-dated sample on every run, and that branch had no cache at all.
-    """
     monkeypatch.setattr(universes, "CACHE_DIR", tmp_path)
     calls = {"count": 0}
 
@@ -591,7 +549,6 @@ def test_the_live_sp500_table_is_scraped_once_a_day(monkeypatch, tmp_path) -> No
     assert calls["count"] == 1
     assert first == second == (["AAPL", "MSFT", "BRK-B"], universes._SP500_SOURCE)
 
-    # A forced refresh still scrapes.
     universes._fetch_sp500(use_cache=False)
     assert calls["count"] == 2
 
@@ -601,7 +558,6 @@ def test_universe_cache_is_written_atomically(monkeypatch, tmp_path) -> None:
     written: list[Path] = []
 
     def fail_mid_write(self, text, *args, **kwargs):
-        # A writer that dies half way through, as a concurrent reader sees it.
         written.append(self)
         Path.write_bytes(self, text[: len(text) // 2].encode())
         raise OSError("disk full")
@@ -612,8 +568,6 @@ def test_universe_cache_is_written_atomically(monkeypatch, tmp_path) -> None:
             "sp500", date(2024, 1, 2), ["AAA", "BBB"], "test", point_in_time=True
         )
 
-    # The partial bytes went to a temp file, never to the cache path a
-    # reader (or a later run) would trust.
     assert written and written[0] != universes._cache_path("sp500", date(2024, 1, 2))
     assert universes._read_cache("sp500", date(2024, 1, 2)) is None
 

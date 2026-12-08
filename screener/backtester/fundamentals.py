@@ -1,10 +1,3 @@
-"""Fundamental data adapters for backtests.
-
-The backtester evaluates entry expressions against per-ticker OHLCV frames. This
-module enriches those frames with dated fundamental columns so expressions can
-remain ordinary Pine-like formulas while fundamentals stay point-in-time.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -37,9 +30,6 @@ from screener.resilience import RetryConfig, call_with_resilience
 LOG = logging.getLogger(__name__)
 
 INDIA_FUNDAMENTAL_FILING_LAG_DAYS = 60
-# The default request is the full known vocabulary, which lives in
-# ``screener.factors`` so the feature layer can check a column against it
-# without importing the backtester.
 DEFAULT_FUNDAMENTAL_FIELDS: tuple[str, ...] = FUNDAMENTAL_COLUMNS
 
 # FMP publication timestamps only. ``date`` is the fiscal period end and must
@@ -52,8 +42,6 @@ _FMP_FILING_PUBLICATION_KEYS: tuple[str, ...] = (
 )
 
 
-# Fields read from FMP sections that have no publication timestamp of their
-# own (ratios, key_metrics, enterprise_values), plus the one balance field.
 _FMP_STATEMENT_DATED_FIELDS: tuple[str, ...] = (
     "pe_ttm",
     "pb_ttm",
@@ -159,21 +147,6 @@ def _row_by_date(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 def _filing_timestamp(raw: Any) -> pd.Timestamp | None:
-    """Midnight-normalized, tz-naive stamp for one FMP filing date.
-
-    ``pd.to_datetime`` re-runs format inference on every scalar call: 151us
-    per call against 3.4us for the ``pd.Timestamp`` constructor. A 5-year
-    Nifty 500 panel parses ~45k of these, and the inference alone measured
-    ~37% of a cache-warm ``prepare_rolling_backtest``.
-
-    ``pd.Timestamp`` is pandas' own parser, so it accepts and rejects exactly
-    what ``pd.to_datetime`` did. That equivalence is the whole safety
-    argument: an earlier cut of this helper short-circuited to
-    ``datetime.fromisoformat``, which is faster still but admits ISO week
-    dates such as ``2026-W27`` that ``pd.to_datetime`` coerced to NaT. A
-    filing date the caller used to drop would have become a live effective
-    date and been forward-filled onto bars, which is look-ahead.
-    """
     try:
         ts = pd.Timestamp(raw)
     except (ValueError, TypeError, OverflowError):
@@ -185,27 +158,6 @@ def _filing_timestamp(raw: Any) -> pd.Timestamp | None:
 
 @lru_cache(maxsize=1024)
 def _prior_year_key(row_date: str) -> str | None:
-    """``row_date`` shifted back one year, as the key FMP indexes rows by.
-
-    ``None`` when ``row_date`` is not a date pandas accepts. The parse has to
-    be total for the same reason ``_effective_date`` is: FMP serves rows whose
-    ``acceptedDate`` is good and whose ``date`` is junk (``"0000-00-00"``), and
-    those clear the caller's guard. Raising here aborted the whole
-    normalization, and on the single-ticker path there is no ``except`` above
-    it, so one bad row killed ``screener backtest --tickers X`` outright.
-
-    ``pd.DateOffset(years=1)`` costs ~20us to build and apply, six times the
-    filing-date parse above and the largest remaining per-row cost in
-    ``_normalize_fmp_payload``. FMP serves the same ~20 quarter-end dates to
-    every ticker in the universe, so the cache collapses ~45k calls to ~20.
-
-    Known limitation: the caller looks the result up as an exact key, so an
-    issuer on a 52/53-week fiscal calendar never matches. Such a filer reports
-    2024-06-29 against 2023-07-01, the lookup misses, and both YoY growth
-    columns come back ``None`` rather than failing loudly. Fixing that needs a
-    nearest-quarter match, which would move backtest numbers, so it is
-    deliberately not done here.
-    """
     ts = _filing_timestamp(row_date)
     if ts is None:
         return None
@@ -213,12 +165,6 @@ def _prior_year_key(row_date: str) -> str | None:
 
 
 def _filing_publication_raw(row: Mapping[str, Any]) -> Any:
-    """Return the first real filing/publication timestamp field on ``row``.
-
-    Fiscal period-end ``date`` is intentionally ignored. Promoting quarter-end
-    to a publication time with a one-day lag creates false point-in-time
-    confidence.
-    """
     for key in _FMP_FILING_PUBLICATION_KEYS:
         raw = row.get(key)
         if raw is None:
@@ -231,18 +177,6 @@ def _filing_publication_raw(row: Mapping[str, Any]) -> Any:
 
 
 def _effective_date(row: Mapping[str, Any], lag_days: int) -> pd.Timestamp | None:
-    """Knowable date from a real filing/publication timestamp, plus lag.
-
-    Returns ``None`` when no valid ``acceptedDate`` / ``fillingDate`` /
-    ``filingDate`` is present. Does not fall back to period-end ``date``.
-
-    A timestamp that carries a time of day is never knowable before the next
-    day, whatever ``lag_days`` says. ``_filing_timestamp`` normalizes to
-    midnight, so with ``lag_days=0`` a 16:30 after-close filing would otherwise
-    be visible on that same day's close bar. Intraday filings are not split
-    into pre-open and after-close: FMP stamps are exchange-local without a zone,
-    so the conservative reading is the only safe one.
-    """
     raw = _filing_publication_raw(row)
     if raw is None:
         return None
@@ -256,22 +190,12 @@ def _effective_date(row: Mapping[str, Any], lag_days: int) -> pd.Timestamp | Non
     return ts
 
 
-# FMP sections that publish no timestamp of their own. Their rows are dated
-# from the same period's income and balance statements instead.
 _FMP_UNDATED_SECTIONS = frozenset({"ratios", "key_metrics", "enterprise_values"})
 
 
 def _fmp_row_effective_date(
     row: Mapping[str, Any], lag_days: int
 ) -> pd.Timestamp | None:
-    """FMP knowable date, with a placeholder filing stamp treated as estimated.
-
-    FMP's India rows carry an ``acceptedDate`` equal to the period end, which
-    no company can meet: SEBI LODR allows 45 days after a quarter and 60 after
-    the year. A filing stamp on or before the period end is therefore not a
-    publication time, and the row is placed at period end plus
-    ``INDIA_FUNDAMENTAL_FILING_LAG_DAYS``, the openscreener estimate.
-    """
     effective = _effective_date(row, lag_days)
     if effective is None:
         return None
@@ -287,14 +211,8 @@ def _fmp_row_effective_date(
 
 _FMP_TIMEOUT = 30.0
 
-# Returned by a section request whose retries are exhausted, so
-# ``_fetch_fmp_sections`` can tell a provider failure apart from a vendor that
-# legitimately answered with nothing.
 _FMP_SECTION_FAILED = object()
 
-# Resilience now lives on each section request, so the provider seam wrapped
-# around the whole payload must not retry it: a retry there re-ran every
-# endpoint that had already answered.
 _FMP_PAYLOAD_RETRY = RetryConfig(attempts=1)
 
 
@@ -316,13 +234,6 @@ def _fmp_section(
     params: Mapping[str, Any],
     api_key: str,
 ) -> Any:
-    """Fetch one FMP endpoint with its own retry budget and rate-limit slot.
-
-    Wrapping all five sequential requests in a single ``call_with_resilience``
-    charged ``ProviderRateLimiter`` once for five HTTP calls - five times the
-    configured FMP rate, which is how a cold fundamentals fetch earned 429s -
-    and made a failure on the last endpoint re-fetch the first four.
-    """
     return call_with_resilience(
         "fmp",
         f"backtest fundamentals {symbol} {section}",
@@ -345,16 +256,10 @@ def _fetch_fmp_sections(
     def load(key: str, section: str) -> None:
         value = _fmp_section(session, symbol, section, params, api_key)
         if value is _FMP_SECTION_FAILED:
-            # Fail the ticker rather than cache a partial payload as complete:
-            # the provider seam then serves a stale entry, or the empty
-            # fallback, exactly as it did when one failure failed the whole set.
             raise RuntimeError(f"FMP {section} request failed for {symbol}")
         payload[key] = value
 
     load("income", "income-statement")
-    # Ratio, key-metric and enterprise-value rows carry no filing date of
-    # their own; they are dated from the income and balance statements of the
-    # same fiscal period, so the balance sheet is fetched whenever they are.
     if any(field in fields for field in _FMP_STATEMENT_DATED_FIELDS):
         load("balance", "balance-sheet-statement")
     if any(
@@ -374,18 +279,12 @@ def _normalize_fmp_payload(
     fields: tuple[str, ...],
     lag_days: int,
 ) -> pd.DataFrame:
-    """Publish fields on their own section dates; exclude undated sections."""
     income_rows = sorted(
         _rows(payload, "income"), key=lambda row: str(row.get("date", "")), reverse=True
     )
     income_by_date = _row_by_date(income_rows)
     records: list[dict[str, Any]] = []
     excluded_no_filing = 0
-    # A row's date is read once per field it publishes and again as a YoY and
-    # ``revenue_up_3q`` source, about eight parses per distinct row. Keyed by
-    # ``id``, which is stable because every payload row outlives the call. The
-    # empty stand-in for a missing prior-year row is a fresh dict each time,
-    # so it is answered directly (it has no filing date) and never cached.
     effective_by_row: dict[int, pd.Timestamp | None] = {}
 
     def effective_date(row: Mapping[str, Any]) -> pd.Timestamp | None:
@@ -399,13 +298,6 @@ def _normalize_fmp_payload(
     balance_by_date = _row_by_date(_rows(payload, "balance"))
 
     def statement_effective_date(row: Mapping[str, Any]) -> pd.Timestamp | None:
-        """Date an undated ratio row from its fiscal period's statements.
-
-        FMP computes these rows from the income statement and balance sheet
-        of the same period (plus the period-end price, which is already
-        public). They cannot be known before both statements are, and both
-        must be dated, so an income filing alone never publishes them.
-        """
         row_date = row.get("date")
         if not isinstance(row_date, str) or not row_date:
             return None
@@ -437,8 +329,6 @@ def _normalize_fmp_payload(
             }
         )
 
-    # Income publication alone is not evidence of another section's
-    # availability; an undated section waits for its period's statements.
     section_fields: dict[str, dict[str, tuple[str, ...]]] = {
         "balance": {"debt_to_equity": ("totalDebtToEquity",)},
         "ratios": {
@@ -469,11 +359,6 @@ def _normalize_fmp_payload(
             for field, keys in field_keys.items():
                 value = first_number(row, *keys)
                 if field == "roe_ttm" and value is not None:
-                    # FMP's ratios/key-metrics returnOnEquity is always a
-                    # decimal ratio (0.15 is 15%), never a percentage. Scale it
-                    # unconditionally: as_percent's mixed-unit heuristic would
-                    # leave a |ROE| above 200% (e.g. 2.05) as 2.05 instead of
-                    # publishing the true 205%.
                     value = value * 100.0
                 publish(field, value, [row], effective=row_effective)
     for current_pos, row in enumerate(income_rows):
@@ -482,10 +367,8 @@ def _normalize_fmp_payload(
             continue
         effective = effective_date(row)
         if effective is None:
-            # Period-end alone is not a publication time; drop rather than guess.
             excluded_no_filing += 1
             continue
-        # Keep the income event even when the requested derived value is missing.
         records.append({"effective_date": effective, "fiscal_period": row_date})
 
         prior_target = _prior_year_key(row_date)
@@ -499,7 +382,6 @@ def _normalize_fmp_payload(
             first_number(prior_income, "eps", "epsdiluted"),
         )
 
-        # A derived field cannot precede any observation used to compute it.
         publish("revenue_growth_yoy", revenue_growth, [row, prior_income])
         publish("eps_growth_yoy", eps_growth, [row, prior_income])
         publish(
@@ -520,7 +402,6 @@ def _normalize_fmp_payload(
     if not records:
         return pd.DataFrame(columns=list(fields), index=pd.DatetimeIndex([]))
 
-    # Latest fiscal periods win same-date collisions, not provider row order.
     frame = pd.DataFrame(records).sort_values("fiscal_period", kind="stable")
     frame = frame.drop(columns="fiscal_period")
     frame.index = pd.to_datetime(frame.pop("effective_date"), errors="coerce")
@@ -529,7 +410,6 @@ def _normalize_fmp_payload(
     for col in fields:
         if col in frame.columns:
             frame[col] = pd.to_numeric(frame[col], errors="coerce")
-    # Sparse section events on the same date must retain every field.
     frame = frame.groupby(level=0, sort=True).last()
     return frame.reindex(columns=list(fields))
 
@@ -537,7 +417,6 @@ def _normalize_fmp_payload(
 def _fundamental_window_with_prior(
     frame: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp
 ) -> pd.DataFrame:
-    """Keep window events plus the latest prior effective observation per field."""
     if frame.empty:
         return frame
     frame = frame.loc[frame.index <= end].sort_index()
@@ -549,13 +428,6 @@ def _fundamental_window_with_prior(
 
 
 def _empty_frame(fields: tuple[str, ...]) -> pd.DataFrame:
-    """The empty result a fetcher returns for a ticker it could not resolve.
-
-    Every path in this module has to agree on the index type. The per-ticker
-    error fallback used to build a bare ``RangeIndex`` while the normalizers
-    returned a ``DatetimeIndex``, so the two empties were not interchangeable
-    for a caller that sliced by date before checking ``.empty``.
-    """
     return pd.DataFrame(columns=list(fields), index=pd.DatetimeIndex([]))
 
 
@@ -566,22 +438,6 @@ def _fan_out(
     fields: tuple[str, ...],
     max_workers: int,
 ) -> dict[str, pd.DataFrame]:
-    """Run ``fetch_one`` over ``ticker_list``, serially or across a pool.
-
-    All three fetchers in this module fan out identically, so they share one
-    implementation. Three byte-identical copies had already started to drift,
-    and the logging below would otherwise have had to land three times.
-
-    The two paths keep the exception semantics they have always had, and the
-    asymmetry is deliberate. A wide fan-out swallows a per-ticker failure
-    because one delisted or malformed symbol should not lose the other 849.
-    The serial path is what ``--tickers X`` takes, where a traceback names the
-    problem instead of hiding it behind an empty result.
-
-    The swallowed exception is logged either way. Silent, a systematic parse
-    failure across every ticker reads downstream as a flat strategy with zero
-    trades rather than as the data outage it is.
-    """
     out: dict[str, pd.DataFrame] = {}
     if not ticker_list:
         return out
@@ -609,29 +465,12 @@ def _fan_out(
 
 
 class _ThreadSessionPool:
-    """One ``requests.Session`` per worker thread, closed together at the end.
-
-    ``requests.Session`` is not thread-safe, so a fan-out either gives every
-    worker its own session or shares one whose connection pool is sized for the
-    fan-out. Both answers already exist in this tree:
-    ``screener.unusual_volume.nse_client`` takes the first with a module-level
-    ``threading.local``, and ``FMPPriceFetcher`` in ``screener.backtester.data``
-    takes the second. This is the per-call form of the first, extracted so it
-    can be reused and tested on its own rather than living inline in one method.
-
-    Per-call rather than per-instance on purpose: the executor is per-call too,
-    so nothing survives to be reused, holding a ``threading.local`` on the
-    fetcher made it unpicklable, and the sockets can be closed on the way out
-    instead of left for the collector.
-    """
-
     def __init__(self) -> None:
         self._local = threading.local()
         self._sessions: list[requests.Session] = []
         self._lock = threading.Lock()
 
     def get(self) -> requests.Session:
-        """Return the calling thread's session, creating it on first use."""
         session = cast("requests.Session | None", getattr(self._local, "session", None))
         if session is None:
             session = requests.Session()
@@ -641,14 +480,11 @@ class _ThreadSessionPool:
         return session
 
     def close(self) -> None:
-        """Close every session this pool handed out."""
         for session in self._sessions:
             session.close()
 
 
 class FMPFundamentalFetcher:
-    """Fetch dated US or India fundamentals from FMP and normalize expression columns."""
-
     markets = frozenset({"us", "india"})
     effective_date_kind = EFFECTIVE_DATE_KIND_FILING_TIMESTAMP
 
@@ -673,8 +509,6 @@ class FMPFundamentalFetcher:
             )
         self.market = market
         if market == "india":
-            # FMP India filing stamps equal the period end, so India rows are
-            # placed at an estimated period-end lag (see _fmp_row_effective_date).
             self.effective_date_kind = EFFECTIVE_DATE_KIND_ESTIMATED_PERIOD_END_LAG
         if not self.api_key:
             raise ValueError("FMP_API_KEY is required to use FMP fundamentals")
@@ -685,8 +519,6 @@ class FMPFundamentalFetcher:
         self.limit = max(int(limit), 1)
         self.max_workers = max(int(max_workers), 1)
         self._session: requests.Session | None = None
-        # Whether a session was supplied. Kept in step by the ``session``
-        # setter below, so it cannot drift out of sync with ``_session``.
         self._session_injected = session is not None
         if session is not None:
             self._session = session
@@ -694,18 +526,6 @@ class FMPFundamentalFetcher:
 
     @property
     def session(self) -> requests.Session:
-        """The session supplied by the caller, or a lazily built own one.
-
-        A property because the routing decision in ``fetch`` needs exactly one
-        source of truth. It used to be mirrored in an ``_injected_session``
-        flag written only in ``__init__``, so assigning ``fetcher.session``
-        after construction - the ordinary way to install a test double or a
-        proxy - was silently ignored and every worker went to the real network.
-
-        Built on demand rather than in ``__init__`` so the fan-out path, which
-        gives each worker thread its own session, does not allocate one it
-        never uses and never closes.
-        """
         if self._session is None:
             self._session = requests.Session()
             self._size_session_pool()
@@ -718,15 +538,6 @@ class FMPFundamentalFetcher:
         self._size_session_pool()
 
     def _size_session_pool(self) -> None:
-        """Size the session's connection pool to this fetcher's fan-out.
-
-        A shared session is only as parallel as its pool. The default
-        ``HTTPAdapter`` holds 10 connections, so sharing an unsized session
-        across more workers than that makes urllib3 discard connections and
-        throws away the keep-alive this fetcher exists to gain.
-        ``FMPPriceFetcher`` in ``screener.backtester.data`` sizes its adapter
-        the same way for the same reason.
-        """
         session = self._session
         if session is None or not hasattr(session, "mount"):
             return
@@ -746,22 +557,6 @@ class FMPFundamentalFetcher:
         end_ts = pd.Timestamp(end).normalize()
         ticker_list = [t for t in dict.fromkeys(tickers) if t]
 
-        # One session per worker thread, reused across every ticker it
-        # handles. This used to build a fresh ``requests.Session()`` per
-        # ticker, so all five section requests for that ticker paid a new TCP
-        # connect and a full TLS handshake. On a cold 850-ticker fetch that
-        # was 24% of wall time opening connections it then threw away (py-spy
-        # self-time: 16.1% ``do_handshake``, 8.0% ``create_connection``).
-        # Per-thread keeps the isolation that motivated the original code,
-        # because ``requests.Session`` is not thread-safe, while letting HTTP
-        # keep-alive work across the ~106 tickers each worker handles.
-        #
-        # An injected session overrides that: it is an explicit request to
-        # route every call through one object (a test double, a proxy, a
-        # mounted retry adapter), so it is shared across the workers even
-        # though sharing is what the pool exists to avoid. That is the
-        # caller's call to make, and ``_size_session_pool`` gives it a
-        # connection pool wide enough for the fan-out it is about to see.
         shared = self.session if self._session_injected else None
         pool = _ThreadSessionPool()
 
@@ -769,8 +564,6 @@ class FMPFundamentalFetcher:
             return shared if shared is not None else pool.get()
 
         def fetch_one(ticker: str) -> tuple[str, pd.DataFrame]:
-            # FMP serves NSE/BSE data under the full ``RELIANCE.NS``/``.BO``
-            # symbol, so keep the exchange suffix for India; US symbols are bare.
             symbol = (
                 ticker.split(".", 1)[0].upper()
                 if self.market == "us"
@@ -794,8 +587,6 @@ class FMPFundamentalFetcher:
                 fallback=fallback,
                 ttl_seconds=self.cache_ttl,
                 operation=f"backtest fundamentals {symbol}",
-                # Each section already retries on its own; retrying the whole
-                # payload here would re-fetch every endpoint that succeeded.
                 retry=_FMP_PAYLOAD_RETRY,
             )
             frame = _normalize_fmp_payload(
@@ -814,27 +605,11 @@ class FMPFundamentalFetcher:
                 max_workers=self.max_workers,
             )
         finally:
-            # The executor has joined its threads by here, so every pooled
-            # session is unreachable. Close them rather than leave up to
-            # ``max_workers`` connection pools for the collector to reap.
             pool.close()
 
 
 @lru_cache(maxsize=1024)
 def _parse_india_period_end(label: str | None) -> pd.Timestamp | None:
-    """Quarter-end stamp for one openscreener or yfinance India period label.
-
-    An ISO label costs ~212us: both ``format=`` parses have to fail before the
-    inferring ``pd.to_datetime`` runs. This is called once per quarterly row on
-    both India fundamentals paths, and the same ~20 quarter-end labels repeat
-    across every ticker in the universe, so the result is cached.
-
-    Callers pass ``row.get("date")`` from a JSON payload, or a label the
-    yfinance path built with ``strftime``, so the argument is a string or
-    ``None``. This used to be three functions so that a non-string label could
-    take an uncached branch for ``lru_cache`` hashability; nothing in the tree
-    ever reached it, and both spellings the branch existed for are hashable.
-    """
     if not label:
         return None
     for fmt in ("%b %Y", "%B %Y"):
@@ -848,7 +623,7 @@ def _parse_india_period_end(label: str | None) -> pd.Timestamp | None:
     return ts.tz_localize(None).normalize() + pd.offsets.MonthEnd(0)
 
 
-def _fetch_openscreener_quarterly(symbol: str) -> dict[str, Any]:  # pragma: no cover
+def _fetch_openscreener_quarterly(symbol: str) -> dict[str, Any]:
     Stock = _optional.load("openscreener").Stock
 
     from screener.insiders import _HttpScraper
@@ -859,7 +634,7 @@ def _fetch_openscreener_quarterly(symbol: str) -> dict[str, Any]:  # pragma: no 
 
 def _fetch_yfinance_quarterly_revenue(
     ticker: str,
-) -> dict[str, Any]:  # pragma: no cover
+) -> dict[str, Any]:
     yf = _optional.load("yfinance")
 
     stock = yf.Ticker(ticker)
@@ -894,14 +669,6 @@ def _normalize_openscreener_payload(
     fields: tuple[str, ...],
     lag_days: int,
 ) -> pd.DataFrame:
-    """Normalize India quarterly rows whose dates are period-end estimates.
-
-    Openscreener and yfinance India rows are keyed by fiscal period end, not
-    by actual announcement time. The effective index is period-end plus
-    ``lag_days``. That estimate is not actual publication time and is not
-    original restatement-vintage history. Missing historical dates are not
-    invented beyond that documented lag.
-    """
     quarterly = _rows(payload, "quarterly_results")
     dated_rows: list[tuple[pd.Timestamp, dict[str, Any]]] = []
     skipped_undated = 0
@@ -949,8 +716,6 @@ def _normalize_openscreener_payload(
 
 
 class OpenScreenerFundamentalFetcher:
-    """Fetch India quarterly fundamentals from openscreener/screener.in."""
-
     markets = frozenset({"india"})
     effective_date_kind = EFFECTIVE_DATE_KIND_ESTIMATED_PERIOD_END_LAG
 
@@ -1038,8 +803,6 @@ class OpenScreenerFundamentalFetcher:
 
 
 class YFinanceFundamentalFetcher:
-    """Fetch India quarterly revenue fundamentals from yfinance."""
-
     markets = frozenset({"india"})
     effective_date_kind = EFFECTIVE_DATE_KIND_ESTIMATED_PERIOD_END_LAG
 
@@ -1125,7 +888,6 @@ _FUNDAMENTAL_PROVIDER_ALIASES = {"open-screener": "openscreener", "yf": "yfinanc
 
 
 def resolve_fundamental_provider(provider: str | None) -> str | None:
-    """Normalize a provider name without constructing its adapter."""
     resolved = (provider or "").strip().lower()
     if not resolved:
         return None
@@ -1136,7 +898,6 @@ def resolve_fundamental_provider(provider: str | None) -> str | None:
 
 
 def fundamental_filing_lag_days(provider: str | None) -> int:
-    """Return the default reporting lag for a normalized provider."""
     resolved = resolve_fundamental_provider(provider)
     return _FUNDAMENTAL_PROVIDERS[resolved].default_lag_days if resolved else 1
 
@@ -1149,7 +910,6 @@ def build_fundamental_fetcher(
     lag_days: int = 1,
     refresh: bool = False,
 ) -> FundamentalFetcher | None:
-    """Construct the one market-compatible adapter for a provider."""
     resolved = resolve_fundamental_provider(provider)
     if resolved is None:
         return None
@@ -1169,22 +929,12 @@ def build_fundamental_fetcher(
     return cast(FundamentalFetcher, definition.fetcher_type(**fetcher_args))
 
 
-# A fundamental value stays usable for this long after its effective date.
-# Annual filers report once in about 12 months and may file late, so 18 months
-# keeps every live series unbroken. Past it the provider has stopped serving
-# the field, and the last value is not a current observation.
 MAX_FUNDAMENTAL_AGE = pd.Timedelta(days=548)
 
 
 def _expire_stale_fundamentals(
     aligned: pd.DataFrame, events: pd.DataFrame
 ) -> pd.DataFrame:
-    """Blank each forward-filled value older than :data:`MAX_FUNDAMENTAL_AGE`.
-
-    The fill had no age limit, so a field whose feed stopped in 2019 still
-    ranked the name on its 2019 value in 2024. Age is measured per field from
-    the effective date of the value the bar carries.
-    """
     if aligned.empty or not isinstance(aligned.index, pd.DatetimeIndex):
         return aligned
     stamps = pd.Series(events.index, index=events.index)
@@ -1207,24 +957,6 @@ def merge_fundamentals_into_bars(
     filing_lag_days: int,
     effective_date_kind: str,
 ) -> dict[str, pd.DataFrame]:
-    """Forward-fill dated fundamentals onto each ticker's OHLCV frame.
-
-    This is the only sanctioned way a fundamental column reaches bars. The
-    fetcher has already shifted each filing to the date it became knowable
-    (filing date + ``filing_lag_days``), so the forward-fill here can never
-    place a value on a bar that precedes its own effective date.
-
-    Each merged frame is stamped with that fact via
-    :func:`~screener.factors.fundamentals.stamp_fundamentals`, and
-    :class:`screener.factors.BarFeatures` reads fundamentals only from stamped
-    frames. That turns "these columns are point-in-time" from a convention into
-    something the feature layer checks. The stamp is written *after* the join
-    because pandas drops ``attrs`` across ``DataFrame.join``.
-
-    ``effective_date_kind`` records whether those dates are real filing
-    timestamps or estimated period-end plus lag. Estimated dates must not be
-    reported as actual publication time.
-    """
     out: dict[str, pd.DataFrame] = {}
     for tv_symbol, bars in bars_by_tv.items():
         if bars is None or bars.empty:
@@ -1234,7 +966,6 @@ def merge_fundamentals_into_bars(
         if fundamentals is None or fundamentals.empty:
             out[tv_symbol] = bars
             continue
-        # Fill sparse events per field before aligning to the bar calendar.
         events = fundamentals.sort_index()
         aligned = events.ffill().reindex(bars.index, method="ffill")
         aligned = _expire_stale_fundamentals(aligned, events)

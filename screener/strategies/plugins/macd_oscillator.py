@@ -1,5 +1,3 @@
-"""MACD Oscillator strategy using 10 and 21 period simple moving averages."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -28,9 +26,6 @@ def strat_macd_oscillator(df: pd.DataFrame) -> list[ResearchTrade]:
     return _walk(entries, exits, cl, df["date"].values)
 
 
-# The rule now lives here once, as the expression both the backtester and the
-# pine_runner evaluate. The function above is kept unregistered as the
-# reference body that tests/test_bucket_a_parity.py compares against.
 register_expression_strategy(
     "macd_oscillator",
     entry="crossover(sma(close, 10), sma(close, 21))",

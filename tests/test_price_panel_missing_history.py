@@ -1,5 +1,3 @@
-"""Bounded missing price-provider history warnings on the price-panel path."""
-
 from __future__ import annotations
 
 import pandas as pd
@@ -86,7 +84,7 @@ def test_build_price_panel_forwards_fetcher_effective_date_kind() -> None:
         lag_days = 60
         effective_date_kind = EFFECTIVE_DATE_KIND_ESTIMATED_PERIOD_END_LAG
 
-        def fetch(self, tickers, start, end):  # noqa: ANN001, ANN201
+        def fetch(self, tickers, start, end):
             return {
                 "AAA": pd.DataFrame(
                     {"roe_ttm": [10.0]}, index=pd.DatetimeIndex(["2024-01-03"])

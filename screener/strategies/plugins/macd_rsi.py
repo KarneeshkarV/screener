@@ -1,5 +1,3 @@
-"""MACD cross + RSI oversold/overbought confirmation (5-bar window)."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -16,9 +14,6 @@ from screener.strategies.trades import ResearchTrade, _walk
 
 
 def strat_macd_rsi(df: pd.DataFrame) -> list[ResearchTrade]:
-    """entry: MACD crosses over signal AND RSI was <= 30 in last 5 bars
-    exit:  MACD crosses under signal AND RSI was >= 70 in last 5 bars
-    """
     close = df["close"].to_numpy(dtype=float)
     macd = _ema(close, 12) - _ema(close, 26)
     sig = _ema(macd, 9)
@@ -44,9 +39,6 @@ def strat_macd_rsi(df: pd.DataFrame) -> list[ResearchTrade]:
     return _walk(entries, exits, close, df["date"].values)
 
 
-# One definition: the backtester evaluates this expression and the pine_runner
-# gets a callable synthesised from it. The function above stays unregistered as
-# the reference body tests/test_bucket_b_parity.py compares against.
 register_expression_strategy(
     "macd_rsi",
     entry="crossover(macd_line, macd_signal) and rsi_prev5_min <= 30",

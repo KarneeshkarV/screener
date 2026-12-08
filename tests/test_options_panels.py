@@ -9,7 +9,6 @@ from click.testing import CliRunner
 from pydantic import ValidationError
 
 from screener import cache
-from screener.cli import cli as _root_cli  # import-order guard used by CLI modules
 from screener.options import cli as options_cli
 from screener.options.metrics import (
     classify_oi_changes,
@@ -89,7 +88,7 @@ def test_models_are_normalized_frozen_and_validate_quotes():
     with pytest.raises(ValidationError):
         _contract(bid=8.0, ask=7.0)
     with pytest.raises(ValidationError):
-        contract.oi = 2  # type: ignore[misc]
+        contract.oi = 2
     with pytest.raises(ValidationError, match="underlying mismatch"):
         OptionChain(
             underlying="XYZ",
@@ -192,7 +191,6 @@ def test_core_metrics_from_real_bhavcopy(sample_frame: pd.DataFrame):
     assert metrics.notional_volume == pytest.approx(
         (metrics.call_volume + metrics.put_volume) * 500 * 1275.9
     )
-    # IV is now inverted point-in-time from the bhavcopy settle price.
     assert metrics.median_iv is not None and 0 < metrics.median_iv < 5.0
     assert metrics.atm_iv is not None
 
@@ -313,7 +311,6 @@ def test_append_metrics_rows_enriches_with_rows_committed_by_another_writer(
 
     append_metrics_rows("options_race", pd.DataFrame([row(1, 0.2)]))
 
-    # Another writer commits day 2 just before this writer takes the lock.
     path = cache.panel_path("options_race")
     real_read = cache.read_frame
     injected = {"done": False}
@@ -330,7 +327,7 @@ def test_append_metrics_rows_enriches_with_rows_committed_by_another_writer(
 
     last = stored.sort_values("as_of").iloc[-1]
     assert stored["as_of"].dt.day.tolist() == [1, 2, 3]
-    assert last["iv_history_days"] == 3  # day 2 is part of day 3's history
+    assert last["iv_history_days"] == 3
     assert last["iv_rank"] == pytest.approx(50)
 
 
@@ -377,7 +374,6 @@ def test_append_read_show_and_build_panel(sample_frame: pd.DataFrame, panel_root
 
 
 def test_options_cli_build_and_show(monkeypatch, panel_root: Path):
-    assert _root_cli is not None
     runner = CliRunner()
     panel = pd.DataFrame(
         [

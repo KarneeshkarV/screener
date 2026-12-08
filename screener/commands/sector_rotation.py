@@ -1,5 +1,3 @@
-"""CLI for India and US sector research, without changing trading rules."""
-
 from __future__ import annotations
 
 import os
@@ -31,7 +29,6 @@ _PERIOD_PATTERN = re.compile(r"(?P<count>[1-9]\d*)(?P<unit>[dwmy])")
 
 
 def _period_start(end: date, period: str) -> date:
-    """Calendar start for ``N`` days, weeks, months, or years before ``end``."""
     count, unit = int(period[:-1]), period[-1]
     if unit == "d":
         return end - timedelta(days=count)
@@ -56,11 +53,6 @@ def _parse_period(_ctx: click.Context, _param: click.Parameter, value: str) -> s
 def _price_fetchers(
     injected: PriceFetcher | None,
 ) -> tuple[PriceFetcher, PriceFetcher | None]:
-    """yfinance first, with FMP as a whole-ticker fallback when a key is set.
-
-    The fallback is kept separate so the command can say which tickers came
-    from FMP. An injected fetcher or an explicit provider choice is used as is.
-    """
     if injected is not None:
         return injected, None
     provider = os.environ.get("SCREENER_PRICE_PROVIDER", "auto").lower()
@@ -73,7 +65,6 @@ def _price_fetchers(
 
 
 def _describe_sector_groups(selection: SectorSelection) -> None:
-    """Show offline group details, with a bounded agent preview and complete CSV."""
     catalogue = selection.catalogue
     spill_path = None
     if agentio.is_agent_mode():

@@ -1,5 +1,3 @@
-"""EMA10 crosses over EMA20; exit on bearish cross."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -24,9 +22,6 @@ def strat_ma_cross(df: pd.DataFrame) -> list[ResearchTrade]:
     return _walk(entries, exits, close, df["date"].values)
 
 
-# The rule now lives here once, as the expression both the backtester and the
-# pine_runner evaluate. The function above is kept unregistered as the
-# reference body that tests/test_bucket_a_parity.py compares against.
 register_expression_strategy(
     "ma_cross",
     entry="crossover(ema(close, 10), ema(close, 20))",

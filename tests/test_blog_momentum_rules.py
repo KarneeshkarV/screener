@@ -1,5 +1,3 @@
-"""Check source formulas and causality of the daily blog research adapters."""
-
 import numpy as np
 import pandas as pd
 

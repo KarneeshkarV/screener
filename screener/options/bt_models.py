@@ -1,10 +1,3 @@
-"""Typed contracts for the options position-P&L backtester.
-
-``OptionPositionTrade`` satisfies the neutral ``EventTradeSummary`` protocol
-used by ``screener.ledger.compute_event_trade_summary``. ``return_pct`` is
-premium-relative (``pnl / gross_entry_premium``), not margin-relative.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,36 +9,28 @@ from pydantic import BaseModel, ConfigDict, Field
 from screener.ledger import ExitReason, Trade
 from screener.options.models import OptionRight
 
-StrikeRule = str  # "atm" | "moneyness:<±pct>" | "anchor:<±pct>" | "delta:<abs>"
-ExpiryRule = str  # "front" | "next" | "dte:<n>"
+StrikeRule = str
+ExpiryRule = str
 
 
 @dataclass(frozen=True)
 class LegSpec:
-    """One leg of a multi-leg structure template."""
-
     right: OptionRight
-    side: int  # +1 long, -1 short
+    side: int
     lots: int = 1
     strike_rule: StrikeRule = "atm"
     expiry_rule: ExpiryRule = "front"
-    # Index of an earlier leg whose resolved strike anchors this leg's
-    # "anchor:<±pct>" strike rule (used for vertical wings).
     anchor_leg: int | None = None
 
 
 @dataclass(frozen=True)
 class StructureSpec:
-    """Named multi-leg option structure."""
-
     name: str
     legs: tuple[LegSpec, ...]
 
 
 @dataclass(frozen=True)
 class LegFill:
-    """Resolved fill for one leg of a completed (or open) position."""
-
     right: OptionRight
     strike: float
     expiry: date
@@ -58,21 +43,14 @@ class LegFill:
 
 
 class OptionPositionTrade(Trade):
-    """One completed multi-leg option extension of the neutral lifecycle.
-
-    ``return_pct`` is premium-relative (``pnl / gross entry premium * 100``),
-    not margin-relative. ``passed_filter`` is always True for taken trades so
-    event-trade aggregation includes them.
-    """
-
     symbol: str
     structure: str
     entry_date: date
     exit_date: date
     legs: tuple[LegFill, ...]
-    entry_premium: float  # signed: debit > 0, credit < 0
-    exit_premium: float  # signed, same convention
-    pnl: float  # rupees after costs
+    entry_premium: float
+    exit_premium: float
+    pnl: float
     return_pct: float
     exit_reason: ExitReason
     passed_filter: bool = True
@@ -80,8 +58,6 @@ class OptionPositionTrade(Trade):
 
 
 class OptionsBacktestConfig(BaseModel):
-    """Knobs for the India EOD options position backtester."""
-
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     market: Literal["india"] = "india"

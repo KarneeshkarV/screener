@@ -1,5 +1,3 @@
-"""Static HTML reports for the main screen command."""
-
 from __future__ import annotations
 
 import html
@@ -55,7 +53,6 @@ def _summary_cards(
     parts = []
     for label, value in cards:
         if label == "Criteria":
-            # A criteria name is one long token; truncate it so the card keeps its grid width.
             parts.append(
                 f'<article class="metric"><span>{html.escape(label)}</span>'
                 f'<strong class="truncate" title="{html.escape(criteria_name)}">'
@@ -80,7 +77,6 @@ def _format_screen_cell(col: str, value: object, market: str) -> str:
 
 
 def _screen_table_frame(df: pd.DataFrame, market: str) -> pd.DataFrame:
-    """Format screen rows with CLI column formatters so HTML skips scientific notation."""
     formatted = pd.DataFrame(index=df.index)
     for col in df.columns:
         label = COLUMN_LABELS.get(col, str(col))
@@ -142,7 +138,6 @@ def render_screen_report(
     cache_ttl: str = "",
     order_by: str = "",
 ) -> Path:
-    """Render a static, self-contained screen report and return its path."""
     output_path = Path(output_file)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -173,8 +168,6 @@ def render_screen_report(
                 top["name"] = top.index.astype(str)
             top["name"] = top["name"].astype(str)
             changes = top["change"].tolist()
-            # Horizontal bar_chart puts the first category at the top, and the
-            # frame is already sorted largest first.
             option = bar_chart(
                 top["name"].tolist(),
                 changes,

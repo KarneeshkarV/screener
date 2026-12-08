@@ -1,12 +1,3 @@
-"""The screen and the backtest must agree on a shared price-only score.
-
-``momentum_12_1`` used to name two different formulas: a 0-100 cross-sectional
-percentile of TradingView's ``Perf.Y``/``Perf.1M`` in the screen, and a raw
-``close[t-21]/close[t-252] - 1`` in the backtest. Backtesting the name told you
-nothing about what the screen would pick. Both now read one recipe in
-``screener.factors``; these tests pin that down.
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -27,7 +18,6 @@ _MARKET = "india"
 
 
 def _bars(start: float, daily_growth: float, periods: int = _N) -> pd.DataFrame:
-    """A deterministic geometric trend, so 12-1 momentum is exactly known."""
     index = _INDEX[-periods:]
     close = pd.Series(
         start * (1.0 + daily_growth) ** np.arange(periods, dtype=float),
@@ -46,7 +36,6 @@ def _bars(start: float, daily_growth: float, periods: int = _N) -> pd.DataFrame:
 
 
 def _backtest_rank_score(bars_by_tv: dict[str, pd.DataFrame]) -> dict[str, float]:
-    """Last-bar ``rank_score`` produced by the backtest ``prepare_bars`` hook."""
     discover_plugins()
     spec = registry.get("momentum_12_1")
     prepare = spec.prepare_bars
@@ -75,7 +64,6 @@ def _prepare_ctx(bars_by_tv: dict[str, pd.DataFrame]):
 def _screen_setup_score(
     bars_by_tv: dict[str, pd.DataFrame],
 ) -> pd.DataFrame:
-    """Run the screen adapter over the same bars via a stub price fetcher."""
     rows = pd.DataFrame(
         [{"ticker": tv, "name": tv.split(":")[-1]} for tv in bars_by_tv]
     )
@@ -92,15 +80,6 @@ def _screen_setup_score(
 
 
 def test_screen_and_backtest_momentum_12_1_are_the_same_number() -> None:
-    """Headline: one formula, two adapters. The raw value is identical.
-
-    ``setup_score`` is the within-scan 0-100 percentile of that raw value, so
-    downstream ``min_score`` thresholds keep working. The number that must
-    match the backtest's ``rank_score`` is the ``mom_12_1`` aux column.
-    A non-positive 12-1 name is not a candidate on either path: the screen
-    drops it before the percentile, the backtest keeps the raw value but
-    its ``ENTRY_PURE`` expression refuses the entry.
-    """
     bars_by_tv = {
         "NSE:ALPHA": _bars(100.0, 0.0020),
         "NSE:BETA": _bars(50.0, 0.0005),
@@ -117,7 +96,6 @@ def test_screen_and_backtest_momentum_12_1_are_the_same_number() -> None:
         assert screened.loc[tv, "mom_12_1"] == backtest[tv], tv
         assert 0.0 <= screened.loc[tv, OUTPUT_SCORE_COLUMN] <= 100.0
 
-    # Rank order of setup_score matches the backtester's ranking of survivors.
     assert list(screened[OUTPUT_SCORE_COLUMN].sort_values(ascending=False).index) == [
         tv
         for tv, _ in sorted(
@@ -137,7 +115,6 @@ def test_shared_recipe_matches_the_hand_written_formula() -> None:
 
 
 def test_short_history_is_excluded_not_bottom_ranked() -> None:
-    """NaN means ineligible. The legacy ``fillna(0)`` made it merely last."""
     bars_by_tv = {
         "NSE:LONG": _bars(100.0, 0.0015),
         "NSE:NEWLY": _bars(100.0, 0.0015, periods=60),
@@ -148,7 +125,6 @@ def test_short_history_is_excluded_not_bottom_ranked() -> None:
     assert screened["ticker"].tolist() == ["NSE:LONG"]
     assert screened[OUTPUT_SCORE_COLUMN].notna().all()
 
-    # The backtest path agrees: no score, so no slot.
     backtest = _backtest_rank_score(bars_by_tv)
     assert np.isnan(backtest["NSE:NEWLY"])
     assert not np.isnan(backtest["NSE:LONG"])
@@ -180,14 +156,6 @@ def test_bar_scorer_does_not_blend_with_snapshot_recipes() -> None:
 
 
 def test_scan_scores_only_the_rows_the_filters_returned(monkeypatch) -> None:
-    """Bars are fetched for the scan's rows, never for the whole market.
-
-    ``build_price_fetcher`` is patched where it is actually looked up
-    (``screener.backtester.data``, imported inside ``bar_scores_for_tickers``)
-    with ``raising=True``, so this test cannot reach the network even if the
-    explicit ``fetcher=`` injection below is ever dropped, and a rename of that
-    seam breaks the test loudly instead of silently re-enabling it.
-    """
     import screener.backtester.data as backtester_data
     import screener.scoring.bar_scores as bar_scores
 

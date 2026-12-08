@@ -1,5 +1,3 @@
-"""Click command for promoter and insider buying screens."""
-
 from __future__ import annotations
 
 import click
@@ -118,7 +116,6 @@ def run_promoter_buys(
     refresh: bool,
     cache_ttl: str,
 ) -> None:
-    """Run the promoter/insider-buying screen (no Click context required)."""
     from tradingview_screener import Query, col
 
     from screener.insiders import (

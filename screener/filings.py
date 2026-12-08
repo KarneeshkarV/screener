@@ -1,26 +1,3 @@
-"""US SEC filings reader backed by Financial Modeling Prep (FMP).
-
-Two FMP endpoints power this module, both behind the shared
-``screener.fmp`` transport and the ``screener.providers`` cache +
-resilience seam (mirroring ``screener.institutional`` / ``screener.insiders``):
-
-* ``{v3}/sec_filings/{symbol}?type=&page=`` — the recent SEC filings index
-  (10-K, 10-Q, 8-K, ...). Each row carries FMP's misspelled ``fillingDate``
-  plus ``acceptedDate``, ``type``, ``link`` (the EDGAR index page) and
-  ``finalLink`` (the primary document). Rows are paginated newest-first.
-* ``{v4}/financial-reports-json?symbol=&year=&period=`` — a filed 10-K/10-Q
-  rendered as XBRL R-file sections. The JSON object carries ``symbol``,
-  ``period`` and ``year`` keys, then one key per report section (e.g.
-  "CONSOLIDATED BALANCE SHEETS", "Revenue"). Section names are R-file titles:
-  they may be truncated to ~30 chars, carry ``_2`` de-duplication suffixes and
-  "(Tables)" variants. Each section value is a list of single-key dicts mapping
-  a row label to its list of cell values (the columns).
-
-Parsing/matching is kept pure and separate from I/O so tests can stub the
-fetchers. Only ``us`` is supported (these are SEC filings); the command layer
-rejects other markets.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -34,8 +11,6 @@ from screener.providers import CachedProvider, ProviderSpec
 
 logger = logging.getLogger(__name__)
 
-# FMP filings index: 24h cache; filed reports are immutable once accepted, so
-# their section JSON is cached for a week. Both share the "fmp" circuit breaker.
 _FMP_FILINGS_PROVIDER = CachedProvider(
     ProviderSpec(provider="fmp", namespace="fmp_filings", ttl_seconds=86400)
 )
@@ -45,19 +20,13 @@ _FMP_REPORT_PROVIDER = CachedProvider(
     )
 )
 
-# Safety cap on the filings-index pagination so bad data can't loop forever.
 _MAX_PAGES = 10
 
 VALID_PERIODS = ("FY", "Q1", "Q2", "Q3")
 
 
-# ── models ───────────────────────────────────────────────────────────────────
-
-
 @dataclass(frozen=True)
 class Filing:
-    """One SEC filing index row (dates parsed for display)."""
-
     symbol: str
     type: str
     filing_date: date | None
@@ -68,28 +37,21 @@ class Filing:
 
 @dataclass(frozen=True)
 class SectionRow:
-    """A single report row: a label and its list of cell values (columns)."""
-
     label: str
     values: list[str]
 
 
 @dataclass(frozen=True)
 class ReportSection:
-    """A named report section (an XBRL R-file) with its rows."""
-
     name: str
     rows: list[SectionRow]
 
     def raw(self) -> list[dict[str, list[str]]]:
-        """Reconstruct the section's raw ``[{label: [values]}, ...]`` shape."""
         return [{row.label: row.values} for row in self.rows]
 
 
 @dataclass(frozen=True)
 class FinancialReport:
-    """A parsed 10-K/10-Q: identity plus its ordered sections."""
-
     symbol: str
     period: str
     year: int | None
@@ -99,15 +61,7 @@ class FinancialReport:
         return [section.name for section in self.sections]
 
 
-# ── pure parsing ─────────────────────────────────────────────────────────────
-
-
 def parse_date(value: Any) -> date | None:
-    """Parse FMP's ``"2025-10-31 00:00:00"`` / ``"2025-10-31"`` into a ``date``.
-
-    Returns ``None`` for missing, blank or unparseable values rather than
-    raising, so a malformed row degrades to a blank cell instead of a crash.
-    """
     if value is None:
         return None
     text = str(value).strip()
@@ -149,12 +103,6 @@ def parse_filings(payload: Any) -> list[Filing]:
 
 
 def _parse_section(name: str, value: Any) -> ReportSection:
-    """Parse one section value (a list of single-key ``{label: [cells]}`` dicts).
-
-    Robust to the messy real shapes: non-list values, non-dict entries, dicts
-    with multiple keys, and scalar (non-list) cell values are all coerced into
-    ``SectionRow``s rather than raising.
-    """
     rows: list[SectionRow] = []
     entries = value if isinstance(value, list) else []
     for entry in entries:
@@ -170,13 +118,6 @@ def _parse_section(name: str, value: Any) -> ReportSection:
 
 
 def parse_report(payload: Any) -> FinancialReport | None:
-    """Parse a ``financial-reports-json`` object into a :class:`FinancialReport`.
-
-    Returns ``None`` when the payload is not a dict or carries no report
-    sections (FMP returns ``{}`` / an error object for missing reports). The
-    ``symbol``/``period``/``year`` metadata keys are stripped from the section
-    list; every remaining key becomes a section in payload order.
-    """
     if not isinstance(payload, dict):
         return None
     meta = {"symbol", "period", "year"}
@@ -199,20 +140,10 @@ def parse_report(payload: Any) -> FinancialReport | None:
 
 
 def match_sections(report: FinancialReport, pattern: str) -> list[ReportSection]:
-    """Case-insensitive substring match of ``pattern`` against section names.
-
-    Truncated names (``"CONSOLIDATED STATEMENTS OF OPER"``), ``_2`` suffixes and
-    "(Tables)" variants are matched as-is, so a short substring like ``"balance"``
-    finds ``"CONSOLIDATED BALANCE SHEETS"`` and every ``"... (Parenthetical)"``
-    sibling. A blank pattern matches nothing.
-    """
     needle = pattern.strip().lower()
     if not needle:
         return []
     return [s for s in report.sections if needle in s.name.lower()]
-
-
-# ── I/O behind the provider seam ─────────────────────────────────────────────
 
 
 def _fetch_filings_raw(
@@ -224,8 +155,6 @@ def _fetch_filings_raw(
     cache_ttl: float | None,
     refresh: bool,
 ) -> list[dict]:
-    """Fetch (paginated) raw filing rows for ``symbol`` through the FMP seam."""
-
     def _fetch() -> list[dict]:
         client = fmp.FmpClient(api_key, timeout=20)
         path = f"sec_filings/{urllib.parse.quote(symbol)}"
@@ -267,7 +196,6 @@ def load_filings(
     cache_ttl: float | None = 86400,
     refresh: bool = False,
 ) -> list[Filing]:
-    """Load up to ``limit`` recent SEC filings for one US ``symbol``."""
     raw = _fetch_filings_raw(
         symbol,
         api_key=api_key,
@@ -288,8 +216,6 @@ def _fetch_report_raw(
     cache_ttl: float | None,
     refresh: bool,
 ) -> Any:
-    """Fetch the raw ``financial-reports-json`` object through the FMP seam."""
-
     def _fetch() -> Any:
         client = fmp.FmpClient(api_key, base_url=fmp.FMP_V4_BASE_URL, timeout=20)
         return client.get(
@@ -316,7 +242,6 @@ def load_report(
     cache_ttl: float | None = 7 * 86400,
     refresh: bool = False,
 ) -> FinancialReport | None:
-    """Load and parse a 10-K/10-Q section report for one US ``symbol``."""
     payload = _fetch_report_raw(
         symbol,
         api_key=api_key,

@@ -1,20 +1,3 @@
-"""Chart/price/volume ranking recipes.
-
-``ema`` preserves the historical ``scanner._add_setup_score`` weights so the
-default screen path stays numerically equivalent.
-
-Everything registered with ``@scorer`` here is ``data_source="snapshot"``:
-each recipe reads TradingView's precomputed per-row fields - the vendor
-``RSI``, ``relative_volume_10d_calc``, ``market_cap_basic``, the EMA/SMA
-columns and the 52-week high/low. Those arrive as one as-of-today value with
-no history behind them, so ranking a *past* day by them would use numbers
-nobody had on that day. That is why they are screen-only and
-``ensure_backtestable_scorer`` rejects them in the backtest path.
-
-``momentum_12_1`` is the exception: it is ``data_source="bars"`` and delegates
-to the shared price-only recipe in ``screener.factors``.
-"""
-
 from __future__ import annotations
 
 import pandas as pd
@@ -65,12 +48,6 @@ _INTRADAY_BREAKOUT_COLUMNS = (
 
 
 def _score_ema_setup(df: pd.DataFrame) -> pd.Series:
-    """Trend stack + liquidity + RSI sweet spot − overextension.
-
-    Weights (legacy setup_score):
-      25*liquidity + 30*trend + 15*momentum + 15*mcap
-      + 10*rsi_quality + 5*price_quality − 15*overextension
-    """
     close = numeric(df, "close")
     ema5 = numeric(df, "EMA5")
     ema20 = numeric(df, "EMA20")
@@ -99,11 +76,6 @@ def _score_ema_setup(df: pd.DataFrame) -> pd.Series:
     ).round(2)
 
 
-# ``momentum_12_1`` is bar-derived, not a snapshot recipe. It used to be
-# ``100 * percentile((1 + Perf.Y) / (1 + Perf.1M) - 1)``, a different number
-# from the ``momentum_12_1`` backtest strategy of the same name, so a backtest
-# said nothing about what the screen would pick. Both now read the one recipe
-# in ``screener.factors.recipes``.
 register_bar_scorer(
     "momentum_12_1",
     "momentum_12_1",
@@ -164,7 +136,6 @@ def score_ema(df: pd.DataFrame) -> pd.Series:
 
 
 def _score_breakout_family(df: pd.DataFrame) -> pd.Series:
-    """Proximity to 52w high + volume confirmation + mild trend support."""
     close = numeric(df, "close")
     high = numeric(df, "price_52_week_high")
     rvol = numeric(df, "relative_volume_10d_calc")
@@ -175,12 +146,10 @@ def _score_breakout_family(df: pd.DataFrame) -> pd.Series:
     rsi = numeric(df, "RSI")
 
     near_high = proximity_to_high(close, high)
-    # Prefer cross-sectional rank of RVOL when present; fall back to change energy.
     vol_surge = rvol_surge(rvol, change)
     liquidity = liquidity_from_dollar_volume(volume, close)
     trend = above_flag(ema20, ema200)
     rsi_q = rsi_quality(rsi, center=65.0, half_width=35.0)
-    # Mild penalty if already far above EMA20 (chasing exhaust).
     penalty = overextension_penalty(close, ema20, start=0.15, span=0.30)
 
     return (
@@ -211,13 +180,6 @@ def score_breakout(df: pd.DataFrame) -> pd.Series:
     data_source=SNAPSHOT_SOURCE,
 )
 def score_above_avg_volume(df: pd.DataFrame) -> pd.Series:
-    """Rank a volume-only cut by how big the surge is and how liquid the name.
-
-    The criterion is a prefilter first: it fronts the ``breakout`` strategy's
-    ``volume > sma(volume, 10)`` leg. Selected on its own it still needs a
-    ranking, and the only thing it asserts about a name is the surge, so that
-    is what it ranks on.
-    """
     rvol = numeric(df, "relative_volume_10d_calc")
     change = numeric(df, "change")
     volume = numeric(df, "volume")
@@ -287,7 +249,6 @@ def score_intraday_momentum(df: pd.DataFrame) -> pd.Series:
 
     vol_surge = rvol_surge(rvol, change)
     day_move = momentum_change(change)
-    # Intraday sweet spot is a bit hotter than the swing RSI center.
     rsi_q = rsi_quality(rsi, center=65.0, half_width=25.0)
     liquidity = liquidity_from_dollar_volume(volume, close)
     trend = above_flag(close, ema20) * 0.5 + above_flag(ema20, ema200) * 0.5

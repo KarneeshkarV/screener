@@ -1,12 +1,3 @@
-"""Promoter share-pledge percentage — dual-source (NSE filings + openscreener).
-
-FMP has no promoter-pledge endpoint (pledge is an India-specific disclosure),
-so ``pledge_pct`` is sourced from the NSE Corporate Filings "Pledged Data"
-endpoint (authoritative regulatory primary) with the screener.in shareholding
-page as a fallback when NSE has no row. The two providers use distinct
-circuit-breaker names so one outage does not suppress the other.
-"""
-
 from __future__ import annotations
 
 import re
@@ -23,16 +14,11 @@ from screener.unusual_volume.nse_client import nse_cached_json
 
 _NSE_PLEDGE_URL = "https://www.nseindia.com/api/corporate-pledgedata?symbol={sym}"
 EVENT_FIELDS = ("pledge_pct",)
-# screener.in renders e.g. "Pledged percentage</span> ... 12.34%" in the
-# shareholding section. Match the number that follows the label.
 _OSC_PLEDGE_RE = re.compile(
     r"pledged?\s*percentage[^0-9%]{0,60}?([0-9][0-9,]*(?:\.[0-9]+)?)\s*%",
     re.IGNORECASE | re.DOTALL,
 )
 
-# screener.in pledge scrape: 7d cache, "screener-in" circuit breaker. The
-# provider owns retries, rate limiting and the breaker; the scraper inside it
-# runs unwrapped so each page costs one rate token.
 _OSC_PLEDGE_PROVIDER = CachedProvider(
     ProviderSpec(
         provider="screener-in", namespace="openscreener_pledge", ttl_seconds=7 * 86400
@@ -48,7 +34,6 @@ def _as_pct(value: object) -> float | None:
 
 
 def fetch_nse_pledge(symbol: str, *, refresh: bool = False) -> float | None:
-    """Latest promoter-pledged % from NSE Corporate Filings, or None."""
     url = _NSE_PLEDGE_URL.format(sym=urllib.parse.quote(symbol.upper()))
     raw = nse_cached_json(
         "nse_pledge",
@@ -73,7 +58,6 @@ def fetch_nse_pledge(symbol: str, *, refresh: bool = False) -> float | None:
         val = _as_pct(latest.get(key))
         if val is not None:
             return val
-    # Fallback: any percent-like key mentioning "pledge" with a numeric value.
     for key, val in latest.items():
         key_l = str(key).lower()
         if "pledge" in key_l and ("per" in key_l or "%" in key_l or "percent" in key_l):
@@ -84,11 +68,7 @@ def fetch_nse_pledge(symbol: str, *, refresh: bool = False) -> float | None:
 
 
 def fetch_openscreener_pledge(name: str, *, refresh: bool = False) -> float | None:
-    """Promoter-pledged % scraped from the screener.in shareholding section."""
-
     def _fetch() -> float | None:
-        # Raw fetch: the provider owns retries, so an outage raises and is not
-        # cached; only a definitive miss (404 -> "") caches as None.
         html = _HttpScraper(resilient=False).fetch_page(name)
         if not html:
             return None
@@ -107,7 +87,6 @@ def fetch_openscreener_pledge(name: str, *, refresh: bool = False) -> float | No
 def resolve_pledge_pct(
     symbol: str, name: str, *, refresh: bool = False
 ) -> float | None:
-    """Preferred = NSE filings; fallback = openscreener when NSE has no row."""
     nse = fetch_nse_pledge(symbol, refresh=refresh)
     if nse is not None:
         return nse
@@ -117,7 +96,6 @@ def resolve_pledge_pct(
 def overlay_pledge(
     events: list[Event], *, refresh: bool = False, max_workers: int = 6
 ) -> None:
-    """Mutate each event's ``pledge_pct`` in place."""
     if not events:
         return
     symbols = sorted({ev.symbol.upper() for ev in events})

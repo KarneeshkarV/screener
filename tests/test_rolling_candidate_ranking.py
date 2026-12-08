@@ -1,12 +1,3 @@
-"""The per-day candidate scan ranks in NumPy; pandas is kept here as the oracle.
-
-``_candidate_rows_for_day`` runs on every scanned day, so it no longer builds
-a pandas Series to take the percentile or a DataFrame to sort by factor
-score. These tests pin that the NumPy spellings return what the pandas ones
-did, ties included, since a tie broken differently changes which name fills a
-slot.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -27,8 +18,6 @@ from screener.backtester.rolling_candidates import (
 def test_average_rank_matches_pandas_percentile_rank(seed: int) -> None:
     rng = np.random.default_rng(seed)
     size = int(rng.integers(1, 60))
-    # Few distinct values so most draws carry ties; one seed in four is
-    # continuous, plus infinities, which pandas ranks like any other value.
     values = rng.integers(0, 5, size).astype(float)
     if seed % 4 == 0:
         values = rng.normal(size=size)
@@ -119,15 +108,12 @@ def test_alignment_falls_back_to_pandas_whenever_ticks_do_not_compare(index):
     series = pd.Series(values, index=index)
     bars = {"AAA": pd.DataFrame({"close": np.ones(len(index))}, index=index)}
 
-    # Whatever pandas makes of the pair - including a tz-aware frame against a
-    # naive calendar, whose instants must not be matched by raw ticks - the
-    # mask has to agree with it.
     mask = _signal_mask_matrix({"AAA": series}, bars, master, ["AAA"])
     expected = series.reindex(master).fillna(False).astype(bool)
     assert mask["AAA"].to_numpy().tolist() == expected.to_numpy().tolist()
 
     if not index.is_monotonic_increasing:
-        return  # searchsorted has no meaning on an unsorted index either way
+        return
     try:
         expected_last = index.searchsorted(master, side="right") - 1
     except TypeError:

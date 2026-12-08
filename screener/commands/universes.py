@@ -1,5 +1,3 @@
-"""Discover built-in and user-defined universe providers."""
-
 from __future__ import annotations
 
 from datetime import datetime
@@ -167,7 +165,6 @@ def backfill_universe(
 
 
 def _snapshot_counts(path: Path) -> dict[str, int]:
-    """Return symbols-per-effective-date for a written snapshot CSV."""
     frame = pd.read_csv(path, dtype=str)
     counts = frame.groupby("effective_date")["symbol"].nunique()
     return {str(key): int(value) for key, value in counts.items()}

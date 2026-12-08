@@ -1,12 +1,3 @@
-"""Sentiment providers for the earnings backtest.
-
-Analyst upgrades/downgrades (yfinance, US) and options-implied sentiment —
-put/call ratio + median IV — from yfinance (US) or the NSE option chain (India).
-
-The compatibility facade re-exports the public names from this canonical
-module; this module never imports the facade back.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -32,16 +23,7 @@ else:
 logger = logging.getLogger(__name__)
 
 
-# ── Analyst upgrades/downgrades ────────────────────────────────────────
-
-
 def fetch_analyst_sentiment(ticker: str, market: str = "us") -> dict | None:
-    """Compute analyst sentiment.
-
-    For US: uses yfinance upgrades_downgrades.
-    For India: returns None; this avoids Yahoo lookups and keeps India on
-    NSE/OpenScreener sources.
-    """
     if market == "india":
         return None
 
@@ -92,11 +74,7 @@ def fetch_analyst_sentiment(ticker: str, market: str = "us") -> dict | None:
     )
 
 
-# ── Options / IV sentiment ──────────────────────────────────────────────
-
-
 def fetch_iv_sentiment_yf(ticker: str) -> dict | None:
-    """Compute put/call ratio and IV percentile from yfinance (US only)."""
 
     def _fetch() -> dict | None:
         _configure_yfinance()
@@ -159,17 +137,6 @@ def fetch_iv_sentiment_yf(ticker: str) -> dict | None:
 
 
 def fetch_iv_sentiment_nse(symbol: str) -> dict | None:
-    """Compute put/call ratio and IV from the NSE option chain.
-
-    *symbol* is the NSE symbol (e.g. 'RELIANCE'), NOT the yfinance ticker.
-    Routes through the shared ``unusual_volume`` NSE seam
-    (:func:`~screener.unusual_volume.option_chain.fetch_option_chain` — primed
-    session, soft-block reprime, circuit breaker) and derives the OI put/call
-    ratio, median strike IV, and traded volume via
-    :func:`~screener.options.metrics.compute_chain_metrics`. The returned dict
-    shape matches :func:`fetch_iv_sentiment_yf` so strategy consumers are
-    source-agnostic.
-    """
 
     def _fetch() -> dict | None:
         try:
@@ -184,10 +151,6 @@ def fetch_iv_sentiment_nse(symbol: str) -> dict | None:
                 return None
             metrics = compute_chain_metrics(chain)
 
-            # P/C ratio on OI (more stable than volume). A zero-OI call leg
-            # collapses to None; preserve the legacy default of 1.0 (neutral)
-            # when call OI is absent so downstream numeric comparisons in the
-            # iv_sentiment strategy never see None.
             ce_oi = metrics.call_oi or None
             pe_oi = metrics.put_oi
             pc_ratio = round(pe_oi / ce_oi, 4) if ce_oi else 1.0
@@ -218,9 +181,7 @@ def fetch_iv_sentiment_nse(symbol: str) -> dict | None:
 
 
 def fetch_iv_sentiment(ticker: str, market: str = "us") -> dict | None:
-    """Dispatch IV sentiment to the appropriate source."""
     if market == "india":
-        # Strip .NS suffix for the NSE symbol.
         symbol = ticker.replace(".NS", "").replace(".BO", "")
         return fetch_iv_sentiment_nse(symbol)
     return fetch_iv_sentiment_yf(ticker)

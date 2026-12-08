@@ -1,5 +1,3 @@
-"""Historical backtest orchestration."""
-
 from __future__ import annotations
 
 from collections import deque
@@ -69,17 +67,6 @@ def select_candidates(
     cfg: BacktestConfig | None = None,
     caches: _RunCaches | None = None,
 ) -> tuple[pd.DataFrame, list[str]]:
-    """Evaluate entry AST at ``as_of`` for each ticker and rank survivors.
-
-    ``as_of`` is the signal bar's own stamp. A ticker with no bar at that
-    stamp is not a candidate.
-
-    The entry AST is evaluated once over each ticker's full frame and indexed
-    positionally at the ``as_of`` bar (every Pine op is causal, so this matches
-    the truncated-history evaluation — the same discipline the rolling engine's
-    ``_precompute_entry_signals`` relies on). Pass ``caches`` to share those
-    evaluations with the reserve-rotation simulator.
-    """
     rows = []
     warnings: list[str] = []
     filtered_count = 0
@@ -88,24 +75,16 @@ def select_candidates(
     pool_limit = max(top_n * max(reserve_multiple, 1), top_n)
     if caches is None:
         caches = _RunCaches()
-    # Price, liquidity, and history checks run before any entry evaluation, so
-    # a rejected name is never evaluated, as on the per-ticker path.
     eligible: dict[str, int] = {}
     skipped: dict[str, str] = {}
     for ticker, bars in bars_by_ticker.items():
         if bars is None or bars.empty:
             skipped[ticker] = f"no data: {ticker}"
             continue
-        # bars.index is a sorted DatetimeIndex; searchsorted mirrors the
-        # previous ``bars.index <= as_of`` mask without copying the history.
         pos = int(bars.index.searchsorted(as_of, side="right")) - 1
         if pos + 1 < lookback_required + 1:
             skipped[ticker] = f"insufficient lookback ({pos + 1} bars): {ticker}"
             continue
-        # The signal must print on the signal bar itself. A name whose last
-        # bar is older (a delisting, a halt, a feed that stopped) did not
-        # trade at ``as_of``; carrying its old bar forward ranked it as live.
-        # The rolling engine aligns signals by exact label for the same reason.
         if bars.index[pos] != as_of:
             stale_count += 1
             continue
@@ -129,7 +108,7 @@ def select_candidates(
         if isinstance(signal, PineError):
             warnings.append(f"entry eval failed: {ticker}: {signal}")
             continue
-        if signal.empty:  # pragma: no cover - bars are non-empty here
+        if signal.empty:
             continue
         last = signal.iloc[pos]
         if pd.isna(last) or not bool(last):
@@ -172,15 +151,6 @@ def select_candidates(
 
 
 def _rank_candidates(df: pd.DataFrame, min_score: float | None) -> pd.DataFrame:
-    """Order signal-day candidates the way the rolling engine does.
-
-    Mirrors ``rolling_candidates._candidate_rows_for_day``: a factor strategy
-    (one whose prepared bars carry ``rank_score``) ranks by score descending,
-    ties broken by dollar volume, and a name with a NaN score or dollar volume
-    is not a candidate. Every other strategy keeps the dollar-volume order.
-    ``min_score`` drops names below that setup-score percentile of the field.
-    The two engines must agree on who is bought.
-    """
     df = df[~np.isnan(df["as_of_dollar_vol"].to_numpy(dtype=float))]
     key = "rank_score" if "rank_score" in df.columns else "as_of_dollar_vol"
     if key == "rank_score":
@@ -203,16 +173,6 @@ def _rank_candidates(df: pd.DataFrame, min_score: float | None) -> pd.DataFrame:
 
 
 class _ReserveRotationSource:
-    """Historical :class:`~screener.backtester.day_loop.CandidateSource` adapter.
-
-    Owns the historical fill half: a fixed reserve queue selected once at
-    ``as_of`` plus optional same-ticker re-entry into a just-vacated slot.
-    ``before_exits`` promotes any pending re-entries whose entry signal has
-    re-fired; ``after_exits`` schedules re-entries for the slots that freed this
-    day and rotates the reserve queue into the rest. All state (slot maps,
-    portfolio, queues) is shared by reference with the driver.
-    """
-
     def __init__(
         self,
         *,
@@ -249,7 +209,6 @@ class _ReserveRotationSource:
         self.reserve_queue = reserve_queue
         self.taken = taken
         self._reserve_rows = {str(row["ticker"]): row for row in reserve_queue}
-        # Slots whose queued order is a re-entry, not a reserve rotation.
         self._reentry_orders: set[int] = set()
         self._warned_exit_failures: set[str] = set()
         self.warnings = warnings
@@ -277,17 +236,6 @@ class _ReserveRotationSource:
             warnings=self.warnings,
             is_final_bar=bool(self._last_day is not None and day >= self._last_day),
         )
-        # A queued order dropped without a fill (no bar left, a non-finite
-        # reference price, no affordable share) never held the name, so the
-        # name goes back to the pool and the reserve back into the queue.
-        # It goes to the back, not the front: a reserve that cannot fill at
-        # its execution bar would otherwise be popped again by the same day's
-        # reserve rotation and block every reserve behind it for the rest of
-        # the run. The scan-time whole-share check in ``after_exits`` is the
-        # first line of defence; this keeps a gap-up or missing execution bar
-        # from re-starving the queue. The back still keeps it in rotation.
-        # A dropped re-entry waits for its next signal again: it never fired,
-        # so it keeps the re-entry count it took when the slot freed.
         for slot_id, ticker in queued.items():
             if slot_id in self.pending_entry_orders:
                 continue
@@ -309,9 +257,6 @@ class _ReserveRotationSource:
         grows_slots = sizing_allows_slot_growth(cfg.sizing_rule)
         self._fill_pending(day, at_close=False)
         if self.pending_reentry:
-            # Only a reinvesting rule reads marked equity; every other rule
-            # sizes off realized equity (or, frozen, off initial capital),
-            # neither of which needs marks, so do not pay for them otherwise.
             current_equity = (
                 marked_portfolio_equity(portfolio, self.bars_by_tv, day)
                 if grows_slots
@@ -321,9 +266,7 @@ class _ReserveRotationSource:
             total_pending = len(pending)
             for slot_id, ticker in pending:
                 slot_frame = self.slot_bars.get(slot_id)
-                if (  # pragma: no cover - freed slots always have slot_bars set
-                    slot_frame is None or slot_frame.empty
-                ):
+                if slot_frame is None or slot_frame.empty:
                     del self.pending_reentry[slot_id]
                     continue
                 reentry_signal_idx = _eligible_reserve_signal_idx(
@@ -372,10 +315,6 @@ class _ReserveRotationSource:
                 self.pending_reentry[slot_id] = freed_slot.state.ticker
                 held_for_reentry.add(slot_id)
 
-        # A rejected or expired queued entry also releases its slot today.
-        # Rotate reserves now, never back on the earlier signal day. A slot
-        # still waiting for a re-entry is offered too: the re-entry had its
-        # chance in before_exits today and did not fire.
         freed.extend(
             slot_id
             for slot_id, state in self.slot_states.items()
@@ -392,22 +331,11 @@ class _ReserveRotationSource:
             if grows_slots
             else None
         )
-        # The exit day belongs to the re-entry: it is first checked tomorrow.
         refillable = [s for s in freed if s not in held_for_reentry]
-        # Queueing does not debit portfolio cash until fill time in ``book.py``,
-        # so every slot in this pass shares the same per-slot cash ceiling.
         total_refillable = len(refillable)
-        # A reserve rejected for one empty slot is rejected for every other
-        # slot on the same day: its signal, filters, budget and affordability
-        # all read inputs that are fixed before this slot loop (queueing moves
-        # no cash and ``max_concurrent_per_ticker == 1``). Remember the
-        # rejections so the next empty slot does not rescan the whole deferred
-        # queue. This lives inside one day's call and never crosses days.
         rejected: set[str] = set()
 
         for slot_id in refillable:
-            # A reserve whose signal or budget fails today stays queued for a
-            # later day; only taken or bar-less names leave the queue.
             deferred: deque[dict] = deque()
             while self.reserve_queue:
                 reserve = self.reserve_queue.popleft()
@@ -417,8 +345,6 @@ class _ReserveRotationSource:
                 if ticker in rejected:
                     deferred.append(reserve)
                     continue
-                # No default: dict.get evaluates its default eagerly, so
-                # ``pd.DataFrame()`` built and threw away a frame per reserve.
                 reserve_bars = self.bars_by_tv.get(ticker)
                 if reserve_bars is None or reserve_bars.empty:
                     continue
@@ -469,12 +395,6 @@ class _ReserveRotationSource:
                     )
                     <= 0
                 ):
-                    # Reject using only completed signal data (signal close or
-                    # causal limit price). A whole share this budget cannot buy
-                    # now would be cancelled on its later execution bar
-                    # (ADR 0005), and even demoted to the back it would be
-                    # re-scanned every day. Keeping it deferred lets a later
-                    # signal close promote it instead.
                     rejected.add(ticker)
                     deferred.append(reserve)
                     continue
@@ -487,7 +407,6 @@ class _ReserveRotationSource:
                 self.slot_bars[slot_id] = reserve_bars
                 self.taken.add(ticker)
                 if self.pending_reentry.pop(slot_id, None) is not None:
-                    # The re-entry never fired, so it did not use its count.
                     self.reentries_left[slot_id] += 1
                 break
             self.reserve_queue.extendleft(reversed(deferred))
@@ -501,14 +420,6 @@ def _master_calendar(
     as_of_ts: pd.Timestamp,
     horizon_end: pd.Timestamp,
 ) -> list[pd.Timestamp]:
-    """Sorted union of every ticker's bar stamps in ``(as_of, horizon_end]``.
-
-    Collecting boxed ``Timestamp`` objects into a Python set pays a hash and an
-    object allocation per bar across the whole universe. When every non-empty
-    index is a naive ``DatetimeIndex`` of one unit, the same answer is two
-    comparisons plus ``np.unique`` over the int64 nanosecond ticks. Anything
-    else (tz-aware, non-datetime, mixed units) keeps the original set path.
-    """
     day_arrays: list[np.ndarray] = []
     day_unit: _TimeUnit | None = None
     naive = True
@@ -558,12 +469,6 @@ def _run_event_driven_sim(
     warnings: list[str],
     caches: _RunCaches | None = None,
 ) -> list[pd.Timestamp]:
-    """Chronological event-driven simulator with optional reserve rotation.
-
-    Returns ``master_dates``, the full cross-universe trading-day calendar the
-    simulation ran over, so the caller can seed the equity-curve calendar with
-    every real trading day in the horizon (not just trade-covered days).
-    """
     if caches is None:
         caches = _RunCaches()
     fill_model = FillModel(cfg, cost_model=portfolio.cost_model)
@@ -683,12 +588,6 @@ def _run_event_driven_sim(
 
 
 def _session_cutoff(as_of: date | datetime) -> pd.Timestamp:
-    """Latest instant a bar may carry and still be visible at ``as_of``.
-
-    A plain date covers its whole session, so on an intraday interval the
-    16:00 bar of that date is in and its first bar is not skipped. An instant
-    stays an instant. Mirrors ``signal_panel._resolve_as_of_bar``.
-    """
     if isinstance(as_of, datetime):
         return pd.Timestamp(as_of)
     return pd.Timestamp(as_of) + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
@@ -697,11 +596,6 @@ def _session_cutoff(as_of: date | datetime) -> pd.Timestamp:
 def _resolve_signal_bar(
     bars_by_tv: dict[str, pd.DataFrame], cutoff: pd.Timestamp
 ) -> pd.Timestamp | None:
-    """Last bar any ticker printed at or before ``cutoff``: the signal bar.
-
-    A weekend or holiday ``as_of`` therefore signs on the prior session's
-    bar and stamps that bar as ``signal_date``, never a day nobody traded.
-    """
     last: pd.Timestamp | None = None
     for bars in bars_by_tv.values():
         if bars is None or bars.empty:
@@ -715,18 +609,10 @@ def _resolve_signal_bar(
 
 
 def _historical_horizon_end(as_of: pd.Timestamp, cfg: BacktestConfig) -> pd.Timestamp:
-    """Use the same full horizon for historical fetching and reserve simulation."""
     return as_of + pd.Timedelta(days=max(cfg.hold * 3 + 60, 90))
 
 
 def _rolling_only_gate_warnings(cfg: BacktestConfig) -> list[str]:
-    """Name every set gate the historical engine does not apply.
-
-    These gates read a per-day cross-section (regime state, earnings calendar,
-    sector groups, a dated membership or ADV-ranked universe), so they exist
-    only in the rolling engine. A one-date backtest must say it ignored them
-    rather than report numbers that look gated.
-    """
     ignored = [
         name
         for name, active in (
@@ -758,11 +644,7 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
     lookback = required_lookback(entry_ast)
     if exit_ast is not None:
         lookback = max(lookback, required_lookback(exit_ast))
-    # Prepared columns (rank scores, trailing-vol columns) are invisible to the
-    # entry/exit AST. Raise the fetch window now or those columns stay NaN.
     lookback = max(lookback, strategy_required_lookback(cfg.strategy_name, warnings))
-    # Fetch history for the liquidity and sizing windows too, as the rolling
-    # panel does, without making them an entry-eligibility gate.
     fetch_lookback = max(
         lookback,
         cfg.avg_dollar_volume_window,
@@ -794,8 +676,6 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
         warn_unadjustable_fmp_frames(price_panel)
         price_panel = apply_splits_only_adjustment(price_panel)
 
-    # See rolling_simulation: dict.get's default is eager, so the comprehension
-    # form built one throwaway DataFrame per symbol.
     bars_by_tv = {}
     for tv in tv_symbols:
         panel_bars = price_panel.get(yf_by_tv[tv])
@@ -876,15 +756,6 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
     )
 
     trades = portfolio.closed_trades()
-    # Seed the equity-curve calendar with the full cross-universe trading-day
-    # horizon (``master_dates``), not just trade-covered days. Otherwise any day
-    # where every slot is simultaneously flat is dropped from the index, and the
-    # bar-count annualization in metrics.py silently compresses elapsed time,
-    # wildly inflating cagr/sharpe/vol. Mirrors rolling.py's _assemble_results.
-    #
-    # The calendar ends at the last exit. The simulated horizon is only a
-    # fetch bound; bars after the book went flat for good would add a flat
-    # tail whose length depends on how much future data the provider holds.
     if trades:
         last_exit = max(pd.Timestamp(trade.exit_date) for trade in trades)
         master_dates = [d for d in master_dates if d <= last_exit]
@@ -892,14 +763,12 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
     date_set.add(as_of_ts)
     for trade in trades:
         frame = bars_by_tv.get(trade.ticker)
-        if frame is None or frame.empty:  # pragma: no cover - traded ticker has bars
+        if frame is None or frame.empty:
             continue
-        # frame.index is a sorted DatetimeIndex; slice by position instead of
-        # building two boolean masks per trade.
         lo = frame.index.searchsorted(pd.Timestamp(trade.entry_date), side="left")
         hi = frame.index.searchsorted(pd.Timestamp(trade.exit_date), side="right")
         date_set.update(frame.index[lo:hi].tolist())
-    if not date_set:  # pragma: no cover - date_set always seeded with as_of
+    if not date_set:
         date_set.update(
             pd.date_range(
                 as_of_ts, as_of_ts + pd.Timedelta(days=cfg.hold * 2), freq="B"

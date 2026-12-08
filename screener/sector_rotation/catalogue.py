@@ -1,5 +1,3 @@
-"""Validated sector group catalogue with explicit research membership provenance."""
-
 from __future__ import annotations
 
 import re
@@ -18,7 +16,6 @@ from screener.symbols import tv_to_yf
 
 
 def _validate_source_url(value: str) -> str:
-    """Require an external HTTP source URL without credentials or control characters."""
     decoded = unquote(value)
     if any(c.isspace() for c in value) or any(
         ord(c) < 32 or 127 <= ord(c) <= 159 for c in decoded
@@ -84,8 +81,6 @@ def _validate_source_url(value: str) -> str:
 
 
 class SectorGroup(BaseModel):
-    """One editable research basket; overlapping groups are permitted."""
-
     model_config = ConfigDict(extra="forbid", frozen=True)
     id: str
     name: str = Field(min_length=1)
@@ -137,8 +132,6 @@ class SectorGroup(BaseModel):
 
 
 class SectorCatalogue(BaseModel):
-    """Current curated membership is never a point-in-time constituent history."""
-
     model_config = ConfigDict(extra="forbid", frozen=True)
     version: int = Field(ge=1, le=1)
     market: Literal["india", "us"]
@@ -173,8 +166,6 @@ class SectorCatalogue(BaseModel):
 
 @dataclass(frozen=True)
 class SectorSelection:
-    """Selected groups preserve catalogue order and reject misspelled IDs."""
-
     catalogue: SectorCatalogue
     groups: tuple[SectorGroup, ...]
 
@@ -182,7 +173,6 @@ class SectorSelection:
 def load_sector_catalogue(
     path: Path | None = None, *, market: str = "india"
 ) -> SectorCatalogue:
-    """Load a market default or replacement; callers check replacement market mismatch."""
     if market not in ("india", "us"):
         raise ValueError("Sector catalogue: unsupported market; expected india or us")
     yaml = _optional.load("yaml")
@@ -203,7 +193,6 @@ def load_sector_catalogue(
 def select_sector_groups(
     catalogue: SectorCatalogue, group_ids: tuple[str, ...] = ()
 ) -> SectorSelection:
-    """Select exact group IDs, or all groups if no IDs were requested."""
     unknown = set(group_ids) - {group.id for group in catalogue.groups}
     if unknown:
         raise ValueError(

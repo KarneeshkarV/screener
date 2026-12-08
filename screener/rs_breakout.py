@@ -1,10 +1,3 @@
-"""India daily relative-strength breakout scanner.
-
-The scan is intentionally local/OHLCV-based because the required filters
-depend on stock-vs-index history, SuperTrend state, previous completed weekly
-high, and NSE delivery bhavcopy data.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -81,7 +74,6 @@ class RsBreakoutResult(BaseModel):
 
 
 def normalize_bars(bars: pd.DataFrame, as_of: date) -> pd.DataFrame:
-    """Return sorted OHLCV bars up to as_of with a DatetimeIndex."""
     if bars is None or bars.empty:
         return pd.DataFrame()
     df = bars.copy()
@@ -103,39 +95,6 @@ def supertrend(
     period: int = SUPERTREND_PERIOD,
     multiplier: float = SUPERTREND_MULTIPLIER,
 ) -> pd.Series:
-    """Compute SuperTrend with Wilder/RMA ATR.
-
-    The band recursion reads its own previous value, so it cannot be
-    vectorised along time. What it can avoid is paying pandas scalar-access
-    overhead for every read and write: the loop touches roughly a dozen
-    positions per bar, and ``Series.iloc`` costs about two orders of magnitude
-    more per touch than a float64 array does. Over a 503-name S&P 500 panel
-    that was 5.9 million ``__getitem__`` calls and 97% of a two-year
-    ``backtest-rolling --strategy rs_breakout``. Running the identical
-    recurrence over numpy arrays and building one Series at the end took the
-    whole command from 47.2s to 13.0s with a byte-identical trade ledger.
-
-    ``wilder_atr`` still sees the pandas Series it always did, so the ATR the
-    recursion rests on is unchanged. Every branch below is a transcription of
-    the pandas form, NaN comparisons included: ``nan == nan`` and
-    ``nan < x`` are False either way, so the seeding and carry-forward
-    decisions land on the same bars.
-
-    Do not swap this for ``screener.indicators.plugins.supertrend``. That one
-    answers a different question (direction, not the band), seeds without
-    emitting a value, and compares the close against the *previous* bands
-    where this compares against the current ones. Its ``_supertrend_dir_panel``
-    is not the panel form of this function for the same three reasons, so
-    routing ``prepare_backtest_frames`` through it would change the indicator,
-    not just its cost.
-
-    What is left on the table is the loop *count*: ``prepare_backtest_frames``
-    calls this once per symbol, so a 503-name panel still runs 503 Python
-    loops. Collapsing those needs a panel form of *this* recurrence, over a
-    ``(bars, symbols)`` block with a per-row validity mask, which is a new
-    implementation rather than a reuse and has to be proved
-    trade-for-trade before it can land.
-    """
     if bars.empty:
         return pd.Series(dtype=float)
     high = bars["high"].astype(float)
@@ -188,13 +147,6 @@ def supertrend(
 
 
 def previous_completed_week_high(bars: pd.DataFrame, as_of: date) -> float | None:
-    """High of the week before the one holding the last bar on or before as_of.
-
-    Read off :func:`previous_completed_week_high_series`, so the live scan and
-    the backtest share one week definition (``W-FRI``) and cannot drift. A
-    weekend session, such as an NSE Budget Saturday, belongs to the week that
-    ends the following Friday.
-    """
     if bars.empty:
         return None
     upto = bars[bars.index <= pd.Timestamp(as_of).normalize()]
@@ -207,7 +159,6 @@ def previous_completed_week_high(bars: pd.DataFrame, as_of: date) -> float | Non
 def delivery_lookup(
     panel: pd.DataFrame,
 ) -> dict[str, tuple[float | None, float | None]]:
-    """Return symbol -> (latest DELIV_PER, previous DELIV_PER)."""
     if panel is None or panel.empty:
         return {}
     out: dict[str, tuple[float | None, float | None]] = {}
@@ -225,18 +176,6 @@ def delivery_lookup(
 
 
 def rs_breakout_signals(frame: pd.DataFrame, *, require_delivery: bool) -> pd.DataFrame:
-    """Evaluate the RS-breakout entry rule over a prepared signal frame.
-
-    This is the one place the rule is written. Both consumers go through it:
-    :func:`build_signal_frame` evaluates it across the whole history for the
-    backtest plugin, and :func:`evaluate_symbol` evaluates it over the one-bar
-    frame it assembles for the live scan, so the two paths cannot drift apart.
-
-    ``frame`` must carry ``close``, ``rs_55``, ``supertrend_value``,
-    ``volume_ratio``, ``previous_week_high``, ``delivery_pct`` and
-    ``previous_delivery_pct``. The returned frame carries the three component
-    verdicts plus the composed entry flag.
-    """
     close = frame["close"].astype(float)
     base_pass = (
         (frame["rs_55"] > 0)
@@ -267,7 +206,6 @@ def rs_breakout_signals(frame: pd.DataFrame, *, require_delivery: bool) -> pd.Da
 def _one_bar_signal_frame(
     index: pd.DatetimeIndex, **values: float | None
 ) -> pd.DataFrame:
-    """Assemble a one-row frame in the shape :func:`rs_breakout_signals` reads."""
     return pd.DataFrame(
         {
             name: pd.Series(
@@ -288,7 +226,6 @@ def evaluate_symbol(
     as_of: date,
     delivery: tuple[float | None, float | None] | None = None,
 ) -> tuple[RsBreakoutRow, bool, bool] | None:
-    """Return row plus price/delivery pass booleans when base filters pass."""
     df = normalize_bars(bars, as_of)
     if len(df) < max(RS_WINDOW + 1, VOLUME_WINDOW + 1, SUPERTREND_PERIOD + 1):
         return None
@@ -324,10 +261,6 @@ def evaluate_symbol(
     volume_ratio = volume / avg20
     delivery_pct, previous_delivery_pct = delivery or (None, None)
 
-    # The live scan's verdict is the vectorized rule applied to one bar, so it
-    # cannot disagree with the backtest plugin's. ``require_delivery`` only
-    # composes the entry flag, which the caller derives itself from the three
-    # component verdicts below.
     verdict = rs_breakout_signals(
         _one_bar_signal_frame(
             cast(pd.DatetimeIndex, df.index[-1:]),
@@ -488,9 +421,6 @@ def _delivery_series_for_symbol(
         "delivery_trend",
         "delivery_spike",
     )
-    # One block rather than five Series. Outside India there is no delivery
-    # panel at all, so this padding is what every symbol gets and it is built
-    # once per symbol per run.
     empty = pd.DataFrame(
         np.full((len(index), len(cols)), np.nan), index=index, columns=list(cols)
     )
@@ -534,9 +464,6 @@ def build_signal_frame(
 ) -> pd.DataFrame:
     if bars is None or bars.empty:
         return pd.DataFrame()
-    # ``sort_index`` already returns a new frame and nothing below mutates
-    # ``df``, so the extra ``copy`` it used to carry was one full duplicate of
-    # every symbol's bars per run.
     df = bars.sort_index()
     rs = relative_strength_ratio(
         df["close"], benchmark_close, stock_volume=df["volume"].astype(float)
@@ -553,11 +480,6 @@ def build_signal_frame(
     delivery = _delivery_series_for_symbol(
         delivery_panel, symbol, cast(pd.DatetimeIndex, df.index)
     )
-    # One construction rather than eleven ``out[col] =`` inserts. Each insert
-    # is a BlockManager.insert plus a pandas option lookup, and this function
-    # runs once per symbol: over a 549-name rolling backtest the inserts alone
-    # measured 0.53s against 0.05s for the concat below, and most of the
-    # difference was pandas' own option-registry scanning.
     derived = pd.DataFrame(
         {
             "rs_55": rs.reindex(df.index),
@@ -602,12 +524,6 @@ def prepare_backtest_frames(
 
 
 def _join_microstructure_panels(prepared: dict[str, pd.DataFrame]) -> None:
-    """Left-join accumulated option-chain / FII-DII snapshot panels as feature
-    columns. These live-only sources have no historical backfill, so columns
-    are NaN for dates before the daily snapshot accumulation began —
-    strategies referencing them simply don't trigger on those bars. Read-only,
-    keeps backtests offline/deterministic.
-    """
     from screener.cache import panel_path, read_frame
     from screener.unusual_volume.fii_dii import fii_dii_metric_series
 
@@ -633,12 +549,6 @@ def _join_microstructure_panels(prepared: dict[str, pd.DataFrame]) -> None:
             target_index = target_index.tz_localize(None)
         target_index = target_index.normalize()
         g = oc_by_sym.get(sym)
-        # One-bar lag: the FII/DII provisional figure (and the option-chain
-        # snapshot) is only published after market close, so a same-day
-        # intraday/open decision must not see today's value. Shift the
-        # reindexed series by one trading bar so each bar only sees the prior
-        # day's accumulated snapshot. Cold-start bars stay NaN (shift fills
-        # the leading bar with NaN, matching the missing-history contract).
         for col in ("call_put_oi_ratio", "pcr"):
             if g is not None and col in g.columns:
                 joined = g[col].reindex(target_index).shift(1)

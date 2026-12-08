@@ -1,5 +1,3 @@
-"""Request resolution beneath the backtest Click commands."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -43,8 +41,6 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class BacktestRequest:
-    """Raw backtest options captured by either Click command."""
-
     mode: Literal["rolling", "historical"]
     context_obj: Any
     market: str
@@ -87,8 +83,6 @@ class BacktestRequest:
     sizing_atr_multiple: float
     sizing_vol_window: int
     intraday_only: bool
-    # Annual excess-return hurdle. Default 0.0 matches BacktestConfig and the
-    # CLI option; not cash interest on idle balances.
     risk_free_rate: float = 0.0
     start_arg: datetime | None = None
     end_arg: datetime | None = None
@@ -123,29 +117,15 @@ class BacktestRequest:
     max_reentries: int = 0
     market_was_explicit: bool = False
     top_was_explicit: bool = False
-    # Click source state is required because a typed default value cannot be
-    # distinguished from an omitted option by inspecting ``adv_window``.
     adv_window_was_explicit: bool = False
-    # ``--point-in-time`` is on by default, so a universe with no membership
-    # history must fall back quietly instead of failing. Only a typed flag is
-    # a hard requirement the run may refuse.
     point_in_time_was_explicit: bool = False
-    # Percentile floor on ``setup_score`` (0-100). Defaulted because only the
-    # rolling command declares ``--min-score``; historical has no candidate
-    # layer to gate.
     min_score: float | None = None
-    # Bypass cached bars. Only the rolling command declares ``--refresh``; a
-    # screen has always had one, and a screen compared against a backtest that
-    # served stale bars is not a comparison.
     refresh: bool = False
-    # Print the ranked candidate set for the last bar and stop.
     candidates: bool = False
 
 
 @dataclass(frozen=True)
 class BacktestRun:
-    """The resolved configuration and collaborators required to execute a run."""
-
     config: BacktestConfig
     price_fetcher: PriceFetcher
     fundamental_fetcher: FundamentalFetcher | None
@@ -223,19 +203,6 @@ def _build_config(
 
 
 def _effective_gates(request: BacktestRequest) -> StrategyProfile:
-    """The strategy's declared candidate gates, with typed CLI flags winning.
-
-    ``screener.screen_candidates`` loads the same profile for the screen.
-    Loading it here as well is what stops the two paths drifting by config
-    instead of by code (D13 in ``docs/plans/unify-screen-backtest.md``); without
-    it a strategy is screened with its declared gates and backtested without
-    them. A flag left at its option default is "not given", so the profile
-    supplies the value; anything the user typed becomes an override, which is
-    the precedence :func:`resolve_strategy_profile` documents.
-
-    Gates the profile deliberately does not carry - the universe and venue
-    fields in ``RUN_SCOPED_SIGNAL_PANEL_FIELDS`` - stay with the request.
-    """
     from screener.strategies.spec import (
         ExpressionStrategySpec,
         resolve_strategy_profile,
@@ -263,18 +230,6 @@ def _effective_gates(request: BacktestRequest) -> StrategyProfile:
 
 
 def resolve_rolling_gates(request: BacktestRequest) -> StrategyProfile:
-    """The candidate gates the rolling engine applies, per-market floor included.
-
-    :func:`_effective_gates` resolves the declared profile against the flags the
-    user actually typed; ``resolve_min_filters`` then applies the venue floor,
-    which is what turns a profile naming no liquidity gate into the market's own
-    minimum (and still reads an explicit 0 as "disabled").
-
-    Named rather than inlined so the screen's
-    :func:`screener.screen_candidates.resolve_screen_gates` has something to be
-    compared against: for one strategy and one market the two must agree, and
-    ``tests/correctness`` asserts exactly that.
-    """
     return _effective_gates(request)
 
 
@@ -336,8 +291,6 @@ def _resolve_rolling(request: BacktestRequest) -> BacktestRun:
 
     tickers = None
     universe_note = None
-    # Local, because the default-on flag is downgraded for universes that carry
-    # no membership history; the request keeps what the user asked for.
     point_in_time = bool(request.point_in_time)
     membership_added: tuple[tuple[str, date], ...] = ()
     membership_windows: tuple[tuple[str, date, date | None], ...] = ()
@@ -372,25 +325,12 @@ def _resolve_rolling(request: BacktestRequest) -> BacktestRun:
         except (OSError, ValueError, RuntimeError) as exc:
             if not point_in_time or request.point_in_time_was_explicit:
                 raise click.UsageError(str(exc)) from exc
-            # Point-in-time is on by default, so this run never asked for
-            # membership history and must not die for the want of it. sp500
-            # reconstructs its history from dozens of Wikipedia revisions, so
-            # an offline machine or a cold cache would otherwise turn a
-            # flagless `backtest-rolling` into a usage error. Fall back to the
-            # current list and say so; a typed --point-in-time still fails
-            # loudly, because there the user did ask.
             try:
                 selection = _select(False)
             except (OSError, ValueError, RuntimeError) as fallback_exc:
                 raise click.UsageError(str(fallback_exc)) from fallback_exc
             degraded_note = f"; membership history is unavailable ({exc})"
             if resolved_universe == "sp500":
-                # sp500 keeps a second, weaker source: the "date added" column
-                # of today's table, which the branch below reads and which
-                # serves a stale cache when the fetch fails. Leave point-in-time
-                # on so that filter gets its chance. Downgrading here would run
-                # fully survivorship-biased for the very condition the soft
-                # failure (empty windows, no raise) still filters.
                 degraded_note += ", falling back to the 'date added' column"
             else:
                 point_in_time = False
@@ -408,9 +348,6 @@ def _resolve_rolling(request: BacktestRequest) -> BacktestRun:
             universe_note += f"; point-in-time snapshots ({len(membership_windows)} membership windows)"
             first_snapshot = min(start for _symbol, start, _end in membership_windows)
             if start_date < first_snapshot:
-                # Nothing is eligible before the earliest snapshot, so the run
-                # would otherwise report a silent zero-trade stretch that looks
-                # like a strategy result rather than missing membership history.
                 universe_note += (
                     f"; membership history starts {first_snapshot.isoformat()}, so no "
                     f"symbol is eligible from {start_date.isoformat()} until then"
@@ -436,19 +373,11 @@ def _resolve_rolling(request: BacktestRequest) -> BacktestRun:
                     "point-in-time is inactive)"
                 )
             else:
-                # The sp500 selection could not read its revision history, so
-                # fall back to the weaker "date added" filter: it dates only
-                # today's members, which keeps post-as-of additions out but
-                # cannot bring removed ex-members back.
                 try:
                     added_by_symbol = load_sp500_membership(
                         as_of=end_date, use_cache=not request.no_universe_cache
                     )
                 except (OSError, ValueError, RuntimeError) as exc:
-                    # This call refetches Wikipedia and raises on a cold cache,
-                    # so on the default-on path it would abort a flagless run
-                    # the fallback above exists to keep alive. A typed
-                    # --point-in-time still fails loudly.
                     if request.point_in_time_was_explicit:
                         raise click.UsageError(str(exc)) from exc
                     added_by_symbol = {}
@@ -485,13 +414,7 @@ def _resolve_rolling(request: BacktestRequest) -> BacktestRun:
             reason = "this universe served no dated membership at all"
         if request.point_in_time_was_explicit:
             raise click.UsageError(f"--point-in-time is unavailable: {reason}.")
-        # An explicit ticker list carries no membership history, so the default
-        # simply does not apply. Failing here would break every --tickers run.
         point_in_time = False
-        # The note has to be built None-safely: on the --tickers and
-        # --universe-file paths the universe branch above never ran, so there
-        # is nothing to append to, and the bias would otherwise go unreported
-        # on exactly the paths that cannot detect it themselves.
         downgrade_note = (
             "survivorship bias: today's members applied to history "
             f"({reason}, so point-in-time is inactive)"
@@ -648,14 +571,12 @@ def _resolve_historical(request: BacktestRequest) -> BacktestRun:
 
 
 def dataclass_replace(request: BacktestRequest, **changes: Any) -> BacktestRequest:
-    """Avoid exposing mutable request state while replay resolution adjusts defaults."""
     from dataclasses import replace
 
     return replace(request, **changes)
 
 
 def resolve_backtest_run(request: BacktestRequest) -> BacktestRun:
-    """Resolve CLI-independent policy and construct the engine collaborators."""
     if request.mode == "rolling":
         return _resolve_rolling(request)
     return _resolve_historical(request)

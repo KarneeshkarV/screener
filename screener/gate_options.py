@@ -1,22 +1,3 @@
-"""The candidate-gate flags, defined once for every command that has them.
-
-A gate decides who is a candidate. The screen and the rolling backtest must
-answer that question identically or a screen names names the backtest would
-never have entered, so the flags that move the answer live here rather than
-being spelled out per command: one name, one help text, one default, one
-override rule.
-
-The module is neutral by construction - it imports Click and
-:mod:`screener.regime` and nothing else at module scope - so a screen can use
-it without pulling in the backtest engine.
-
-``--earnings-buffer`` is deliberately *not* here. It drops finished result rows
-whose next earnings date is near, which is a presentation-stage filter on a
-screen's output; ``--earnings-blackout`` suppresses the entry signal itself and
-therefore changes who is a candidate. They act at different stages and the two
-commands are right to differ.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -26,7 +7,6 @@ import click
 
 from screener.regime import TREND_LABELS
 
-#: The ``--adv-window`` option default, shared by both Click commands.
 ADV_WINDOW_DEFAULT = 20
 
 OptionDecorator = Callable[[Any], Any]
@@ -113,17 +93,10 @@ _GATE_OPTIONS: dict[str, OptionDecorator] = {
     "min-score": _MIN_SCORE,
 }
 
-#: Every gate flag, in the order a command should render them.
 GATE_OPTION_NAMES = tuple(_GATE_OPTIONS)
 
 
 def gate_options(*names: str) -> OptionDecorator:
-    """Stack the named gate options onto a command, in the order given.
-
-    Passing no names stacks all of them, which is what a command wanting the
-    full set should do: it then picks up a gate added here later without any
-    edit of its own.
-    """
     selected = names or GATE_OPTION_NAMES
 
     def decorator(command: Any) -> Any:
@@ -145,16 +118,6 @@ def gate_overrides(
     sector_neutral: bool = False,
     min_score: float | None = None,
 ) -> dict[str, Any]:
-    """The gates the user actually typed, as
-    :func:`~screener.strategies.spec.resolve_strategy_profile` overrides.
-
-    A flag left at its option default is "not given", so it produces no key and
-    the strategy's own profile supplies the value. ``adv_window_was_explicit``
-    carries Click's parameter source because a typed ``20`` equals the default.
-    Anything typed becomes an override and wins. Both commands build their
-    overrides here so the same flag cannot mean one thing on a screen and
-    another on a backtest.
-    """
     overrides: dict[str, Any] = {}
     if min_price is not None:
         overrides["min_price"] = float(min_price)

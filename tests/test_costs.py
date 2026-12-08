@@ -1,5 +1,3 @@
-"""Unit tests for statutory fee models and Corwin-Schultz half-spread."""
-
 from __future__ import annotations
 
 from datetime import date
@@ -53,9 +51,6 @@ def _cfg(**overrides) -> BacktestConfig:
     return BacktestConfig(**defaults)
 
 
-# ── FlatCommission ───────────────────────────────────────────────────
-
-
 def test_flat_commission_matches_bps_fraction():
     model = FlatCommission(bps=10.0)
     assert model.side_cost_fraction("buy", 100_000.0) == pytest.approx(0.001)
@@ -85,14 +80,8 @@ def test_cost_model_from_config():
     assert isinstance(india, IndiaDeliveryCosts)
 
 
-# ── IndiaDeliveryCosts ───────────────────────────────────────────────
-
-
 def test_india_delivery_buy_and_sell_fractions_exact():
-    """Hand-check every component against published default rates."""
     m = IndiaDeliveryCosts()
-    # Buy: brokerage(0) + STT 0.1% + stamp 0.015% + exch 0.00297%
-    #      + SEBI 0.0001% + GST 18%*(0+exch+sebi) + IPFT 0.0001%
     brokerage = 0.0
     stt = 0.001
     stamp = 0.00015
@@ -101,12 +90,11 @@ def test_india_delivery_buy_and_sell_fractions_exact():
     ipft = 0.000001
     gst = 0.18 * (brokerage + exchange + sebi)
     expected_buy = brokerage + stt + stamp + exchange + sebi + gst + ipft
-    expected_sell = brokerage + stt + exchange + sebi + gst + ipft  # no stamp
+    expected_sell = brokerage + stt + exchange + sebi + gst + ipft
 
     notional = 250_000.0
     assert m.side_cost_fraction("buy", notional) == pytest.approx(expected_buy)
     assert m.side_cost_fraction("sell", notional) == pytest.approx(expected_sell)
-    # Stamp duty only on buy → buy cost > sell cost.
     assert expected_buy > expected_sell
     assert m.side_cost_fraction("buy", notional) - m.side_cost_fraction(
         "sell", notional
@@ -114,7 +102,7 @@ def test_india_delivery_buy_and_sell_fractions_exact():
 
 
 def test_india_delivery_custom_brokerage_and_gst_base():
-    m = IndiaDeliveryCosts(brokerage_bps=5.0)  # 0.05%
+    m = IndiaDeliveryCosts(brokerage_bps=5.0)
     brokerage = 0.0005
     exchange = m.exchange_txn_rate
     sebi = m.sebi_turnover_rate
@@ -131,7 +119,6 @@ def test_portfolio_india_costs_reduce_cash_vs_flat_zero():
     pf_flat = Portfolio(100_000.0, 1, cost_model=flat)
     pf_india.open("AAA", date(2024, 1, 2), 100.0)
     pf_flat.open("AAA", date(2024, 1, 2), 100.0)
-    # Same slot budget, higher fees → fewer shares.
     assert pf_india.get_position("AAA").shares < pf_flat.get_position("AAA").shares
 
     t_india = pf_india.close("AAA", date(2024, 1, 10), 110.0, "time")
@@ -149,12 +136,8 @@ def test_portfolio_clamps_negative_cost_fraction():
     assert position.shares == pytest.approx(10.0)
 
 
-# ── VestedUSCosts ────────────────────────────────────────────────────
-
-
 def test_vested_breakdown_buy_below_cap_no_sell_fees():
     m = VestedUSCosts()
-    # notional 10k → brokerage 0.25% = 25 < 35 cap; no SEC/TAF on buy.
     bd = m.side_cost_breakdown("buy", 10_000.0, shares=100.0)
     assert bd["brokerage"] == pytest.approx(25.0)
     assert bd["sec_fee"] == 0.0
@@ -164,7 +147,6 @@ def test_vested_breakdown_buy_below_cap_no_sell_fees():
 
 def test_vested_brokerage_cap_binds():
     m = VestedUSCosts()
-    # notional 100k → 0.25% = 250, capped at 35 both sides.
     assert m.side_cost_breakdown("buy", 100_000.0)["brokerage"] == pytest.approx(35.0)
     assert m.side_cost_breakdown("sell", 100_000.0)["brokerage"] == pytest.approx(35.0)
 
@@ -173,9 +155,8 @@ def test_vested_sell_sec_and_taf_with_shares():
     m = VestedUSCosts()
     bd = m.side_cost_breakdown("sell", 10_000.0, shares=100.0)
     assert bd["brokerage"] == pytest.approx(25.0)
-    assert bd["sec_fee"] == pytest.approx(10_000.0 * 0.0000206)  # 0.206
-    assert bd["taf"] == pytest.approx(100.0 * 0.000195)  # 0.0195, below cap
-    # Fraction path (no shares) omits TAF but keeps SEC + brokerage.
+    assert bd["sec_fee"] == pytest.approx(10_000.0 * 0.0000206)
+    assert bd["taf"] == pytest.approx(100.0 * 0.000195)
     frac = m.side_cost_fraction("sell", 10_000.0)
     assert frac == pytest.approx((25.0 + 0.206) / 10_000.0)
 
@@ -189,7 +170,6 @@ def test_vested_sell_without_shares_omits_taf():
 
 def test_vested_taf_cap_binds():
     m = VestedUSCosts()
-    # 100k shares * 0.000195 = 19.5 > 9.79 cap.
     bd = m.side_cost_breakdown("sell", 1_000_000.0, shares=100_000.0)
     assert bd["taf"] == pytest.approx(9.79)
 
@@ -210,10 +190,8 @@ def test_portfolio_accumulates_vested_fees_round_trip():
     m = VestedUSCosts()
     pf = Portfolio(100_000.0, 1, cost_model=m)
     pf.open("AAA", date(2024, 1, 2), 100.0)
-    # Buy side: only brokerage, and notional is large so the $35 cap binds.
     assert pf.fees_paid == {"brokerage": pytest.approx(35.0)}
     trade = pf.close("AAA", date(2024, 1, 10), 110.0, "time")
-    # Sell adds a second capped brokerage plus SEC + TAF components.
     assert pf.fees_paid["brokerage"] == pytest.approx(70.0)
     expected_sec = trade.shares * 110.0 * 0.0000206
     expected_taf = min(trade.shares * 0.000195, 9.79)
@@ -232,7 +210,6 @@ def test_portfolio_flat_fees_tracked_as_commission():
 
 @pytest.mark.parametrize("exit_price", [200.0, 50.0])
 def test_round_trip_net_return_matches_portfolio_cash(exit_price):
-    """Earnings/PEAD net returns must equal what the portfolio books."""
     model = FlatCommission(bps=100.0)
     pf = Portfolio(101.0, 1, cost_model=model)
     pf.open("AAA", date(2024, 1, 2), 100.0)
@@ -243,24 +220,14 @@ def test_round_trip_net_return_matches_portfolio_cash(exit_price):
     assert fees["commission"] == pytest.approx(1.0 + exit_price * 0.01)
 
 
-# ── Corwin-Schultz ───────────────────────────────────────────────────
-
-
 def _constant_spread_ohlc(
     n: int = 60,
     mid: float = 100.0,
     half_spread: float = 0.01,
     seed: int = 0,
 ) -> pd.DataFrame:
-    """Synthetic OHLC where each day's high/low embeds a known half-spread.
-
-    High = mid * (1 + half_spread), low = mid * (1 - half_spread) so
-    ln(H/L) = ln((1+s)/(1-s)). The CS estimator recovers a positive spread
-    of the same order; we assert approximate recovery after rolling mean.
-    """
     rng = np.random.default_rng(seed)
     idx = pd.bdate_range("2024-01-01", periods=n)
-    # Small random walk of the mid so gamma is not degenerate.
     shocks = rng.normal(0.0, 0.001, size=n).cumsum()
     mids = mid * (1.0 + shocks)
     high = mids * (1.0 + half_spread)
@@ -280,10 +247,9 @@ def _constant_spread_ohlc(
 
 
 def test_corwin_schultz_recovers_constructed_spread_approximately():
-    true_half = 0.01  # 1% half-spread → ~2% full spread
+    true_half = 0.01
     bars = _constant_spread_ohlc(n=80, half_spread=true_half)
     est = corwin_schultz_half_spread(bars["high"], bars["low"], window=21)
-    # After warmup, estimates should be positive and in the ballpark of true_half.
     tail = est.iloc[30:]
     assert (tail > 0).all()
     assert float(tail.mean()) == pytest.approx(true_half, rel=0.6, abs=0.005)
@@ -291,12 +257,10 @@ def test_corwin_schultz_recovers_constructed_spread_approximately():
 
 def test_corwin_schultz_zero_range_and_negative_gamma_edge():
     idx = pd.bdate_range("2024-01-01", periods=10)
-    # Zero daily range → ln(H/L)=0 → beta/gamma → 0 spread.
     flat = pd.Series(100.0, index=idx)
     est = corwin_schultz_half_spread(flat, flat, window=5)
     assert (est == 0.0).all()
 
-    # Missing / non-positive high-low → 0.
     high = pd.Series([100.0, np.nan, 0.0, 110.0, 105.0], index=idx[:5])
     low = pd.Series([99.0, 98.0, 0.0, 100.0, 104.0], index=idx[:5])
     est2 = corwin_schultz_half_spread(high, low, window=3)
@@ -311,12 +275,10 @@ def test_corwin_schultz_no_lookahead():
     value_at_t = float(base.iloc[t])
 
     mutated = bars.copy()
-    # Inflate future highs/lows; day-t estimate must be unchanged.
     mutated.iloc[t + 1 :, mutated.columns.get_loc("high")] *= 1.5
     mutated.iloc[t + 1 :, mutated.columns.get_loc("low")] *= 0.5
     after = corwin_schultz_half_spread(mutated["high"], mutated["low"], window=10)
     assert float(after.iloc[t]) == pytest.approx(value_at_t)
-    # And future values should generally move (sanity that mutation took effect).
     assert not np.allclose(
         after.iloc[t + 5 :].to_numpy(), base.iloc[t + 5 :].to_numpy()
     )
@@ -356,9 +318,6 @@ def test_half_spread_lookup_edge_cases(monkeypatch):
     assert backtester_core._half_spread_at_signal(bars, 2, cfg) == 0.0
 
 
-# ── EstimatedHalfSpreadSlippage ──────────────────────────────────────
-
-
 def test_estimated_half_spread_slippage_uses_per_fill_value():
     model = EstimatedHalfSpreadSlippage()
     assert model.adverse_fraction("buy", 0, 0, 0, half_spread=0.0) == 0.0
@@ -376,7 +335,6 @@ def test_composite_with_estimated_half_spread():
     model = CompositeSlippage(
         models=(FixedBpsSlippage(bps=10.0), EstimatedHalfSpreadSlippage())
     )
-    # 10 bps + 50 bps half-spread = 60 bps adverse.
     frac = model.adverse_fraction("buy", 0, 0, 0, half_spread=0.005)
     assert frac == pytest.approx(0.001 + 0.005)
 
@@ -409,9 +367,6 @@ def test_backtest_config_rejects_unsupported_interval():
         _cfg(interval="2h")
 
 
-# ── Flat cost_model regression (byte-identical legacy path) ──────────
-
-
 @pytest.mark.parametrize("field", ["close", "min_price"])
 def test_scalar_price_filter_rejects_non_finite_values(field):
     bars = make_bars(n=5, seed=1)
@@ -430,12 +385,9 @@ def test_scalar_price_filter_rejects_non_finite_values(field):
 
 
 def test_flat_cost_model_backtest_parity_with_legacy_commission():
-    """cost_model='flat' must reproduce trades/metrics of the legacy path."""
     bars = make_bars(n=40, seed=11, open_base=100.0, drift=0.15)
     bars["entry_signal"] = 0.0
-    # Force a clean entry: mark signal column unused; entry expr uses sma.
     spy = make_bars(n=40, seed=12, open_base=400.0)
-    # Ensure volume for filters.
     bars["volume"] = 1_000_000.0
     spy["volume"] = 5_000_000.0
     fetcher = StubPriceFetcher({"AAA": bars, "SPY": spy})
@@ -448,7 +400,6 @@ def test_flat_cost_model_backtest_parity_with_legacy_commission():
         tickers=("AAA",),
         commission_bps=10.0,
         slippage_bps=5.0,
-        # default cost_model="flat"
     )
     cfg_explicit = cfg_legacy.model_copy(update={"cost_model": "flat"})
 
@@ -493,7 +444,6 @@ def test_india_cost_model_changes_trade_cash_vs_flat_zero():
         fetcher,
     )
     assert len(flat.trades) >= 1 and len(india.trades) >= 1
-    # Higher statutory fees → lower net PnL all else equal.
     assert sum(t.pnl for t in india.trades) < sum(t.pnl for t in flat.trades)
 
 
@@ -510,7 +460,7 @@ def test_spread_proxy_worsens_fills_vs_off():
         tickers=("AAA",),
         commission_bps=0.0,
         slippage_bps=0.0,
-        entry_expr="close > 0",  # always true → entry on as_of
+        entry_expr="close > 0",
     )
     off = run_backtest(_cfg(**base_kwargs, spread_proxy=False), fetcher)
     on_model = CompositeSlippage(
@@ -521,13 +471,11 @@ def test_spread_proxy_worsens_fills_vs_off():
         fetcher,
     )
     assert len(off.trades) >= 1 and len(on.trades) >= 1
-    # Buy-side half-spread raises entry; sell-side lowers exit → worse return.
     assert on.trades[0].entry_price >= off.trades[0].entry_price
     assert on.trades[0].return_pct <= off.trades[0].return_pct
 
 
 def test_flat_fee_affordability_buys_the_exact_budget_share():
-    """1,000 shares at 1.02 with 25 bps cost exactly 1,022.55."""
     from screener.backtester.portfolio import affordable_buy_shares
 
     model = FlatCommission(bps=25.0)

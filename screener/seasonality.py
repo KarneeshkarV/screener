@@ -1,17 +1,3 @@
-"""Calendar seasonality statistics computed from daily OHLCV bars.
-
-Three views over a single ticker's close series:
-
-1. Per-calendar-month returns across years (mean, median, win rate,
-   best, worst).
-2. Turn-of-month effect — mean daily return over the last 3 + first 3
-   trading days of each month vs all other trading days.
-3. Day-of-week mean daily returns.
-
-Pure computation lives here; the click command in
-``screener/commands/seasonality.py`` handles fetching and output.
-"""
-
 from __future__ import annotations
 
 import calendar
@@ -41,8 +27,6 @@ DAY_LABELS = [
 
 @dataclass(frozen=True)
 class GroupStats:
-    """Summary statistics for one bucket of returns."""
-
     label: str
     count: int
     mean: float
@@ -117,11 +101,6 @@ def _day_of_week_stats(daily: pd.Series) -> list[GroupStats]:
 
 
 def compute_seasonality(bars: pd.DataFrame, ticker: str) -> SeasonalityReport:
-    """Compute the full seasonality report from an OHLCV frame.
-
-    Raises ``ValueError`` when there is not enough history to compute
-    daily returns.
-    """
     close = bars["close"].dropna().sort_index()
     if len(close) < 2:
         raise ValueError(f"Not enough price history for {ticker} (need >= 2 bars).")

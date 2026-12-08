@@ -1,13 +1,3 @@
-"""An empty price reply is only "no history" when the cache does not contradict it.
-
-yfinance and FMP sometimes answer a good request with no bars and no error.
-Recorded as a "no history" marker, that answer hid a real ticker from every run
-for the marker's whole TTL. A reply with none of the bars the ticker's own cache
-already holds inside the window is a failed request, not a fact about the
-ticker. The edge probes that reach past the cache and come back empty are still
-evidence about where the vendor's history stops, and keep being recorded.
-"""
-
 from __future__ import annotations
 
 from datetime import date
@@ -41,11 +31,6 @@ def _empty_yfinance(monkeypatch) -> list[object]:
 def test_an_empty_yfinance_reply_over_cached_bars_writes_no_marker(
     tmp_path, monkeypatch
 ):
-    """A refresh served nothing for a window the cache holds bars in.
-
-    The vendor served those bars before, so the next ordinary run must still
-    ask for the missing sessions rather than skip the name for a day.
-    """
     calls = _empty_yfinance(monkeypatch)
     cached = _plain_bars(date(2024, 1, 2), date(2024, 1, 20)).rename(columns=str.lower)
     _save_cache(_full_key("AAA"), cached, tmp_path)
@@ -66,16 +51,12 @@ def test_an_empty_yfinance_reply_over_cached_bars_writes_no_marker(
 @pytest.mark.parametrize(
     ("cached_from", "cached_to", "marker", "coverage"),
     [
-        # "backfill": the cache starts late; the probe reaches back to the
-        # window's start and ends on the cache's fifth bar.
         (
             date(2024, 1, 15),
             date(2024, 2, 1),
             (pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-19")),
             (pd.Timestamp("2024-01-15"), None),
         ),
-        # "extend": the cache stops early; the probe starts on its fifth-newest
-        # bar and reaches forward to the window's end.
         (
             date(2024, 1, 2),
             date(2024, 1, 13),
@@ -88,7 +69,6 @@ def test_an_empty_yfinance_reply_over_cached_bars_writes_no_marker(
 def test_an_empty_probe_past_the_cache_edge_is_still_recorded(
     tmp_path, monkeypatch, cached_from, cached_to, marker, coverage
 ):
-    """Both the marker and the coverage bound, exactly as before the fix."""
     _empty_yfinance(monkeypatch)
     monkeypatch.setenv("SCREENER_PRICE_TAIL_TTL_SECONDS", "999999999")
     _save_cache(
@@ -106,7 +86,6 @@ def test_an_empty_probe_past_the_cache_edge_is_still_recorded(
 
 
 def test_an_empty_fmp_reply_over_cached_bars_writes_no_marker(tmp_path):
-    """The FMP leg: same contradiction, same answer."""
     cached = pd.DataFrame(
         {
             "open": 100.0,
@@ -122,7 +101,7 @@ def test_an_empty_fmp_reply_over_cached_bars_writes_no_marker(tmp_path):
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
-        session=session,  # type: ignore[arg-type]
+        session=session,
     )
 
     out = fetcher.fetch(["AAA"], date(2024, 1, 2), date(2024, 1, 25))

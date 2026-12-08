@@ -1,15 +1,3 @@
-"""FMP institutional ownership summaries (US only).
-
-Uses FMP's ``/api/v3/institutional-holder/{symbol}`` endpoint, which returns
-one row per 13F institutional holder with ``holder``, ``shares``,
-``dateReported`` and ``change`` (share delta vs. the holder's previous
-quarterly filing). We aggregate per ticker: number of institutional holders,
-total institutional shares, and the quarter-over-quarter share change
-(absolute and percent) where the API exposes the ``change`` field.
-
-Request/caching/resilience follow the FMP patterns in ``screener.insiders``.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -23,20 +11,12 @@ from screener.providers import CachedProvider, ProviderSpec
 
 logger = logging.getLogger(__name__)
 
-# FMP institutional ownership: 24h cache, "fmp" circuit breaker.
 _FMP_INSTITUTIONAL_PROVIDER = CachedProvider(
     ProviderSpec(provider="fmp", namespace="fmp_institutional", ttl_seconds=86400)
 )
 
 
 def _aggregate_institutional_holders(rows: list[dict]) -> dict | None:
-    """Aggregate per-holder FMP rows into a per-ticker ownership summary.
-
-    ``shares`` rows that are not numeric are skipped entirely; a missing or
-    non-numeric ``change`` only drops that row from the QoQ delta (the API
-    does not always expose it). When no row carries a usable ``change`` the
-    QoQ fields are ``None`` rather than a misleading zero.
-    """
     if not rows:
         return None
     holders = 0
@@ -80,10 +60,6 @@ def _fetch_fmp_institutional_one(
     refresh: bool,
 ) -> dict | None:
     def _fetch() -> dict | None:
-        # Route through the shared FMP transport (base URL + apikey-last query +
-        # urllib error mode). ``institutional-holder/{symbol}`` is a path-only
-        # endpoint, so the symbol is quoted into the path and ``apikey`` is the
-        # sole query param, preserving the legacy URL shape exactly.
         client = fmp.FmpClient(api_key, timeout=20)
         payload = client.get(f"institutional-holder/{urllib.parse.quote(symbol)}")
         rows = payload if isinstance(payload, list) else None
@@ -112,10 +88,6 @@ def fetch_fmp_institutional(
     cache_ttl: float | None = 86400,
     refresh: bool = False,
 ) -> pd.DataFrame:
-    """Fetch institutional ownership summaries from FMP for each US ticker.
-
-    Symbols with no FMP data are simply absent from the returned frame.
-    """
     if not symbols:
         return pd.DataFrame()
     rows = parallel_map(

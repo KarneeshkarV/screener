@@ -1,10 +1,3 @@
-"""Rank-based exit rebalance (rolling engine).
-
-Covers the ``--rank-exit`` feature: a global trading-bar schedule, strict
-top-N membership, force-close with reason ``"rank"``, same-day refill of the
-freed slot, prepared-panel reuse across rank knobs, and CLI flag parsing.
-"""
-
 from __future__ import annotations
 
 from datetime import datetime
@@ -42,12 +35,6 @@ def _ramp(start_px: float, end_px: float, volume: float) -> pd.DataFrame:
 
 
 def _rise_then_fall(peak: float, volume: float) -> pd.DataFrame:
-    """Rises one point per bar for five bars, then falls five points per bar.
-
-    The decline puts every close below its own sma(close, 3), so the entry
-    signal - and therefore candidate eligibility - dies on the first falling
-    bar while the position is still held.
-    """
     vals = [100.0, 101.0, 102.0, 103.0, 104.0]
     vals += [peak - 5 * k for k in range(1, len(_INDEX) - len(vals) + 1)]
     close = pd.Series(vals, index=_INDEX)
@@ -60,7 +47,6 @@ def _rise_then_fall(peak: float, volume: float) -> pd.DataFrame:
     )
 
 
-# Distinct dollar volumes fix the ranking order: AAA > BBB > CCC.
 _DATA = {
     "AAA": _rise_then_fall(104.0, 500_000.0),
     "BBB": _ramp(100.0, 130.0, 300_000.0),
@@ -68,7 +54,6 @@ _DATA = {
     "SPY": _ramp(400.0, 440.0, 1_000_000.0),
 }
 
-# Both holdings die together while CCC stays eligible.
 _THIN_DATA = {
     "AAA": _rise_then_fall(104.0, 500_000.0),
     "BBB": _rise_then_fall(104.0, 300_000.0),
@@ -76,8 +61,6 @@ _THIN_DATA = {
     "SPY": _ramp(400.0, 440.0, 1_000_000.0),
 }
 
-# AAA stays signal-eligible but its dollar volume is overtaken by BBB's, so it
-# falls below a top-1 cutoff without ever losing its entry signal.
 _LAGGARD_DATA = {
     "AAA": _ramp(100.0, 102.0, 500_000.0),
     "BBB": _ramp(100.0, 200.0, 300_000.0),
@@ -85,8 +68,6 @@ _LAGGARD_DATA = {
     "SPY": _ramp(400.0, 440.0, 1_000_000.0),
 }
 
-# Two-name universe: AAA leads early, CCC's rising dollar volume overtakes it
-# around bar 6. AAA is additionally missing its bar at index 8 (halt).
 _GAP_AAA = _ramp(100.0, 102.0, 500_000.0).drop(index=_INDEX[8])
 _GAP_DATA = {
     "AAA": _GAP_AAA,
@@ -99,7 +80,7 @@ def _cfg(**overrides: object) -> BacktestConfig:
     values: dict[str, object] = {
         "market": "us",
         "as_of": _INDEX[-1].date(),
-        "hold": 40,  # longer than the window: only rank/eod exits can fire
+        "hold": 40,
         "top": 1,
         "strategy_name": None,
         "entry_expr": "close > sma(close, 3)",
@@ -116,7 +97,7 @@ def _cfg(**overrides: object) -> BacktestConfig:
         "rank_universe_size": 2,
     }
     values.update(overrides)
-    return BacktestConfig(**values)  # type: ignore[arg-type]
+    return BacktestConfig(**values)
 
 
 def _run(
@@ -131,57 +112,45 @@ def _run(
 
 
 def test_rank_exit_closes_holding_that_left_the_top_list():
-    # AAA enters first (highest ADV), its signal dies on the first falling bar.
-    # The bar-5 sweep judges on bar 4 (AAA still listed); the bar-8 sweep
-    # judges on bar 7 (AAA ineligible) and flags it, so it closes at bar 8.
     trades = _run(_cfg())
 
     aaa = trades[0]
-    assert str(aaa.ticker) == "AAA"  # type: ignore[attr-defined]
-    assert str(aaa.exit_reason) == "rank"  # type: ignore[attr-defined]
-    assert pd.Timestamp(aaa.exit_date) == _INDEX[8]  # type: ignore[attr-defined]
+    assert str(aaa.ticker) == "AAA"
+    assert str(aaa.exit_reason) == "rank"
+    assert pd.Timestamp(aaa.exit_date) == _INDEX[8]
 
     bbb = trades[1]
-    assert str(bbb.ticker) == "BBB"  # type: ignore[attr-defined]
-    assert str(bbb.exit_reason) == "eod"  # type: ignore[attr-defined]
+    assert str(bbb.ticker) == "BBB"
+    assert str(bbb.exit_reason) == "eod"
 
 
 def test_rank_exit_is_off_by_default():
     trades = _run(_cfg(rank_exit_every=None))
     assert trades
-    assert {str(t.exit_reason) for t in trades}.isdisjoint({"rank"})  # type: ignore[attr-defined]
+    assert {str(t.exit_reason) for t in trades}.isdisjoint({"rank"})
 
 
 def test_eligible_holding_below_the_rank_cutoff_is_closed():
-    """The core semantic: signal-eligible but ranked out means sold.
-
-    AAA keeps its entry signal the whole window, but BBB's dollar volume
-    crosses above it between bars 13 and 14. The bar-14 sweep judges on
-    bar 13 (AAA still ahead); the bar-17 sweep judges on bar 16 (BBB well
-    ahead) and flags AAA, which closes at bar 17's close.
-    """
     trades = _run(_cfg(rank_universe_size=1), data=_LAGGARD_DATA)
 
     aaa = trades[0]
-    assert str(aaa.ticker) == "AAA"  # type: ignore[attr-defined]
-    assert str(aaa.exit_reason) == "rank"  # type: ignore[attr-defined]
-    assert pd.Timestamp(aaa.exit_date) == _INDEX[17]  # type: ignore[attr-defined]
+    assert str(aaa.ticker) == "AAA"
+    assert str(aaa.exit_reason) == "rank"
+    assert pd.Timestamp(aaa.exit_date) == _INDEX[17]
 
     bbb = trades[1]
-    assert str(bbb.ticker) == "BBB"  # type: ignore[attr-defined]
-    assert str(bbb.exit_reason) == "eod"  # type: ignore[attr-defined]
+    assert str(bbb.ticker) == "BBB"
+    assert str(bbb.exit_reason) == "eod"
 
 
 def test_short_top_list_closes_holdings_not_listed():
-    """Strict rule: a list shorter than N still closes everything absent."""
     trades = _run(_cfg(top=2, rank_universe_size=2), data=_THIN_DATA)
 
-    rank_exits = [t for t in trades if str(t.exit_reason) == "rank"]  # type: ignore[attr-defined]
-    assert {str(t.ticker) for t in rank_exits} == {"AAA", "BBB"}  # type: ignore[attr-defined]
+    rank_exits = [t for t in trades if str(t.exit_reason) == "rank"]
+    assert {str(t.ticker) for t in rank_exits} == {"AAA", "BBB"}
 
 
 def test_rank_universe_size_must_not_be_below_slot_count():
-    """A cutoff below the slot count would churn every refill candidate."""
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError, match="rank_universe_size"):
@@ -189,34 +158,27 @@ def test_rank_universe_size_must_not_be_below_slot_count():
 
 
 def test_flagged_holding_without_a_bar_closes_on_its_next_bar():
-    """A halted ticker is flagged at the sweep but closes when a bar exists.
-
-    CCC's dollar volume overtakes AAA's around bar 6. The bar-8 sweep judges
-    bar 7 (CCC ahead) and flags AAA, but AAA has no bar that day (halted), so
-    the shared sweep skips it; its next bar is index 9, where it closes.
-    """
     trades = _run(_cfg(rank_universe_size=1), data=_GAP_DATA)
 
     aaa = trades[0]
-    assert str(aaa.ticker) == "AAA"  # type: ignore[attr-defined]
-    assert str(aaa.exit_reason) == "rank"  # type: ignore[attr-defined]
-    assert pd.Timestamp(aaa.exit_date) == _INDEX[9]  # type: ignore[attr-defined]
+    assert str(aaa.ticker) == "AAA"
+    assert str(aaa.exit_reason) == "rank"
+    assert pd.Timestamp(aaa.exit_date) == _INDEX[9]
 
 
 def test_schedule_fires_on_every_nth_trading_bar(monkeypatch: pytest.MonkeyPatch):
-    """The counter is global: first sweep on bar N, judging the bar N-1."""
     judged_days: list[pd.Timestamp] = []
     monkeypatch.setattr(
         "screener.backtester.rolling_simulation._mark_rank_exits",
         lambda **kwargs: judged_days.append(kwargs["prev_day"]),
     )
     source = _DailyRankingSource(
-        candidate_matrices=None,  # type: ignore[arg-type]
+        candidate_matrices=None,
         bars_by_tv={},
         cfg=_cfg(rank_exit_every=5),
         exit_ast=None,
-        fill_model=None,  # type: ignore[arg-type]
-        portfolio=None,  # type: ignore[arg-type]
+        fill_model=None,
+        portfolio=None,
         slot_states={},
         slot_bars={},
         end_ts=_INDEX[-1],
@@ -291,7 +253,7 @@ def _slot_state(**overrides: object) -> _SlotState:
         "rank_exit": True,
     }
     values.update(overrides)
-    return _SlotState(**values)  # type: ignore[arg-type]
+    return _SlotState(**values)
 
 
 _BARS = pd.DataFrame(
@@ -306,13 +268,13 @@ def _check(state: _SlotState, cfg: BacktestConfig) -> str | None:
 
 
 def test_rank_priority_below_protective_exits():
-    stopped = _slot_state(stop_ref=99.7)  # low 99.5 breaches the stop
+    stopped = _slot_state(stop_ref=99.7)
     assert _check(stopped, _cfg(stop_loss=0.03)) == "stop"
 
-    trailed = _slot_state(peak=105.0)  # trail ref 99.75 > low 99.5
+    trailed = _slot_state(peak=105.0)
     assert _check(trailed, _cfg(trailing_stop=0.05)) == "trail"
 
-    targeted = _slot_state(target_ref=100.8)  # high 101.0 reaches it
+    targeted = _slot_state(target_ref=100.8)
     assert _check(targeted, _cfg()) == "target"
 
 
@@ -329,23 +291,9 @@ def test_rank_priority_above_expr_session_time():
 
 
 def test_delayed_limit_fill_on_rebalance_day_is_not_liquidated_on_entry_bar():
-    """A limit order filled on a rebalance bar must not rank-exit the same day.
-
-    AAA leads on bar 3 (first eligible signal bar) and queues a 5% below-close
-    limit order. On bar 4 (``prev_day`` for the bar-5 sweep), AAA stays above
-    its limit so the order remains pending, while BBB's higher dollar volume
-    drops AAA out of top-1. On bar 5 (rebalance day, ``_day_count == 6``), AAA
-    dips to fill the limit order. Even though ``signal_date < prev_day`` and
-    AAA was outside top-1 on bar 4, it entered on bar 5 and must not be
-    liquidated on its entry bar; it exits on the next rebalance sweep (bar 8)
-    once held across ``prev_day``.
-    """
     aaa = _ramp(100.0, 119.0, 500_000.0).copy()
-    # Keep bar 4 above the bar-3 limit (~97.85), dip on bar 5 to trigger fill.
     aaa.loc[_INDEX[4], "low"] = 102.0
     aaa.loc[_INDEX[5], "low"] = 90.0
-    # BBB trails AAA through bar 3, then overtakes AAA in dollar volume from
-    # bar 4 onward so AAA is outside top-1 on both bar 4 and bar 7.
     bbb = _ramp(100.0, 119.0, 200_000.0).copy()
     bbb.loc[_INDEX[4:], "volume"] = 1_000_000.0
 
@@ -367,23 +315,14 @@ def test_delayed_limit_fill_on_rebalance_day_is_not_liquidated_on_entry_bar():
     )
 
     aaa_trade = trades[0]
-    assert str(aaa_trade.ticker) == "AAA"  # type: ignore[attr-defined]
-    assert pd.Timestamp(aaa_trade.signal_date) == _INDEX[3]  # type: ignore[attr-defined]
-    assert pd.Timestamp(aaa_trade.entry_date) == _INDEX[5]  # type: ignore[attr-defined]
-    assert pd.Timestamp(aaa_trade.exit_date) == _INDEX[8]  # type: ignore[attr-defined]
-    assert str(aaa_trade.exit_reason) == "rank"  # type: ignore[attr-defined]
+    assert str(aaa_trade.ticker) == "AAA"
+    assert pd.Timestamp(aaa_trade.signal_date) == _INDEX[3]
+    assert pd.Timestamp(aaa_trade.entry_date) == _INDEX[5]
+    assert pd.Timestamp(aaa_trade.exit_date) == _INDEX[8]
+    assert str(aaa_trade.exit_reason) == "rank"
 
 
 def test_halted_moo_fill_on_rebalance_day_is_not_liquidated_on_entry_bar():
-    """An MOO order delayed by a halt on ``prev_day`` must not exit on entry.
-
-    AAA leads on bar 3 (first eligible signal bar) and queues an MOO order,
-    then has no bar on bar 4 (halted on ``prev_day`` for the bar-5 sweep, so
-    absent from the bar-4 top-1 list). AAA resumes on bar 5 (rebalance day,
-    ``_day_count == 6``) and fills at bar 5's open. It must not be flagged for
-    rank exit on bar 5; because BBB holds top-1 through bar 7, AAA rank-exits
-    on the following rebalance sweep (bar 8).
-    """
     aaa = _ramp(100.0, 119.0, 500_000.0).drop(index=_INDEX[4])
     bbb = _ramp(100.0, 119.0, 200_000.0).copy()
     bbb.loc[_INDEX[4:], "volume"] = 1_000_000.0
@@ -405,11 +344,11 @@ def test_halted_moo_fill_on_rebalance_day_is_not_liquidated_on_entry_bar():
     )
 
     aaa_trade = trades[0]
-    assert str(aaa_trade.ticker) == "AAA"  # type: ignore[attr-defined]
-    assert pd.Timestamp(aaa_trade.signal_date) == _INDEX[3]  # type: ignore[attr-defined]
-    assert pd.Timestamp(aaa_trade.entry_date) == _INDEX[5]  # type: ignore[attr-defined]
-    assert pd.Timestamp(aaa_trade.exit_date) == _INDEX[8]  # type: ignore[attr-defined]
-    assert str(aaa_trade.exit_reason) == "rank"  # type: ignore[attr-defined]
+    assert str(aaa_trade.ticker) == "AAA"
+    assert pd.Timestamp(aaa_trade.signal_date) == _INDEX[3]
+    assert pd.Timestamp(aaa_trade.entry_date) == _INDEX[5]
+    assert pd.Timestamp(aaa_trade.exit_date) == _INDEX[8]
+    assert str(aaa_trade.exit_reason) == "rank"
 
 
 @pytest.mark.parametrize(
@@ -441,7 +380,6 @@ def test_mark_rank_exits_spares_same_day_entry_and_flags_prior_holdings(
     prev_label: object,
     current_day: object,
 ):
-    """Positions entered on ``current_day`` are spared; held slots still exit."""
     monkeypatch.setattr(
         "screener.backtester.rolling_simulation._candidate_rows_for_day",
         lambda *args, **kwargs: ([], []),
@@ -474,7 +412,7 @@ def test_mark_rank_exits_spares_same_day_entry_and_flags_prior_holdings(
     _mark_rank_exits(
         prev_day=prev_day,
         cfg=_cfg(rank_exit_every=1, rank_universe_size=1),
-        candidate_matrices=None,  # type: ignore[arg-type]
+        candidate_matrices=None,
         slot_states={
             0: held_prior,
             1: held_on_prev,
@@ -502,15 +440,6 @@ def test_moc_fill_on_rebalance_day_stays_unflagged(
     rank_exit_every: int,
     expected_exit_idx: int,
 ):
-    """A same-bar MOC fill on a rebalance day stays unflagged after ``after_exits``.
-
-    AAA signals on bar 3, is halted on bar 4 (``prev_day`` for bar 5), and
-    fills its MOC order at bar 5's close in ``after_exits`` while BBB already
-    holds top-1. Because ``before_exits`` runs ``_mark_rank_exits`` before
-    ``after_exits`` fills MOC orders, the newly opened slot remains unflagged
-    at the end of bar 5 and is only evaluated on the next rebalance cycle
-    (bar 8 for ``rank_exit_every=3``, bar 6 for ``rank_exit_every=1``).
-    """
     aaa = _ramp(100.0, 119.0, 500_000.0).drop(index=_INDEX[4])
     bbb = _ramp(100.0, 119.0, 200_000.0).copy()
     bbb.loc[_INDEX[4:], "volume"] = 1_000_000.0
@@ -546,11 +475,11 @@ def test_moc_fill_on_rebalance_day_stays_unflagged(
 
     assert entry_bar_flags == [False]
     aaa_trade = trades[0]
-    assert str(aaa_trade.ticker) == "AAA"  # type: ignore[attr-defined]
-    assert pd.Timestamp(aaa_trade.signal_date) == _INDEX[3]  # type: ignore[attr-defined]
-    assert pd.Timestamp(aaa_trade.entry_date) == _INDEX[5]  # type: ignore[attr-defined]
-    assert pd.Timestamp(aaa_trade.exit_date) == _INDEX[expected_exit_idx]  # type: ignore[attr-defined]
-    assert str(aaa_trade.exit_reason) == "rank"  # type: ignore[attr-defined]
+    assert str(aaa_trade.ticker) == "AAA"
+    assert pd.Timestamp(aaa_trade.signal_date) == _INDEX[3]
+    assert pd.Timestamp(aaa_trade.entry_date) == _INDEX[5]
+    assert pd.Timestamp(aaa_trade.exit_date) == _INDEX[expected_exit_idx]
+    assert str(aaa_trade.exit_reason) == "rank"
 
 
 @pytest.mark.parametrize("tz", ["America/New_York", "UTC"])
@@ -558,7 +487,6 @@ def test_mark_rank_exits_tz_aware_intraday_timestamps(
     monkeypatch: pytest.MonkeyPatch,
     tz: str,
 ):
-    """Tz-aware intraday timestamps compare cleanly without ``TypeError``."""
     monkeypatch.setattr(
         "screener.backtester.rolling_simulation._candidate_rows_for_day",
         lambda *args, **kwargs: ([], []),
@@ -602,7 +530,7 @@ def test_mark_rank_exits_tz_aware_intraday_timestamps(
     _mark_rank_exits(
         prev_day=prev_day,
         cfg=intraday_cfg,
-        candidate_matrices=None,  # type: ignore[arg-type]
+        candidate_matrices=None,
         slot_states={
             0: held_prior,
             1: held_on_prev,

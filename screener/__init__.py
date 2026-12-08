@@ -3,15 +3,6 @@
 The supported surface for outside callers is re-exported here and defined in
 :mod:`screener.api`; see that module's docstring for the usage contract.
 Everything else under ``screener.`` is internal.
-
-Attribute access is lazy (PEP 562), so a bare ``import screener`` imports no
-pandas and no scanner. ``__version__`` is deferred the same way: resolving it
-eagerly imports :mod:`importlib.metadata`, and with it :mod:`email.message`,
-which costs about 20 ms on every import of the package - including one that
-only depends on it transitively and never reads the version at all. Touching
-any other name below loads :mod:`screener.api` and with it the screen
-workflow. Keep the laziness when adding exports; an eager re-export here
-would put pandas on every import.
 """
 
 from __future__ import annotations
@@ -38,7 +29,7 @@ def _version() -> str:
 
     try:
         return version("screener")
-    except PackageNotFoundError:  # running from a source tree, not installed
+    except PackageNotFoundError:
         return "0.0.0+unknown"
 
 

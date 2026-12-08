@@ -1,5 +1,3 @@
-"""Independent timestamped market evidence validation without strategy imports."""
-
 import json
 
 import numpy as np
@@ -10,7 +8,6 @@ from scripts.pit_market_data import load_pit_market_bundle
 
 
 def write_pit_bundle(root, market="us", count=125):
-    """Write nominal synthetic evidence with permanent IDs and an independent calendar."""
     root.mkdir(parents=True, exist_ok=True)
     calendar = pd.bdate_range("2020-01-01", periods=count)
     session = calendar.strftime("%Y-%m-%d")
@@ -344,7 +341,6 @@ def test_pit_market_rejects_quotes_outside_listing_bounds(tmp_path, before_listi
         if before_listing
         else ("delisted_on", str(calendar[-10].date()))
     )
-    # Use index mode to test quote bounds independently of all-listed membership.
     metadata = json.loads((tmp_path / "metadata.json").read_text())
     metadata["universe_kind"] = "index"
     (tmp_path / "metadata.json").write_text(json.dumps(metadata))
@@ -379,7 +375,6 @@ def test_pit_market_delisting_after_horizon_does_not_block(tmp_path):
 @pytest.mark.parametrize("market", ["us", "india"])
 def test_pit_market_exchange_date_and_valid_offsets(tmp_path, market):
     calendar = write_pit_bundle(tmp_path, market)
-    # Existing UTC timestamps are on the same local session date in both markets.
     data = load_pit_market_bundle(tmp_path, market, calendar[-1], calendar[110])
     assert len(data.calendar) == len(calendar)
     frame = pd.read_csv(tmp_path / "sessions.csv")

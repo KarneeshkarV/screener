@@ -1,16 +1,3 @@
-"""Configuration loading for the screener CLI: config files and the ``.env``.
-
-Two kinds of configuration live here. :func:`load_config` reads the YAML/JSON
-Click default map. :func:`load_env_file` loads the project ``.env`` so
-credentials such as ``FMP_API_KEY`` are available to every layer.
-
-``load_env_file`` used to live in ``screener.backtester.data``, which forced
-``screener.fmp`` -- the single FMP transport -- to import from the backtester
-to resolve an API key. Credential loading is neutral configuration, not a
-backtester concern, so it lives in this leaf module instead and the transport
-now depends downward only. ``tests/test_import_boundaries.py`` pins that.
-"""
-
 from __future__ import annotations
 
 import json
@@ -34,11 +21,6 @@ _DOTENV_LOADED = False
 
 
 def load_env_file() -> None:
-    """Load simple ``KEY=VALUE`` pairs from the project ``.env`` if not exported.
-
-    Idempotent: the file is read at most once per process. Already-exported
-    variables always win, so a real environment overrides the file.
-    """
     global _DOTENV_LOADED
     if _DOTENV_LOADED:
         return
@@ -88,7 +70,6 @@ class CliConfig(BaseModel):
 
 
 def load_config(path: str | Path) -> ConfigMap:
-    """Load a YAML or JSON config file as a Click default map."""
     config_path = Path(path)
     if not config_path.exists():
         raise click.UsageError(f"Config file not found: {config_path}")

@@ -1,5 +1,3 @@
-"""Click commands for building and inspecting options panels."""
-
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -76,7 +74,7 @@ def build_panel(
     refresh: bool,
 ) -> None:
     """Backfill the exact historical NSE UDiff options panel."""
-    del market  # Click choice intentionally leaves room for future archives.
+    del market
     start_date = start.date()
     end_date = _as_date(end, date.today())
     errors: list[tuple[date, Exception]] = []
@@ -543,8 +541,6 @@ def backtest(
     if not ticker_list:
         raise click.UsageError("--tickers must list at least one symbol.")
 
-    # Optional injected seams via Click context obj (tests):
-    # obj may be a price fetcher, or a dict with chain_loader / price_fetcher.
     chain_loader = None
     price_fetcher = None
     obj = ctx.obj if ctx is not None else None

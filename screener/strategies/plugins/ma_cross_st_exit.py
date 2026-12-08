@@ -1,5 +1,3 @@
-"""Entry = ma_cross bullish; exit = supertrend flips bearish."""
-
 from __future__ import annotations
 
 import numpy as np
@@ -30,9 +28,6 @@ def strat_ma_cross_st_exit(df: pd.DataFrame) -> list[ResearchTrade]:
     return _walk(entries, exits, close, df["date"].values)
 
 
-# One definition: the backtester evaluates this expression and the pine_runner
-# gets a callable synthesised from it. The function above stays unregistered as
-# the reference body tests/test_bucket_b_parity.py compares against.
 register_expression_strategy(
     "ma_cross_st_exit",
     entry="crossover(ema(close, 10), ema(close, 20))",

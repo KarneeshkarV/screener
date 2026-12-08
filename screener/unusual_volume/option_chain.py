@@ -1,21 +1,9 @@
-"""NSE option-chain overlay — per-stock PCR and call/put OI ratio.
-
-NSE serves the equity option chain live only (no historical archive), so this
-overlay attaches the current snapshot to surviving scan events and the service
-layer persists a daily row to ``~/.screener/panels/option_chain.parquet`` so a
-backtestable history accumulates over time.
-"""
-
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from screener.options.metrics import compute_chain_metrics
 
-# The raw NSE option-chain transport now lives in the options package; import it
-# here so unusual_volume depends on options (not the reverse). Re-exported for
-# existing callers (earnings sentiment, the earnings data facade) and tests that
-# reference the transport/URL seam at this module.
 from screener.options.nse_live import _OC_PAGE as _OC_PAGE
 from screener.options.nse_live import NSELiveOptionsProvider
 from screener.options.nse_live import fetch_option_chain as fetch_option_chain
@@ -34,7 +22,6 @@ def _safe_ratio(num: float | None, denom: float | None) -> float | None:
 def overlay_option_chain(
     events: list[Event], *, refresh: bool = False, max_workers: int = 6
 ) -> dict[str, dict]:
-    """Mutate events with call_put_oi_ratio / pcr; return {symbol: metrics}."""
     if not events:
         return {}
     symbols = sorted({ev.symbol.upper() for ev in events})

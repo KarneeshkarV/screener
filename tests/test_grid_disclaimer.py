@@ -1,11 +1,3 @@
-"""M-4 regression: grid optimisation output must carry a prominent in-sample /
-selection-bias disclaimer steering users toward walk-forward.
-
-Unlike walk-forward, the grid table reports best-of-grid IN-SAMPLE metrics, so
-the headline Sharpe is optimistically biased. The disclaimer must make that
-explicit so the figure is not mistaken for an out-of-sample estimate.
-"""
-
 from __future__ import annotations
 
 import json
@@ -42,7 +34,6 @@ def _capture_grid_report() -> str:
             trade_count=30,
         ),
     ]
-    # Wide console so styled text isn't wrapped mid-phrase.
     console = Console(record=True, width=200)
     print_grid_table(results, console=console)
     return console.export_text()
@@ -50,7 +41,6 @@ def _capture_grid_report() -> str:
 
 def test_grid_report_contains_in_sample_warning():
     text = _capture_grid_report().lower()
-    # Rendered on a width=200 console, so header words stay on one line.
     assert "starting capital" in text
     assert "final equity" in text
     assert "in-sample" in text
@@ -64,14 +54,11 @@ def test_grid_report_steers_to_walk_forward():
 
 def test_grid_report_flags_metrics_as_biased():
     text = _capture_grid_report().lower()
-    # Must warn the headline figure is biased / not out-of-sample.
     assert "biased" in text
     assert "out-of-sample" in text
 
 
 def test_grid_json_export_carries_disclaimer(tmp_path):
-    # The exported JSON artifact (used non-interactively) must carry the warning
-    # so it is not mistaken for an out-of-sample estimate.
     payload = {"warning": GRID_IN_SAMPLE_DISCLAIMER, "results": [{"sharpe": 1.5}]}
     path = tmp_path / "grid.json"
     write_json_report(payload, path)
@@ -96,8 +83,6 @@ def test_grid_html_export_carries_disclaimer(tmp_path):
 
 
 def test_walk_forward_html_has_no_in_sample_disclaimer(tmp_path):
-    # The generic writer must NOT inject an in-sample warning when none is passed
-    # (walk-forward is out-of-sample and should not carry the grid disclaimer).
     path = tmp_path / "wf.html"
     write_html_report([{"sharpe": 1.5}], path, "Walk-Forward Report")
     assert "selection bias" not in path.read_text().lower()

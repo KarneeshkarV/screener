@@ -1,5 +1,3 @@
-"""Tests for the earnings-drift backtest engine."""
-
 from __future__ import annotations
 
 from datetime import date
@@ -87,7 +85,6 @@ def test_earnings_backtest_skips_current_snapshot_signals_for_historical_entries
 
 
 def test_earnings_flat_cost_model_uses_per_fill_commission(monkeypatch) -> None:
-    """Flat commission is charged once at entry and once at exit."""
     _patch_single_event(monkeypatch)
 
     trades = run_earnings_backtest(
@@ -135,7 +132,6 @@ def test_earnings_india_cost_model_applies_more_cost_than_flat_zero(
     assert india[0].details["raw_return_pct"] == pytest.approx(
         flat[0].details["raw_return_pct"]
     )
-    # India statutory components show up in the fee breakdown.
     assert "stt" in india[0].details["fees"]
     summary = compute_backtest_summary(india, strategy="price_momentum")
     assert float(summary["total_fees"]) > 0.0
@@ -174,8 +170,6 @@ def test_earnings_total_fees_count_only_taken_trades(monkeypatch) -> None:
 def test_earnings_window_holds_signal_history_for_the_first_event(
     monkeypatch,
 ) -> None:
-    # Holidays leave fewer than 21 sessions in a 30-day pad, so the first
-    # event used to score 0 for missing data.
     full = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=400)
     first, second = full[200], full[300]
     holidays = full[full.get_loc(first) - 15 : full.get_loc(first) - 12]

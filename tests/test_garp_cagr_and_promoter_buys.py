@@ -1,5 +1,3 @@
-"""Regressions for US GARP CAGR spans and India promoter-buy fallbacks."""
-
 from __future__ import annotations
 
 import io
@@ -16,7 +14,6 @@ from screener.commands import insiders as insiders_command
 from screener.garp import _us_row
 from screener.insiders import filter_promoter_increased
 
-# ── US GARP: CAGR exponent follows the reported span ────────────────────────
 
 _REVENUE_BASE = 100.0
 _GROWTH = 0.20
@@ -25,7 +22,6 @@ _GROWTH = 0.20
 def _annual_frames(
     periods: int, *, tax: float | None = 0.21
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """yfinance-style statements whose columns run newest to oldest in value."""
     dates = pd.date_range("2025-12-31", periods=periods, freq="YE")
     revenue = [
         _REVENUE_BASE * (1.0 + _GROWTH) ** (periods - 1 - i) for i in range(periods)
@@ -96,8 +92,6 @@ def test_us_row_single_period_reports_no_growth(monkeypatch) -> None:
 
 
 def test_us_row_preserves_zero_tax_rate(monkeypatch) -> None:
-    # NOPAT at 0% tax = EBIT = 20, over 1000 invested capital -> 2.0% ROIC.
-    # The old ``tax or 0.21`` fallback overwrote the valid 0.0 with 21%.
     _patch_ticker(monkeypatch, periods=1, tax=0.0)
 
     row = _us_row("AAA", "Alpha")
@@ -136,8 +130,6 @@ def test_india_garp_universe_prefilter_uses_inr_not_crore(monkeypatch) -> None:
     assert ("ge", "market_cap_basic", 1e10) in captured["filters"]
     assert ("ge", "market_cap_basic", 1000.0) not in captured["filters"]
 
-
-# ── promoter-buys: India fallback paths and CSV stdout ─────────────────────
 
 _UNIVERSE = pd.DataFrame(
     [
@@ -228,7 +220,6 @@ def _patch_sources(monkeypatch, *, os_df: pd.DataFrame, yf_df: pd.DataFrame) -> 
 
 
 def test_india_filter_tolerates_missing_promoter_change() -> None:
-    # yfinance-only fallback: no promoter_change column at all.
     out = filter_promoter_increased(_YF_FRAME, market="india")
 
     assert out.empty
@@ -243,7 +234,6 @@ def test_india_filter_tolerates_missing_yfinance_columns() -> None:
 def test_promoter_buys_india_yfinance_fallback_does_not_raise(monkeypatch) -> None:
     _patch_sources(monkeypatch, os_df=pd.DataFrame(), yf_df=_YF_FRAME)
 
-    # Must not raise KeyError: 'promoter_change'.
     insiders_command.run_promoter_buys(**_run_kwargs())
 
 
@@ -254,7 +244,6 @@ def test_promoter_buys_india_openscreener_only_does_not_raise(monkeypatch) -> No
         insiders_command, "print_insider_results", lambda df, *a, **k: shown.append(df)
     )
 
-    # Must not raise KeyError: 'yf_net_pct_6m' in the sort.
     insiders_command.run_promoter_buys(**_run_kwargs())
 
     assert len(shown) == 1
@@ -269,6 +258,5 @@ def test_promoter_buys_india_csv_stdout_is_clean(monkeypatch) -> None:
     assert result.exit_code == 0, result.output
     parsed = pd.read_csv(io.StringIO(result.stdout))
     assert list(parsed["name"]) == ["AAA"]
-    # Status/progress lines belong on stderr so stdout stays parseable.
     assert "Universe:" in result.stderr
     assert "Universe:" not in result.stdout

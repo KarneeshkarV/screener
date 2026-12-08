@@ -1,5 +1,3 @@
-"""Registration of the India momentum ablation stages as strategies."""
-
 from screener.strategies.plugins.india_momentum import STAGES, strategy_name
 from screener.strategies.spec import (
     ExpressionStrategySpec,

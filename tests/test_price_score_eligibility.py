@@ -1,5 +1,3 @@
-"""Eligibility is declared on the recipe, not restated per adapter."""
-
 from __future__ import annotations
 
 import pandas as pd

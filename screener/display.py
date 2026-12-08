@@ -21,8 +21,6 @@ console = Console()
 
 @dataclass(frozen=True)
 class ColumnSpec:
-    """Per-column display spec: header label, alignment, and value formatter."""
-
     label: str
     align: JustifyMethod
     formatter: Callable[[Any], str]
@@ -32,12 +30,6 @@ def _default(val: Any) -> str:
     return str(val)
 
 
-# Single source of truth fusing the former COLUMN_LABELS / RIGHT_ALIGN /
-# _format_value per-column tables. ``change`` uses fmt_pct, ``volume`` routes
-# through the shared compact volume formatter (B/M/K tiers, ``-`` for missing),
-# ``market_cap_basic`` / ``sales`` use US million/billion by default; India
-# screens swap in lakh/crore via ``fmt_mcap_for_market``. Every other numeric
-# column is a fixed two-decimal float.
 COLUMNS: dict[str, ColumnSpec] = {
     "ticker": ColumnSpec("Ticker", "left", _default),
     "name": ColumnSpec("Symbol", "left", _default),
@@ -73,10 +65,6 @@ COLUMNS: dict[str, ColumnSpec] = {
 
 
 def _aux_label(aux_column: str) -> str:
-    """Turn an aux column name into a table header (``mom_12_1`` becomes ``Mom 12-1``).
-
-    Alpha segments are title-cased. A run of numeric segments joins with ``-``.
-    """
     words: list[str] = []
     digits: list[str] = []
     for part in aux_column.split("_"):
@@ -93,13 +81,6 @@ def _aux_label(aux_column: str) -> str:
 
 
 def _register_aux_columns() -> None:
-    """Register a formatted display spec for every declared price-score aux column.
-
-    Without this, a detail-only column such as ``mom_12_1`` falls through
-    ``_format_value`` to raw ``str`` and prints left-aligned under its own
-    column name. The import is lazy so ``screener.factors`` does not depend
-    on this module.
-    """
     from screener import factors
 
     for _, spec in factors.registry.items():
@@ -110,12 +91,10 @@ def _register_aux_columns() -> None:
 
 _register_aux_columns()
 
-#: Backward-compatible label map (e.g. ``commands.screen_report`` lookups).
 COLUMN_LABELS = {col: spec.label for col, spec in COLUMNS.items()}
 
 _MCAP_COLUMNS = frozenset({"market_cap_basic", "sales"})
 
-#: Backward-compatible right-align set for the screen tables.
 RIGHT_ALIGN = {col for col, spec in COLUMNS.items() if spec.align == "right"}
 
 

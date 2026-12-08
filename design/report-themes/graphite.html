@@ -89,8 +89,7 @@ footer{margin-top:32px;color:var(--muted);font-size:12px;border-top:1px solid va
   <footer>Mockup with deterministic sample data · not a real backtest</footer>
 </main>
 
-<script>// Deterministic sample data shared by every theme mockup (seeded PRNG).
-(function () {
+<script>(function () {
   let s = 42;
   const rnd = () => ((s = (s * 1664525 + 1013904223) % 4294967296) / 4294967296);
   const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-9)) * Math.cos(2 * Math.PI * rnd());
@@ -107,7 +106,7 @@ footer{margin-top:32px;color:var(--muted);font-size:12px;border-top:1px solid va
     equity.push(+e.toFixed(2)); benchmark.push(+b.toFixed(2));
     drawdown.push(+((e / peak - 1) * 100).toFixed(2)); i++;
   }
-  const monthly = {}; // {year: [12 monthly % returns or null]}
+  const monthly = {};
   let prev = equity[0], prevKey = dates[0].slice(0, 7);
   dates.forEach((dt, i) => {
     const key = dt.slice(0, 7);
@@ -149,9 +148,7 @@ footer{margin-top:32px;color:var(--muted);font-size:12px;border-top:1px solid va
   };
 })();
 </script>
-<script>// Renders the library-independent parts of every mockup (KPIs, heatmap,
-// tables, warnings, palette strip) from window.REPORT and the theme's CSS tokens.
-(function () {
+<script>(function () {
   const R = window.REPORT;
   const css = getComputedStyle(document.documentElement);
   const tok = (n) => css.getPropertyValue("--" + n).trim();
@@ -173,7 +170,6 @@ footer{margin-top:32px;color:var(--muted);font-size:12px;border-top:1px solid va
     <div class="label">${m.label}</div><div class="value">${m.value}</div>
     <div class="delta">${m.delta || (m.tone === "pos" ? "above target" : m.tone === "neg" ? "worst peak-to-trough" : "&nbsp;")}</div></div>`).join("");
 
-  // Diverging heatmap: theme pos/neg poles mixed into a neutral midpoint.
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const all = Object.values(R.monthly).flat().filter((v) => v !== null);
   const max = Math.max(...all.map(Math.abs));
@@ -195,7 +191,6 @@ footer{margin-top:32px;color:var(--muted);font-size:12px;border-top:1px solid va
   const sw = ["bg", "surface", "ink", "muted", "accent", "series-1", "series-2", "series-3", "pos", "neg", "status-good", "status-warning", "status-critical"];
   $("swatches").innerHTML = sw.map((n) => `<span class="swatch"><b style="background:var(--${n})"></b>--${n} ${tok(n)}</span>`).join("");
 
-  // Histogram bins shared by every library.
   const lo = -20, hi = 22, w = 2, bins = [];
   for (let x = lo; x < hi; x += w) bins.push({ x0: x, x1: x + w, n: R.trades.filter((t) => t.ret >= x && t.ret < x + w).length });
   window.HIST = bins;

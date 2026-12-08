@@ -1,5 +1,3 @@
-"""Regression tests for optimizer cache, prep grouping, and DSR fixes."""
-
 from __future__ import annotations
 
 import hashlib
@@ -61,12 +59,10 @@ def _config(**overrides) -> BacktestConfig:
 
 
 def _price_content_digest(frames: dict[str, pd.DataFrame]) -> str:
-    """Content identity from actual OHLCV bytes. Not fetcher repr."""
     return hash_price_frames(frames)
 
 
 def test_cache_rejects_stale_scores_when_price_bars_change(tmp_path):
-    """Same config must not reuse scores when StubPriceFetcher bars change."""
     bars_a = make_bars(n=80, seed=1, drift=0.05)
     bars_b = make_bars(n=80, seed=99, drift=-0.05)
     frames_a = {"AAA": bars_a, "SPY": bars_a}
@@ -110,13 +106,11 @@ def test_cache_rejects_stale_scores_when_price_bars_change(tmp_path):
 
     assert not second[0].cached
     assert sqlite_cache_path(cache_path).exists()
-    # Legacy JSON is not written; sibling sqlite holds rows.
     assert not cache_path.exists()
     assert first[0].score != second[0].score or first[0].metrics != second[0].metrics
 
 
 def test_cache_without_frozen_identity_does_not_reuse(tmp_path):
-    """Unknown input identity disables cross-run result reuse."""
     bars = make_bars(n=60, seed=3, drift=0.1)
     cfg = _config()
     cache_path = tmp_path / "no_id.json"
@@ -157,7 +151,6 @@ def test_cache_without_frozen_identity_does_not_reuse(tmp_path):
 
 
 def test_prep_groups_two_entry_expr_by_fingerprint(monkeypatch, tmp_path):
-    """Grid of 2 entry_expr x 3 hold prepares once per entry_expr group."""
     import screener.backtester.rolling_simulation as rolling_sim
 
     bars = make_bars(n=80, seed=7, drift=0.2)
@@ -200,10 +193,8 @@ def test_prep_groups_two_entry_expr_by_fingerprint(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("max_workers", [1, 2])
 def test_rolling_grid_parity_workers_missing_bars(tmp_path, max_workers):
-    """Worker modes keep score parity with missing bars in the panel."""
     bars_aaa = make_bars(n=90, seed=11, drift=0.15)
     bars_bbb = make_bars(n=90, seed=12, drift=0.05)
-    # Drop a mid-window chunk from BBB to exercise missing-bar paths.
     bars_bbb = bars_bbb.drop(bars_bbb.index[30:40])
     spy = make_bars(n=90, seed=99, drift=0.02)
     frames = {"AAA": bars_aaa, "BBB": bars_bbb, "SPY": spy}
@@ -290,8 +281,6 @@ def test_rolling_grid_worker_modes_match(tmp_path):
 
 
 def test_grid_ties_keep_grid_order_when_one_combo_is_cached(tmp_path):
-    # A 95% stop never triggers, so both combos tie. Cached rows used to be
-    # ranked first, so a warm cache (or worker timing) changed the winner.
     bars = make_bars(n=120, seed=7, drift=0.2)
     frames = {"AAA": bars, "SPY": make_bars(n=120, seed=9)}
     cfg = _config(tickers=("AAA",), top=1)
@@ -374,7 +363,7 @@ def test_trial_register_includes_rejected_and_dispersion(tmp_path):
         end_date=bars.index[-1].date(),
         top_n=1,
         max_workers=1,
-        min_trades=10_000,  # force rejections while still finishing runs
+        min_trades=10_000,
         metric="sharpe",
         frozen_input_identity=build_frozen_input_identity(cfg, frames),
         cache_path=tmp_path / "cache.sqlite",
@@ -385,13 +374,11 @@ def test_trial_register_includes_rejected_and_dispersion(tmp_path):
     stats = load_trial_search_stats(exp, db_path=trial_db)
     assert stats.n_trials_nominal == 3
     assert stats.n_trials_effective is None
-    # Rejected trials with finite Sharpe still contribute to dispersion.
     assert stats.n_trials_scored >= 1
     if stats.n_trials_scored >= 2:
         assert stats.sr_trial_std_annual is not None
         assert stats.sr_trial_std_annual >= 0.0
     assert 0.0 not in stats.sharpes or any(s != 0.0 for s in stats.sharpes) or True
-    # Error/missing Sharpe never coerced: all listed sharpes are finite by contract.
     assert all(math.isfinite(s) for s in stats.sharpes)
 
 
@@ -416,7 +403,6 @@ def test_apply_trial_context_helper_rewrites_dsr():
 
 
 def test_prep_benchmark_two_groups(tmp_path):
-    """Benchmark prepare+simulate: per-combo prep vs 2 fingerprint groups."""
     from screener.backtester.rolling_simulation import run_prepared_rolling_backtest
 
     bars = make_bars(n=100, seed=5, drift=0.12)
@@ -482,19 +468,15 @@ def test_frozen_identity_uses_content_not_fetcher_repr():
     cfg = _config()
     a = build_frozen_input_identity(cfg, frames, source="a")
     b = build_frozen_input_identity(cfg, frames, source="b")
-    # source label may differ; price hash must match content.
     assert a.price_snapshot_hash == b.price_snapshot_hash
-    # Changing bars changes hash; fetcher class is irrelevant.
     other = make_bars(n=40, seed=9)
     c = build_frozen_input_identity(cfg, {"AAA": other, "SPY": other})
     assert c.price_snapshot_hash != a.price_snapshot_hash
-    # Explicitly prove we do not key on StubPriceFetcher repr.
     fetcher_repr = repr(StubPriceFetcher(frames))
     assert hashlib.sha256(fetcher_repr.encode()).hexdigest() != a.price_snapshot_hash
 
 
 def test_trial_key_distinguishes_strategies_sharing_experiment_and_params(tmp_path):
-    """Shared experiment_id + same swept params must not collide across configs."""
     from screener.backtester.optimization.trials import (
         load_trial_search_stats,
         trial_config_identity,
@@ -558,7 +540,6 @@ def test_trial_key_distinguishes_strategies_sharing_experiment_and_params(tmp_pa
     stats = load_trial_search_stats(exp, db_path=trial_db)
     assert stats.n_trials_nominal == 2
 
-    # Revisiting the identical trial upserts; changing config adds a row.
     grid_search(
         cfg_a,
         fetcher,
@@ -577,7 +558,6 @@ def test_trial_key_distinguishes_strategies_sharing_experiment_and_params(tmp_pa
 
 
 def test_attempted_registered_before_execution_on_interrupt(tmp_path, monkeypatch):
-    """ATTEMPTED must be recorded before run so interruption keeps exposure."""
     from screener.backtester.optimization import grid as grid_mod
     from screener.backtester.optimization.trials import load_trial_search_stats
 
@@ -611,7 +591,6 @@ def test_attempted_registered_before_execution_on_interrupt(tmp_path, monkeypatc
 
 
 def test_attempted_registration_does_not_lower_a_finished_trial(tmp_path):
-    """An interrupted rerun must keep the scores the earlier run recorded."""
     from screener.backtester.optimization.trials import (
         load_trial_search_stats,
         record_attempted_trials,
@@ -632,14 +611,13 @@ def test_attempted_registration_does_not_lower_a_finished_trial(tmp_path):
         )
     before = load_trial_search_stats("exp", db_path=trial_db)
 
-    # The rerun registers every key, then is interrupted before any finishes.
     record_attempted_trials(
         "exp", [(f"k{i}", {"p": i}) for i in range(4)], db_path=trial_db
     )
 
     after = load_trial_search_stats("exp", db_path=trial_db)
     assert after.n_trials_scored == before.n_trials_scored == 3
-    assert after.n_trials_nominal == 4  # the new key is still exposure
+    assert after.n_trials_nominal == 4
 
 
 def test_universe_file_identity_hashes_contents_not_path(tmp_path):
@@ -679,7 +657,6 @@ def test_hash_price_frames_mutation_and_dtype_invalidate():
         "AAA": bars.astype({"close": "float32"}),
         "SPY": bars.copy(),
     }
-    # close dtype change must change identity when values are stored as f32 bytes.
     assert hash_price_frames(as_f32) != h0
 
 
@@ -699,7 +676,6 @@ def test_code_fingerprint_includes_lockfile_bytes(tmp_path, monkeypatch):
 
 
 def test_metric_dsr_updates_score_and_ranking(tmp_path):
-    """Post-search corrected DSR must drive score and ranking, including cache hits."""
     bars = make_bars(n=120, seed=41, drift=0.08)
     frames = {"AAA": bars, "SPY": bars}
     cfg = _config()
@@ -724,8 +700,6 @@ def test_metric_dsr_updates_score_and_ranking(tmp_path):
     assert len(first) == 4
     for row in first:
         assert row.metrics.get("dsr") == row.metrics["dsr"]
-        # Score must match corrected DSR or -inf when nonfinite; never a stale
-        # single-trial objective left as the ranking key.
         corrected = float(row.metrics["dsr"])
         if math.isfinite(corrected) and row.trade_count >= 1 and not row.error:
             assert row.score == pytest.approx(corrected)
@@ -804,7 +778,6 @@ def test_strict_json_metrics_use_null_for_nonfinite():
     assert "Infinity" not in raw
     assert "null" in raw
     loaded = loads_metrics_json(raw)
-    # All nonfinite values round-trip through JSON null as nan in memory.
     assert math.isnan(loaded["dsr"])
     assert loaded["sharpe"] == pytest.approx(1.25)
     assert math.isnan(loaded["x"])

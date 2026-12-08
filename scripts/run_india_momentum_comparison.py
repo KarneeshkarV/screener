@@ -74,8 +74,6 @@ TURNOVER_DEFINITION = (
 
 @dataclass(frozen=True)
 class VariantSpec:
-    """One predeclared hold / rank-exit cell."""
-
     hold: int
     rank_exit_every: int | None
     rank_universe_size: int | None
@@ -88,7 +86,6 @@ class VariantSpec:
 
 
 def variant_grid() -> list[VariantSpec]:
-    """Return the 12 fixed variants: 3 holds x (rank off + 3 retention bands)."""
     out: list[VariantSpec] = []
     for hold in HOLDS:
         out.append(
@@ -151,12 +148,6 @@ def calendar_years(start: date, end: date) -> float:
 def both_sided_turnover(
     trades: pd.DataFrame, *, initial_capital: float, years: float
 ) -> float:
-    """Both-sided traded notional / (starting capital * years).
-
-    Uses ``shares * entry_price`` and ``shares * exit_price`` only.
-    Does not use ``entry_cost`` / ``exit_value`` (those include cash fees).
-    This study has no partial exits, so one entry and one exit per trade.
-    """
     if trades.empty or initial_capital <= 0 or years <= 0:
         return 0.0
     needed = {"shares", "entry_price", "exit_price"}
@@ -177,7 +168,6 @@ def exit_reason_counts(trades: pd.DataFrame) -> dict[str, int]:
 
 
 def _hash_path_tree(root: Path, pattern: str) -> dict[str, Any]:
-    """Aggregate SHA256 over relative paths + file digests under ``root``."""
     if not root.exists():
         return {"aggregate_sha256": "MISSING", "n_files": 0}
     files = sorted(p for p in root.glob(pattern) if p.is_file())
@@ -198,7 +188,6 @@ def _hash_path_tree(root: Path, pattern: str) -> dict[str, Any]:
 
 
 def local_portfolio_edit_record() -> dict[str, Any]:
-    """Record the existing uncommitted ``portfolio.py`` working-tree edit."""
     rel = "screener/backtester/portfolio.py"
     path = ROOT / rel
     record: dict[str, Any] = {
@@ -239,7 +228,6 @@ def local_portfolio_edit_record() -> dict[str, Any]:
 
 
 def code_fingerprints() -> dict[str, Any]:
-    """Trial footprint: recursive package tree, lockfiles, universe, script."""
     return {
         "screener_py_tree": _hash_path_tree(ROOT / "screener", "**/*.py"),
         "files": {
@@ -255,7 +243,6 @@ def code_fingerprints() -> dict[str, Any]:
 
 
 def restore_slippage_model(raw: Any) -> Any:
-    """Rebuild a SlippageModel from ``BacktestConfig.model_dump(mode='json')``."""
     from screener.backtester.slippage import (
         CompositeSlippage,
         EstimatedHalfSpreadSlippage,
@@ -285,12 +272,10 @@ def restore_slippage_model(raw: Any) -> Any:
     if "models" in keys:
         models = tuple(restore_slippage_model(m) for m in raw["models"])
         return CompositeSlippage(models=models)
-    # Fixed-bps dump from this study is ``{"bps": 5.0}``; reject unknowns loudly.
     raise ValueError(f"restore_slippage_model cannot classify keys={sorted(keys)}")
 
 
 def restore_backtest_config(full_config: dict[str, Any]) -> Any:
-    """Validate a saved ``full_config`` into ``BacktestConfig`` offline."""
     from screener.backtester.models import BacktestConfig
 
     payload = dict(full_config)
@@ -342,8 +327,6 @@ def resolved_summary_from_config(cfg: Any, *, universe_note: str) -> dict[str, A
 
 
 class RecordingPriceFetcher:
-    """Thin recorder over an existing ``PriceFetcher`` acquisition path."""
-
     def __init__(self, inner: Any) -> None:
         self.inner = inner
         self.frames: dict[str, pd.DataFrame] = {}
@@ -402,8 +385,6 @@ class RecordingPriceFetcher:
 
 
 class ReplayPriceFetcher:
-    """Serve only frozen raw bars; raise on symbols absent from the snapshot."""
-
     def __init__(
         self,
         frames: dict[str, pd.DataFrame],
@@ -463,7 +444,6 @@ class ReplayPriceFetcher:
 
 
 def frames_to_parquet(frames: dict[str, pd.DataFrame], path: Path) -> dict[str, Any]:
-    """Persist raw OHLCV bars as one replayable parquet with a symbol column."""
     rows: list[pd.DataFrame] = []
     coverage: dict[str, Any] = {}
     for symbol, frame in sorted(frames.items()):
@@ -517,7 +497,6 @@ def load_frames_from_parquet(path: Path) -> dict[str, pd.DataFrame]:
 
 
 def load_symbol_manifest(snap_dir: Path) -> list[str]:
-    """Full captured symbol list including empty provider symbols."""
     manifest_path = snap_dir / "symbol_manifest.json"
     if manifest_path.exists():
         payload = json.loads(manifest_path.read_text())
@@ -528,7 +507,6 @@ def load_symbol_manifest(snap_dir: Path) -> list[str]:
 
 
 def configure_fmp_no_refresh() -> None:
-    """Load ``.env`` and force FMP prices without cache refresh."""
     from screener.config import load_env_file
 
     load_env_file()
@@ -594,7 +572,6 @@ def apply_variant(cfg: Any, variant: VariantSpec) -> Any:
 
 
 def window_cfg_from_frozen(base_cfg: Any, *, end: date) -> Any:
-    """Annual/main window config: update as_of only; keep frozen membership."""
     return base_cfg.model_copy(update={"as_of": end})
 
 
@@ -966,7 +943,6 @@ def compare_main_ledgers(
     replay_dir: Path,
     variants: list[VariantSpec],
 ) -> dict[str, Any]:
-    """Exact pandas equality of main-window trades/equity after CSV parse."""
     details: list[dict[str, Any]] = []
     all_equal = True
     for variant in variants:
@@ -1226,7 +1202,6 @@ def _run_all_windows(
     main_prepared: Any | None = None,
     main_prepare_timings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Simulate main + annual windows on one frozen replay fetcher."""
     from screener.backtester import prepare_rolling_backtest
 
     initial_timings = dict(main_prepare_timings or {})
@@ -1518,7 +1493,6 @@ def run_replay(out_dir: Path, replay_from: Path, variants: list[VariantSpec]) ->
     for symbol in manifest:
         if symbol not in frames:
             frames[symbol] = pd.DataFrame()
-    # Copy snapshot metadata into out-dir without rewriting the source parquet.
     out_snap = out_dir / "price_snapshot"
     out_snap.mkdir(parents=True, exist_ok=True)
     (out_snap / "bars.sha256").write_text(actual + "\n")
@@ -1550,7 +1524,6 @@ def run_replay(out_dir: Path, replay_from: Path, variants: list[VariantSpec]) ->
             "bars_parquet_source": str(parquet_path),
         },
     )
-    # Point replay at the original parquet bytes (verified SHA256).
     write_json(
         out_snap / "bars_source.json",
         {"path": str(parquet_path), "sha256": actual},

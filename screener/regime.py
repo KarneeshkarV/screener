@@ -1,19 +1,3 @@
-"""Market regime classification from a close-price series.
-
-Two independent per-date labelings, both strictly point-in-time (each date's
-label uses only data up to and including that date — rolling windows, no
-centering, no lookahead):
-
-- :func:`classify_regimes` — trend regime via SMA50/SMA200:
-  ``bull`` when close > SMA200 and SMA50 > SMA200, ``bear`` when close < SMA200
-  and SMA50 < SMA200, otherwise ``pullback``. Dates without enough history for
-  SMA200 are labeled ``unknown``.
-- :func:`vol_regime` — volatility regime via the percentile of 20-day realized
-  volatility within its own trailing 252-observation distribution:
-  ``high_vol`` when at or above the 80th percentile, else ``normal``.
-  Warmup dates are labeled ``unknown``.
-"""
-
 from __future__ import annotations
 
 import numpy as np
@@ -29,11 +13,6 @@ TREND_LABELS = ("bull", "pullback", "bear")
 
 
 def classify_regimes(close: pd.Series) -> pd.Series:
-    """Label each date 'bull' / 'pullback' / 'bear' / 'unknown'.
-
-    Warmup dates (fewer than ``TREND_SLOW_WINDOW`` prior observations) are
-    'unknown'. A flat series (close == SMA200) is 'pullback' by construction.
-    """
     close = close.astype(float).sort_index()
     out = pd.Series("unknown", index=close.index, dtype=object)
     if close.empty:
@@ -50,13 +29,6 @@ def classify_regimes(close: pd.Series) -> pd.Series:
 
 
 def vol_regime(close: pd.Series) -> pd.Series:
-    """Label each date 'high_vol' / 'normal' / 'unknown'.
-
-    20-day realized volatility (std of daily returns) ranked against its own
-    trailing ``VOL_DIST_WINDOW`` observations; 'high_vol' when the current
-    value sits at or above the ``VOL_HIGH_PERCENTILE`` percentile. Dates
-    without a full trailing distribution are 'unknown'.
-    """
     close = close.astype(float).sort_index()
     out = pd.Series("unknown", index=close.index, dtype=object)
     if len(close) < 2:

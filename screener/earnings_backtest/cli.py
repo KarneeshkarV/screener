@@ -1,13 +1,3 @@
-"""CLI entry-points for ``screener earnings-backtest`` and ``earnings-pead``.
-
-The two commands run genuinely different entry/exit policies but share all of
-their plumbing: option surface, ticker parsing, spinner/empty-result handling,
-and the summary/trade-table renderers. That shared scaffolding lives here as
-:func:`_common_options`, :func:`_parse_tickers`, :func:`_render_summary`, and
-:func:`_render_trade_table`; only the policy-specific options, CSV schemas, and
-summary labels stay per-command.
-"""
-
 from __future__ import annotations
 
 import csv
@@ -44,15 +34,7 @@ STRATEGY_CHOICES = [
 console = Console()
 
 
-# ── Shared option surface ───────────────────────────────────────────────
-
-
 def _common_options(func: Callable) -> Callable:
-    """Apply the options both earnings commands share.
-
-    Kept as a single decorator so the market/years/slippage/batch/tickers/csv
-    surface stays identical between the two commands.
-    """
     decorators = [
         market_option(default="us", help="Market: US (S&P 500) or India (Nifty 500)."),
         click.option(
@@ -94,19 +76,14 @@ def _common_options(func: Callable) -> Callable:
 
 
 def _parse_tickers(tickers: str | None) -> list[str] | None:
-    """Normalize a comma-separated ``--tickers`` value to an upper-cased list."""
     if not tickers:
         return None
     return [t.strip().upper() for t in tickers.split(",") if t.strip()]
 
 
-# ── Shared renderers ────────────────────────────────────────────────────
-
-
 def _render_summary(
     summary: dict, *, title: str, labels: dict[str, str], footer: str | None = None
 ) -> None:
-    """Render a two-column Metric/Value summary table with an optional footer."""
     table = Table(title=title, show_header=True, header_style="bold cyan")
     table.add_column("Metric", style="bold")
     table.add_column("Value", justify="right")
@@ -126,11 +103,6 @@ def _render_trade_table(
     last_header: str,
     last_value: Callable[[Any], str],
 ) -> None:
-    """Render the top-30 trade table shared by both commands.
-
-    The first seven columns are identical across policies; the eighth column
-    (score vs surprise) is supplied via *last_header* / *last_value*.
-    """
     shown = sorted(trades, key=lambda t: t.return_pct, reverse=True)[:30]
     table = Table(
         title=f"Top Trades (showing {len(shown)} of {len(trades)})",
@@ -155,9 +127,6 @@ def _render_trade_table(
             last_value(t),
         )
     console.print(table)
-
-
-# ── earnings-drift (E-1/E-2 -> E) ────────────────────────────────────────
 
 
 @click.command(name="earnings-backtest")
@@ -356,9 +325,6 @@ def _print_csv(trades: list[EarningsTrade]) -> None:
         )
 
 
-# ── PEAD (post-earnings-announcement drift) ─────────────────────────────
-
-
 @click.command(name="earnings-pead")
 @_common_options
 @click.option(
@@ -504,8 +470,6 @@ def _print_pead_quintiles(quintiles: dict) -> None:
 
 def _print_pead_csv(trades: list[PeadTrade]) -> None:
     writer = csv.writer(sys.stdout)
-    # The dynamic exit mode records an exit_reason per trade; surface it as a
-    # trailing column only when present so the fixed-mode ledger is unchanged.
     has_exit_reason = any("exit_reason" in t.details for t in trades)
     header = [
         "ticker",

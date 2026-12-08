@@ -664,9 +664,6 @@ def test_deep_enrich_india_fetch_variants_and_failures(monkeypatch):
     uv_enrich.deep_enrich_india([untouched])
     assert untouched.notes == "note"
 
-    # openscreener ships in the optional `prices` extra; on a default install
-    # deep enrichment must leave the event untouched rather than raise.
-    # `_optional.load` is the seam that import goes through.
     real_load = _optional.load
 
     def fake_load(module: str):

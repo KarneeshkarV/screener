@@ -1,5 +1,3 @@
-"""Expiry/strike selection and structure registry."""
-
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
@@ -62,7 +60,6 @@ def test_select_expiry_front_next_dte():
     assert select_expiry(chain, "front", as_of) == front
     assert select_expiry(chain, "next", as_of) == nxt
     assert select_expiry(chain, "dte:20", as_of) == far
-    # DTE ≥ 1: same-day expiry excluded.
     assert select_expiry(chain, "front", front) == nxt
 
 
@@ -82,7 +79,6 @@ def test_select_strike_atm_and_moneyness():
 
 
 def test_select_strike_delta_path_and_fallback():
-    # Priced chain around spot 100 with enough spread for IV solve.
     contracts = []
     for strike, last in ((90, 12.0), (100, 5.5), (110, 2.0), (120, 0.8)):
         contracts.append(
@@ -107,7 +103,6 @@ def test_select_strike_delta_path_and_fallback():
     assert picked is not None
     assert picked.strike in {90.0, 100.0, 110.0, 120.0}
 
-    # Unsolvable prices (zero last, no bid/ask) → moneyness fallback.
     bare = _chain(
         _contract(strike=100, last=None, bid=None, ask=None, iv=None, symbol="X"),
         _contract(
@@ -120,13 +115,10 @@ def test_select_strike_delta_path_and_fallback():
         ),
         spot=100.0,
     )
-    # No quote prices → select_strike returns None (no candidates).
     assert select_strike(bare, date(2026, 7, 31), "call", "delta:0.25") is None
 
 
 def test_select_strike_delta_uses_source_delta():
-    # Both contracts carry the same IV, so an r=0 recompute ranks 100 nearer
-    # 0.5. The source's own deltas (its rate and day count) favour 105.
     chain = _chain(
         _contract(strike=100, delta=0.62, symbol="C100"),
         _contract(strike=105, delta=0.49, symbol="C105"),

@@ -1,10 +1,3 @@
-"""Optimizer result cache: identity-aware SQLite row store.
-
-Legacy JSON cache files are ignored (not destroyed). Cross-run reuse requires an
-explicit :class:`FrozenInputIdentity` covering actual prices and membership.
-Provider class names and ``repr(fetcher)`` are never part of the key.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -40,25 +33,17 @@ CREATE TABLE IF NOT EXISTS grid_results (
 
 @dataclass(frozen=True)
 class FrozenInputIdentity:
-    """Caller-provided identity of the price and membership inputs."""
-
     price_snapshot_hash: str
     universe_membership_identity: str
     source: str | None = None
 
 
 def _digest_len_prefixed(digest: Any, data: bytes) -> None:
-    """Append an unambiguous length-prefixed byte span to ``digest``."""
     digest.update(len(data).to_bytes(8, "big"))
     digest.update(data)
 
 
 def hash_price_frames(frames: Mapping[str, pd.DataFrame]) -> str:
-    """Content hash of OHLCV frames with length-prefixed field boundaries.
-
-    Includes ticker, dtypes, index identity, column names, and values.
-    Does not use object ``repr``.
-    """
     digest = hashlib.sha256()
     for ticker in sorted(frames):
         frame = frames[ticker]
@@ -88,7 +73,6 @@ def hash_price_frames(frames: Mapping[str, pd.DataFrame]) -> str:
                     [None if pd.isna(item) else str(item) for item in values],
                     default=str,
                 ).encode("utf-8")
-                # Object columns: stable string form, length-prefixed as one span.
                 _digest_len_prefixed(digest, encoded)
             else:
                 _digest_len_prefixed(digest, np.ascontiguousarray(values).tobytes())
@@ -96,7 +80,6 @@ def hash_price_frames(frames: Mapping[str, pd.DataFrame]) -> str:
 
 
 def _universe_file_content_identity(universe_file: str | None) -> str | None:
-    """Hash universe file bytes when the path exists; else a missing-path marker."""
     if universe_file is None:
         return None
     path = Path(universe_file)
@@ -112,11 +95,6 @@ def _universe_file_content_identity(universe_file: str | None) -> str | None:
 
 
 def universe_membership_identity_from_config(cfg: BacktestConfig) -> str:
-    """Stable hash of universe membership fields on ``cfg``.
-
-    ``universe_file`` contributes file **contents** (or a missing-path marker),
-    never the path string alone.
-    """
     payload = {
         "tickers": list(cfg.tickers) if cfg.tickers is not None else None,
         "universe_file_content": _universe_file_content_identity(cfg.universe_file),
@@ -142,7 +120,6 @@ def build_frozen_input_identity(
     *,
     source: str | None = None,
 ) -> FrozenInputIdentity:
-    """Build identity from actual price frames and config membership."""
     return FrozenInputIdentity(
         price_snapshot_hash=hash_price_frames(frames),
         universe_membership_identity=universe_membership_identity_from_config(cfg),
@@ -151,15 +128,9 @@ def build_frozen_input_identity(
 
 
 def code_fingerprint(package_root: Path | None = None) -> str:
-    """SHA-256 over production ``screener/**/*.py`` plus lock/metadata when present.
-
-    Includes uncommitted Python edits. When ``uv.lock``, ``pyproject.toml``, or
-    package metadata files exist next to the package root, their bytes are mixed
-    in so dependency changes invalidate cached scores.
-    """
     root = package_root
     if root is None:
-        root = Path(__file__).resolve().parents[2]  # screener/
+        root = Path(__file__).resolve().parents[2]
     digest = hashlib.sha256()
     paths = sorted(root.rglob("*.py"))
     for path in paths:
@@ -173,7 +144,6 @@ def code_fingerprint(package_root: Path | None = None) -> str:
         if candidate.is_file():
             _digest_len_prefixed(digest, name.encode("utf-8"))
             _digest_len_prefixed(digest, candidate.read_bytes())
-        # Also check inside the package root (editable / sdist layouts).
         nested = root / name
         if nested.is_file() and nested != candidate:
             _digest_len_prefixed(digest, f"pkg:{name}".encode("utf-8"))
@@ -182,7 +152,6 @@ def code_fingerprint(package_root: Path | None = None) -> str:
 
 
 def sqlite_cache_path(cache_path: Path | str) -> Path:
-    """Sibling SQLite path for a requested cache location."""
     path = Path(cache_path)
     if path.suffix.lower() in {".sqlite", ".db"}:
         return path
@@ -200,7 +169,6 @@ def _json_default(value: Any) -> Any:
 
 
 def sanitize_for_strict_json(value: Any) -> Any:
-    """Replace non-finite floats with ``None`` (JSON null). Keep structure otherwise."""
     if isinstance(value, float):
         return None if not math.isfinite(value) else value
     if isinstance(value, (np.floating,)):
@@ -214,7 +182,6 @@ def sanitize_for_strict_json(value: Any) -> Any:
 
 
 def dumps_strict_json(value: Any, *, sort_keys: bool = True) -> str:
-    """JSON dump that never emits NaN/Infinity tokens (uses null instead)."""
     return json.dumps(
         sanitize_for_strict_json(value),
         sort_keys=sort_keys,
@@ -224,7 +191,6 @@ def dumps_strict_json(value: Any, *, sort_keys: bool = True) -> str:
 
 
 def loads_metrics_json(raw: str) -> dict[str, float]:
-    """Load metrics JSON; JSON null becomes ``nan`` for in-memory model use."""
     data = json.loads(raw)
     out: dict[str, float] = {}
     for key, value in data.items():
@@ -283,11 +249,6 @@ def make_cache_key(
     code_fp: str | None = None,
     n_trials: int = 1,
 ) -> str:
-    """Build the v1 cache key. Requires an explicit frozen input identity.
-
-    ``n_trials`` is part of the key because a cached Deflated Sharpe was
-    deflated against the grid that produced it.
-    """
     payload = {
         "schema_version": CACHE_SCHEMA_VERSION,
         "code_fingerprint": code_fp if code_fp is not None else code_fingerprint(),
@@ -312,8 +273,6 @@ def make_cache_key(
 
 
 class ResultCache:
-    """Transactional SQLite result cache. Legacy JSON is never read or deleted."""
-
     def __init__(self, path: Path | str | None) -> None:
         self.path = None if path is None else sqlite_cache_path(path)
         self._code_fp: str | None = None
@@ -372,12 +331,10 @@ class ResultCache:
         trade_count: int,
         moments: dict[str, Any] | None = None,
     ) -> None:
-        """Upsert one successful deterministic result. Never stores error rows."""
         conn = self._connect()
         if conn is None:
             return
         score_value = float(score)
-        # SQLite REAL can store -inf; reject other non-finite scores as unsafe.
         if math.isnan(score_value):
             score_value = float("-inf")
         try:

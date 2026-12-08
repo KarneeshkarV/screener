@@ -1,10 +1,3 @@
-"""Market-agnostic option-chain signal math.
-
-All functions operate only on :mod:`screener.options.models`; provider loading
-stays outside this module so calculations remain deterministic and easy to
-exercise with offline fixtures.
-"""
-
 from __future__ import annotations
 
 from collections import defaultdict
@@ -14,12 +7,11 @@ from statistics import median
 
 from screener.options.models import ChainMetrics, OptionChain, OptionContract
 
-_MAX_IV = 5.0  # 500%; filters NSE/CBOE zero and garbage rows.
+_MAX_IV = 5.0
 _NEAR_SPOT_PCT = 0.05
 
 
 def safe_ratio(numerator: float | None, denominator: float | None) -> float | None:
-    """Return a finite ratio, collapsing an absent/zero leg to ``None``."""
     if numerator is None or denominator is None or denominator == 0:
         return None
     value = float(numerator) / float(denominator)
@@ -169,7 +161,6 @@ def _iv_skew(contracts: Iterable[OptionContract], spot: float | None) -> float |
             ),
         )
     else:
-        # Sources without greeks use the nearest out-of-the-money strikes.
         calls = [c for c in rows if c.right == "call" and c.strike >= spot]
         puts = [c for c in rows if c.right == "put" and c.strike <= spot]
         if not calls or not puts:
@@ -261,14 +252,6 @@ def _near_spot_writing(
 def _notional_totals(
     contracts: Iterable[OptionContract], spot: float | None
 ) -> tuple[float | None, float | None]:
-    """Rupee notional of open interest and traded volume.
-
-    ``volume`` is reported in contracts (lots) by every provider, so it is
-    always scaled by ``lot_size``. ``oi`` is scaled by ``lot_size`` only when
-    the source reports it in contracts; NSE bhavcopy already reports OI in
-    underlying units, and scaling those by ``lot_size`` again would inflate
-    ``notional_oi`` by a factor of the lot size.
-    """
     rows = [contract for contract in contracts if contract.lot_size is not None]
     if spot is None or not rows:
         return None, None
@@ -283,7 +266,6 @@ def _notional_totals(
 
 
 def classify_oi_changes(chain: OptionChain) -> list[dict[str, object]]:
-    """Classify per-contract day-over-day OI and option-premium changes."""
     rows: list[dict[str, object]] = []
     for contract in chain.contracts:
         premium_change: float | None = None
@@ -321,12 +303,6 @@ def classify_oi_changes(chain: OptionChain) -> list[dict[str, object]]:
 def compute_chain_metrics(
     chain: OptionChain, *, concentration_n: int = 3
 ) -> ChainMetrics:
-    """Derive panel-ready signals from a normalized chain.
-
-    PCR and aggregate OI/volume cover all unexpired contracts in the snapshot.
-    Strike-sensitive metrics (max pain, ATM IV, skew, implied move) use the
-    nearest expiry only; term structure compares that expiry with the next one.
-    """
     contracts = _unexpired(chain)
     front_expiry, next_expiry = _front_expiries(chain)
     front = _contracts_for_expiry(contracts, front_expiry)
