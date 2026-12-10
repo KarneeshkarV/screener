@@ -1258,3 +1258,40 @@ def test_fmp_early_quarters_before_eps_ttm_do_not_fall_back_to_single_quarter_pe
     frame = fundamentals._normalize_fmp_payload(payload, fields=("pe_ttm",), lag_days=1)
     assert pd.isna(frame.loc[pd.Timestamp("2024-02-02"), "pe_ttm"])
     assert frame.loc[pd.Timestamp("2024-11-02"), "eps_ttm"] == pytest.approx(8.0)
+
+
+def test_merge_fundamentals_after_apply_splits_only_adjustment_uses_split_adjusted_price():
+    from screener.backtester.price_frames import (
+        apply_splits_only_adjustment,
+        normalize_price_frame,
+    )
+
+    idx = pd.to_datetime(["2024-05-06", "2024-05-07"])
+    raw_df = pd.DataFrame(
+        {
+            "Open": [100.0, 50.0],
+            "High": [102.0, 51.0],
+            "Low": [98.0, 49.0],
+            "Close": [100.0, 50.0],
+            "Volume": [1000.0, 2000.0],
+            "Stock Splits": [0.0, 2.0],
+        },
+        index=idx,
+    )
+    norm = normalize_price_frame(raw_df, source_adjustment="unadjusted")
+    adjusted = apply_splits_only_adjustment({"AAA": norm})["AAA"]
+    adjusted_no_dv = adjusted.drop(columns=["dollar_volume"], errors="ignore")
+
+    events = pd.DataFrame(
+        {"eps_ttm": [5.0], "pe_ttm": [float("nan")]},
+        index=pd.to_datetime(["2024-05-06"]),
+    )
+    merged = fundamentals.merge_fundamentals_into_bars(
+        {"AAA": adjusted_no_dv},
+        {"AAA": events},
+        {"AAA": "AAA"},
+        filing_lag_days=1,
+        effective_date_kind=fundamentals.EFFECTIVE_DATE_KIND_FILING_TIMESTAMP,
+    )["AAA"]
+    assert merged.loc[idx[0], "pe_ttm"] == pytest.approx(10.0)
+    assert merged.loc[idx[1], "pe_ttm"] == pytest.approx(10.0)

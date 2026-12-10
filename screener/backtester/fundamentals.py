@@ -1121,8 +1121,13 @@ def _fundamental_valuation_price(bars: pd.DataFrame) -> pd.Series:
     fallback = close
     if "raw_close" in bars.columns:
         raw = pd.to_numeric(bars["raw_close"], errors="coerce").astype(float)
-        if "split_factor" in bars.columns:
-            split_factor = pd.to_numeric(bars["split_factor"], errors="coerce").astype(
+        factor_col = (
+            "raw_split_factor"
+            if "raw_split_factor" in bars.columns
+            else ("split_factor" if "split_factor" in bars.columns else None)
+        )
+        if factor_col is not None:
+            split_factor = pd.to_numeric(bars[factor_col], errors="coerce").astype(
                 float
             )
             valid_factor = split_factor.notna() & (split_factor > 0)

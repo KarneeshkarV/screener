@@ -82,7 +82,9 @@ def normalize_price_frame(
     if "stock_splits" in df.columns:
         splits = df["stock_splits"].fillna(0.0).astype(float)
         factor = _cumulative_split_multiplier(splits)
-        out["split_factor"] = factor if source_adjustment == "unadjusted" else 1.0
+        split_factor = factor if source_adjustment == "unadjusted" else 1.0
+        out["split_factor"] = split_factor
+        out["raw_split_factor"] = split_factor
         out["stock_splits"] = splits
         if (
             "close" in out.columns
@@ -150,6 +152,8 @@ def apply_splits_only_adjustment(
         adjusted = frame.copy()
         if "raw_close" not in adjusted.columns and "close" in adjusted.columns:
             adjusted["raw_close"] = adjusted["close"].astype(float)
+        if "raw_split_factor" not in adjusted.columns:
+            adjusted["raw_split_factor"] = factor
         for column in ("open", "high", "low", "close", "dividend"):
             if column in adjusted.columns:
                 adjusted[column] = adjusted[column].astype(float) / factor
