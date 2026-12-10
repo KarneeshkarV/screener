@@ -646,6 +646,48 @@ def test_delisted_exit_uses_observation_day_haircut_and_syncs_equity(
             _cfg(delisting_haircut=bad)
 
 
+def test_intraday_missing_tail_bars_in_final_session_are_not_marked_delisted() -> None:
+    idx_alive = pd.DatetimeIndex(
+        [
+            "2024-01-02 09:30",
+            "2024-01-02 10:30",
+            "2024-01-02 11:30",
+            "2024-01-02 12:30",
+            "2024-01-02 13:30",
+            "2024-01-02 14:30",
+            "2024-01-02 15:30",
+        ]
+    )
+    alive = pd.DataFrame(
+        {
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 10_000.0,
+        },
+        index=idx_alive,
+    )
+    # Missing the last 4 hourly bars of the same session -> must close as neutral eod.
+    sparse = alive.iloc[:3].copy()
+    sparse["volume"] = 20_000.0
+    cfg = _cfg(
+        as_of=idx_alive[0].to_pydatetime(),
+        interval="1h",
+        tickers=("SPARSE", "ALIVE"),
+        top=1,
+        hold=20,
+        delisting_haircut=0.5,
+    )
+    res = run_backtest(
+        cfg, StubPriceFetcher({"SPARSE": sparse, "ALIVE": alive, "SPY": alive})
+    )
+    sparse_trade = next(t for t in res.trades if t.ticker == "SPARSE")
+    assert sparse_trade.exit_reason == "eod"
+    assert sparse_trade.exit_price == pytest.approx(100.0)
+    assert res.metrics["delisted_exits"] == 0
+
+
 def test_historical_reentry_runs_in_after_exits_with_causal_marks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

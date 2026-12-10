@@ -334,7 +334,18 @@ def run_day_loop(
 ) -> None:
     day_list = list(days)
     total_days = len(day_list)
+    if day_loop.cfg.interval == "1d" or total_days == 0:
+        remaining_by_idx = [total_days - idx for idx in range(total_days)]
+    else:
+        unique_dates = sorted({d.normalize() for d in day_list})
+        date_to_pos = {dt: pos for pos, dt in enumerate(unique_dates)}
+        total_sessions = len(unique_dates)
+        remaining_by_idx = [
+            total_sessions - date_to_pos[d.normalize()] for d in day_list
+        ]
     for idx, day in enumerate(day_list):
         source.before_exits(day)
-        freed = day_loop.process_exits_for_day(day, remaining_sessions=total_days - idx)
+        freed = day_loop.process_exits_for_day(
+            day, remaining_sessions=remaining_by_idx[idx]
+        )
         source.after_exits(day, freed)

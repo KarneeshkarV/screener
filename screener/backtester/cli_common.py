@@ -197,7 +197,7 @@ def sizing_options(command: Any) -> Any:
         ),
         click.option(
             "--max-position-pct",
-            type=float,
+            type=click.FloatRange(min=0.0, max=1.0, min_open=True),
             default=None,
             help=(
                 "Optional per-position cap as a fraction of sizing equity for "
@@ -572,7 +572,7 @@ def _opt_limit_fill_mode(mode: str) -> OptionDecorator:
 def _opt_max_volume_participation(mode: str) -> OptionDecorator:
     return click.option(
         "--max-volume-participation",
-        type=float,
+        type=click.FloatRange(min=0.0, max=1.0, min_open=True),
         default=None,
         help="Optional cap on entry shares as a fraction of causal ADV (or bar volume for MOC).",
     )
@@ -590,7 +590,7 @@ def _opt_block_circuit_lock_buys(mode: str) -> OptionDecorator:
 def _opt_delisting_haircut(mode: str) -> OptionDecorator:
     return click.option(
         "--delisting-haircut",
-        type=float,
+        type=click.FloatRange(min=0.0, max=1.0),
         default=0.0,
         show_default=True,
         help="Fractional haircut applied to last close when a holding delists mid-run.",

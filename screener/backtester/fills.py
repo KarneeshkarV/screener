@@ -134,13 +134,20 @@ def _causal_trailing_adv(
     vol_arr = getattr(arrays, "volume_arr", None) if arrays is not None else None
     if vol_arr is not None:
         vol = vol_arr[start:entry_idx]
-        valid = vol[np.isfinite(vol) & (vol > 0.0)]
-        return float(valid.mean()) if valid.size else None
+        valid = vol[np.isfinite(vol)]
+        if not valid.size:
+            return None
+        adv = float(valid.mean())
+        return adv if adv > 0.0 else None
     if "volume" not in bars.columns:
         return None
-    vol_s = pd.to_numeric(bars["volume"].iloc[start:entry_idx], errors="coerce")
-    valid_s = vol_s[vol_s.notna() & (vol_s > 0.0)]
-    return float(valid_s.mean()) if not valid_s.empty else None
+    vol_s = pd.to_numeric(
+        bars["volume"].iloc[start:entry_idx], errors="coerce"
+    ).dropna()
+    if vol_s.empty:
+        return None
+    adv = float(vol_s.mean())
+    return adv if adv > 0.0 else None
 
 
 def is_limit_opening_fill(
