@@ -1173,3 +1173,231 @@ def test_carried_expiry_exit_charges_zero_exercise_stt_and_commission():
     assert len(res.trades) == 1
     assert res.trades[0].details.get("exit_mark") == "carried"
     assert res.trades[0].details["exit_costs"] == pytest.approx(0.0)
+
+
+def test_entry_buying_power_uses_same_day_marks_of_open_shorts():
+    d0, d1, d2 = date(2026, 7, 6), date(2026, 7, 7), date(2026, 7, 8)
+    expiry = date(2026, 7, 30)
+    # Day 1: RELIANCE short call opens at 2 for 100 units (capital 5000).
+    # Day 1 close: TCS signals. Day 2: RELIANCE call jumps to 60 (MTM loss 5800 -> negative equity).
+    # Buying power must reflect day 2 marks BEFORE TCS can open.
+    schedule = {
+        d1: {
+            "RELIANCE": _chain(
+                d1,
+                _contract(
+                    d1,
+                    right="call",
+                    strike=100.0,
+                    expiry=expiry,
+                    last=2.0,
+                    lot_size=100.0,
+                ),
+                spot=100.0,
+            ),
+        },
+        d2: {
+            "RELIANCE": _chain(
+                d2,
+                _contract(
+                    d2,
+                    right="call",
+                    strike=100.0,
+                    expiry=expiry,
+                    last=60.0,
+                    lot_size=100.0,
+                ),
+                spot=160.0,
+            ),
+            "TCS": _chain(
+                d2,
+                _contract(
+                    d2,
+                    right="call",
+                    strike=100.0,
+                    expiry=expiry,
+                    last=2.0,
+                    lot_size=100.0,
+                    underlying="TCS",
+                ),
+                spot=100.0,
+                underlying="TCS",
+            ),
+        },
+    }
+    bars_rel = _bars(d0, d2, default_close=100.0)
+    bars_tcs = _bars(d0, d2, default_close=50.0, closes={d1: 200.0})
+    fetcher = StubPriceFetcher({"RELIANCE.NS": bars_rel, "TCS.NS": bars_tcs})
+    cfg = OptionsBacktestConfig(
+        tickers=("RELIANCE", "TCS"),
+        start=d0,
+        end=d2,
+        structure="short_call",
+        entry_expr="close >= 100",
+        exit_dte=0,
+        short_margin_pct=0.15,
+        initial_capital=5_000.0,
+    )
+    res = _run(cfg, chain_loader=_loader(schedule), price_fetcher=fetcher)
+    assert any("TCS" in w and "insufficient buying power" in w for w in res.warnings)
+    assert all(t.symbol == "RELIANCE" for t in res.trades)
+
+
+def test_raw_close_reconstruction_independent_of_backtest_end_date():
+    d0, d1, expiry, d_split = (
+        date(2024, 7, 8),
+        date(2024, 7, 9),
+        date(2024, 7, 10),
+        date(2024, 7, 15),
+    )
+    bars = _bars(d0, d_split, default_close=650.0)
+    bars["stock_splits"] = 0.0
+    bars.loc[pd.Timestamp(d_split), "stock_splits"] = 2.0
+    bars["split_factor"] = 1.0
+
+    class RawFetcher(StubPriceFetcher):
+        auto_adjust = False
+
+    schedule = {
+        d1: _chain(
+            d1,
+            _contract(d1, right="call", strike=1270.0, expiry=expiry, last=10.0),
+        ),
+        expiry: _chain(
+            expiry,
+            OptionContract(
+                symbol="RELIANCE10JUL1270C",
+                underlying="RELIANCE",
+                expiry=expiry,
+                strike=1270.0,
+                right="call",
+                oi=100_000.0,
+                volume=1_000.0,
+                last=15.0,
+                settle=None,
+                lot_size=500.0,
+                as_of=datetime.combine(expiry, datetime.min.time(), tzinfo=UTC),
+                source="fixture",
+            ),
+            spot=None,
+        ),
+    }
+    fetcher = RawFetcher({"RELIANCE.NS": bars})
+    res_end_expiry = _run(
+        OptionsBacktestConfig(
+            tickers=("RELIANCE",),
+            start=d0,
+            end=expiry,
+            structure="long_call",
+            entry_expr="true",
+            exit_dte=0,
+        ),
+        chain_loader=_loader(schedule),
+        price_fetcher=fetcher,
+    )
+    res_end_after_split = _run(
+        OptionsBacktestConfig(
+            tickers=("RELIANCE",),
+            start=d0,
+            end=d_split,
+            structure="long_call",
+            entry_expr="true",
+            exit_dte=0,
+        ),
+        chain_loader=_loader(schedule),
+        price_fetcher=fetcher,
+    )
+    assert res_end_expiry.trades[0].legs[0].exit_price == pytest.approx(30.0)
+    assert res_end_after_split.trades[0].legs[0].exit_price == pytest.approx(30.0)
+    assert res_end_expiry.trades[0].pnl == pytest.approx(
+        res_end_after_split.trades[0].pnl
+    )
+
+
+def test_stale_final_session_retains_position_in_mtm_without_end_trade():
+    d0, d1, d2 = date(2026, 7, 6), date(2026, 7, 7), date(2026, 7, 8)
+    expiry = date(2026, 7, 30)
+    schedule = {
+        d1: _chain(
+            d1,
+            _contract(
+                d1, right="call", strike=100.0, expiry=expiry, last=10.0, lot_size=100.0
+            ),
+            spot=100.0,
+        ),
+    }
+    cfg = OptionsBacktestConfig(
+        tickers=("RELIANCE",),
+        start=d0,
+        end=d2,
+        structure="long_call",
+        entry_expr="true",
+        max_hold=1,
+        exit_dte=0,
+        slippage_pct=0.05,
+        commission_per_order=20.0,
+        initial_capital=50_000.0,
+    )
+    res = _run(
+        cfg,
+        chain_loader=_loader(schedule),
+        price_fetcher=StubPriceFetcher({"RELIANCE.NS": _bars(d0, d2)}),
+    )
+    assert res.trades == []
+    assert any("retained in terminal MTM equity" in w for w in res.warnings)
+    # Entry paid 100 * 10.5 + 20 = 1070; carried EOD mark = 100 * 10.0 = 1000.
+    # No exit slippage or exit commission charged.
+    assert float(res.equity_curve.iloc[-1]) == pytest.approx(50_000.0 - 70.0)
+
+
+def test_partial_carried_expiry_charges_only_verified_settled_legs():
+    d0, d1, expiry = date(2026, 7, 8), date(2026, 7, 9), date(2026, 7, 10)
+    # Bull call spread: long 100C (settled at 10.0), short 105C (missing at expiry, no spot/close).
+    # Long leg incurs IndiaOptionCosts(brokerage=20) on intrinsic 1000: 20 + 1.25 + 3.60 = 24.85.
+    # Carried short leg incurs 0 exit cost.
+    bars = _bars(d0, d1, default_close=100.0)
+    schedule = {
+        d1: _chain(
+            d1,
+            _contract(
+                d1, right="call", strike=100.0, expiry=expiry, last=6.0, lot_size=100.0
+            ),
+            _contract(
+                d1, right="call", strike=105.0, expiry=expiry, last=2.0, lot_size=100.0
+            ),
+            spot=100.0,
+        ),
+        expiry: _chain(
+            expiry,
+            _contract(
+                expiry,
+                right="call",
+                strike=100.0,
+                expiry=expiry,
+                last=10.0,
+                settle=10.0,
+                lot_size=100.0,
+            ),
+            spot=None,
+        ),
+    }
+    cfg = OptionsBacktestConfig(
+        tickers=("RELIANCE",),
+        start=d0,
+        end=expiry,
+        structure="bull_call_spread",
+        strike_rule="atm",
+        width_pct=0.05,
+        entry_expr="true",
+        exit_dte=0,
+        cost_model="india_options",
+        commission_per_order=20.0,
+    )
+    res = _run(
+        cfg,
+        chain_loader=_loader(schedule),
+        price_fetcher=StubPriceFetcher({"RELIANCE.NS": bars}),
+    )
+    assert len(res.trades) == 1
+    assert res.trades[0].details.get("exit_mark") == "carried"
+    assert res.trades[0].details["exit_costs"] == pytest.approx(24.85)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import cast
@@ -424,9 +424,9 @@ def _expiry_settlement_marks(
     as_of: date,
     underlying_close: float | None,
     marks: list[float],
-) -> tuple[list[float], bool, bool]:
+) -> tuple[list[float], list[bool], bool]:
     settled = list(marks)
-    carried = False
+    carried_legs = [False] * len(pos.legs)
     used_underlying_close = False
     spot = chain.spot if chain is not None else None
     spot_ok = spot is not None and math.isfinite(spot) and spot > 0
@@ -441,7 +441,7 @@ def _expiry_settlement_marks(
         )
         if leg.expiry > as_of:
             if _mark_price(contract) is None:
-                carried = True
+                carried_legs[index] = True
             continue
         settle = contract.settle if contract is not None else None
         if settle is not None and math.isfinite(settle) and settle >= 0:
@@ -455,8 +455,8 @@ def _expiry_settlement_marks(
             used_underlying_close = True
             continue
         if _mark_price(contract) is None:
-            carried = True
-    return settled, carried, used_underlying_close
+            carried_legs[index] = True
+    return settled, carried_legs, used_underlying_close
 
 
 def _close_position(
@@ -469,11 +469,15 @@ def _close_position(
     cost_model: OptionCostModel,
     at_expiry: bool = False,
     carried_exit: bool = False,
+    carried_legs: Sequence[bool] | None = None,
     exit_delayed: bool = False,
 ) -> OptionPositionTrade:
     closed_legs: list[LegFill] = []
     exit_costs = 0.0
-    for leg, mark in zip(pos.legs, marks, strict=True):
+    any_carried = carried_exit or (
+        bool(any(carried_legs)) if carried_legs is not None else False
+    )
+    for idx, (leg, mark) in enumerate(zip(pos.legs, marks, strict=True)):
         leg_at_expiry = at_expiry and leg.expiry <= exit_date
         if leg_at_expiry:
             exit_px = mark
@@ -481,9 +485,12 @@ def _close_position(
             exit_px = _slip_price(mark, leg.side, cfg.slippage_pct, opening=False)
         action: OptionAction = "sell" if leg.side > 0 else "buy"
         notional = _leg_notional(exit_px, leg.lots, leg.lot_size)
+        leg_carried = (
+            bool(carried_legs[idx]) if carried_legs is not None else carried_exit
+        )
         intrinsic_notional: float | None = None
         if leg_at_expiry:
-            intrinsic_notional = 0.0 if carried_exit else notional
+            intrinsic_notional = 0.0 if leg_carried else notional
         exit_costs += cost_model.leg_cost(
             action=action,
             premium_notional=notional,
@@ -510,7 +517,7 @@ def _close_position(
         "margin_reserved": pos.margin_locked,
         "hold_days": pos.hold_days,
     }
-    if carried_exit:
+    if any_carried:
         details["exit_mark"] = "carried"
     if exit_delayed:
         details["exit_delayed"] = True
@@ -632,18 +639,25 @@ def run_options_position_backtest(
     warmup_days = _warmup_days_for_interval(lookback, "1d")
     price_start = cfg.start - timedelta(days=warmup_days)
     yf_by_nse = {sym: tv_to_yf(sym, "india") for sym in symbols}
+    fetch_end = max(cfg.end, date.today()) if is_unadjusted_source else cfg.end
     raw_prices = fetcher.fetch(
-        list(dict.fromkeys(yf_by_nse.values())), price_start, cfg.end
+        list(dict.fromkeys(yf_by_nse.values())), price_start, fetch_end
     )
+    end_ts = pd.Timestamp(cfg.end)
     bars_by_tv: dict[str, pd.DataFrame] = {}
     for nse_sym, yf_sym in yf_by_nse.items():
         frame = raw_prices.get(yf_sym, pd.DataFrame())
-        if frame is not None and not frame.empty and is_unadjusted_source:
-            frame = frame.copy()
-            if "raw_close" not in frame.columns and "close" in frame.columns:
-                frame["raw_close"] = _reconstruct_raw_close(frame)
-            if "adj_close" in frame.columns:
-                frame = apply_full_price_adjustment(frame)
+        if frame is not None and not frame.empty:
+            if is_unadjusted_source:
+                frame = frame.copy()
+                if "raw_close" not in frame.columns and "close" in frame.columns:
+                    frame["raw_close"] = _reconstruct_raw_close(frame)
+                if "adj_close" in frame.columns:
+                    frame = apply_full_price_adjustment(frame)
+            if fetch_end > cfg.end:
+                idx = cast(pd.DatetimeIndex, frame.index)
+                cmp_idx = idx.tz_localize(None) if idx.tz is not None else idx
+                frame = frame.loc[cmp_idx <= end_ts]
         bars_by_tv[nse_sym] = frame
 
     opt_fields = referenced_options_fields(entry_ast, exit_ast)
@@ -746,6 +760,20 @@ def run_options_position_backtest(
 
         last_day_chains = dict(chains)
 
+        day_marks: dict[str, tuple[list[float], bool]] = {}
+        for sym, pos in open_positions.items():
+            u_close = _underlying_close(sym, day)
+            chain = chains.get(sym)
+            marks, carry_marks[sym], fresh = _mark_legs(
+                pos,
+                chain,
+                as_of=day,
+                underlying_close=u_close,
+                carry=carry_marks.get(sym, {}),
+            )
+            pos.last_mark_premium = _mtm_premium(pos.legs, marks)
+            day_marks[sym] = (marks, fresh)
+
         for sym, signal_date in list(pending_entries.items()):
             if sym in open_positions:
                 del pending_entries[sym]
@@ -813,16 +841,19 @@ def run_options_position_backtest(
         for sym, pos in list(open_positions.items()):
             u_close = _underlying_close(sym, day)
             chain = chains.get(sym)
-            marks, carry_marks[sym], fresh = _mark_legs(
-                pos,
-                chain,
-                as_of=day,
-                underlying_close=u_close,
-                carry=carry_marks.get(sym, {}),
-            )
+            if sym in day_marks:
+                marks, fresh = day_marks[sym]
+            else:
+                marks, carry_marks[sym], fresh = _mark_legs(
+                    pos,
+                    chain,
+                    as_of=day,
+                    underlying_close=u_close,
+                    carry=carry_marks.get(sym, {}),
+                )
+                pos.last_mark_premium = _mtm_premium(pos.legs, marks)
             if day > pos.entry_date:
                 pos.hold_days += 1
-            pos.last_mark_premium = _mtm_premium(pos.legs, marks)
 
             exit_due = pos.pending_exit_date is not None and pos.pending_exit_date < day
             decision = _check_exit(
@@ -842,9 +873,9 @@ def run_options_position_backtest(
                         f"{sym}: {reason} exit on {day} deferred; no live option quote"
                     )
                 else:
-                    carried_exit = False
+                    carried_legs: list[bool] | None = None
                     if at_expiry:
-                        marks, carried_exit, used_underlying_close = (
+                        marks, carried_legs, used_underlying_close = (
                             _expiry_settlement_marks(
                                 pos,
                                 chain,
@@ -858,6 +889,7 @@ def run_options_position_backtest(
                                 f"{sym}: chain spot unavailable on expiry {day}; "
                                 "intrinsic fallback used potentially adjusted underlying close"
                             )
+                    carried_exit = bool(carried_legs and any(carried_legs))
                     if carried_exit:
                         warnings.append(
                             f"{sym}: no settle price, chain spot, or underlying "
@@ -872,6 +904,7 @@ def run_options_position_backtest(
                         cost_model=cost_model,
                         at_expiry=at_expiry,
                         carried_exit=carried_exit,
+                        carried_legs=carried_legs,
                         exit_delayed=pos.deferred_exit_reason is not None
                         and not at_expiry,
                     )
@@ -908,6 +941,13 @@ def run_options_position_backtest(
                 underlying_close=u_close,
                 carry=carry_marks.get(sym, {}),
             )
+            pos.last_mark_premium = _mtm_premium(pos.legs, marks)
+            if not fresh:
+                warnings.append(
+                    f"{sym}: open at end of window ({last_day}) with no live option quote; "
+                    "retained in terminal MTM equity without closing"
+                )
+                continue
             trade = _close_position(
                 pos,
                 marks,
@@ -916,15 +956,16 @@ def run_options_position_backtest(
                 cfg=cfg,
                 cost_model=cost_model,
                 at_expiry=False,
-                carried_exit=not fresh,
+                carried_exit=False,
             )
             trades.append(trade)
             cash += trade.exit_premium - float(trade.details["exit_costs"])
             del open_positions[sym]
+        final_equity = _open_equity()
         if equity_points:
-            equity_points[-1] = (equity_points[-1][0], cash)
+            equity_points[-1] = (equity_points[-1][0], final_equity)
         else:
-            equity_points.append((last_day, cash))
+            equity_points.append((last_day, final_equity))
 
     if equity_points:
         equity = pd.Series(
