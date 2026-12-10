@@ -1118,27 +1118,24 @@ def _expire_stale_fundamentals(
 
 def _fundamental_valuation_price(bars: pd.DataFrame) -> pd.Series:
     close = pd.to_numeric(bars["close"], errors="coerce").astype(float)
+    fallback = close
+    if "raw_close" in bars.columns:
+        raw = pd.to_numeric(bars["raw_close"], errors="coerce").astype(float)
+        if "split_factor" in bars.columns:
+            split_factor = pd.to_numeric(bars["split_factor"], errors="coerce").astype(
+                float
+            )
+            valid_factor = split_factor.notna() & (split_factor > 0)
+            raw = raw.where(~valid_factor, raw / split_factor.where(valid_factor, 1.0))
+        fallback = raw.where(raw.notna() & (raw > 0), close)
     if "dollar_volume" in bars.columns and "volume" in bars.columns:
         volume = pd.to_numeric(bars["volume"], errors="coerce").astype(float)
         dollar_volume = pd.to_numeric(bars["dollar_volume"], errors="coerce").astype(
             float
         )
         split_adj = dollar_volume / volume.where(volume > 0)
-        return split_adj.where(split_adj.notna() & (split_adj > 0), close)
-    if "raw_close" in bars.columns:
-        raw = pd.to_numeric(bars["raw_close"], errors="coerce").astype(float)
-        if "stock_splits" in bars.columns:
-            splits = (
-                pd.to_numeric(bars["stock_splits"], errors="coerce")
-                .fillna(0.0)
-                .astype(float)
-            )
-            split_mult = (
-                splits.replace(0.0, 1.0)[::-1].cumprod()[::-1].shift(-1).fillna(1.0)
-            )
-            raw = raw / split_mult
-        return raw.where(raw.notna() & (raw > 0), close)
-    return close
+        return split_adj.where(split_adj.notna() & (split_adj > 0), fallback)
+    return fallback
 
 
 def _recompute_daily_valuations(

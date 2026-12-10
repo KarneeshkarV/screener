@@ -1170,6 +1170,49 @@ def test_merge_fundamentals_daily_valuation_uses_dollar_volume_over_volume_witho
     assert merged.loc[idx[1], "market_cap"] == pytest.approx(1000.0)
 
 
+def test_fundamental_valuation_price_does_not_double_split_or_drop_zero_volume_raw_close():
+    from screener.backtester.price_frames import (
+        apply_full_price_adjustment,
+        normalize_price_frame,
+    )
+
+    idx = pd.bdate_range("2024-05-01", periods=3)
+    yahoo = pd.DataFrame(
+        {
+            "Open": [50.0, 50.0, 50.0],
+            "High": [50.0, 50.0, 50.0],
+            "Low": [50.0, 50.0, 50.0],
+            "Close": [50.0, 50.0, 50.0],
+            "Adj Close": [40.0, 40.0, 40.0],
+            "Volume": [1000.0, 0.0, 1000.0],
+            "Stock Splits": [0.0, 2.0, 0.0],
+        },
+        index=idx,
+    )
+    bars = apply_full_price_adjustment(normalize_price_frame(yahoo))
+    no_dv = bars.drop(columns=["dollar_volume"])
+    f_frame = pd.DataFrame({"eps_ttm": [5.0]}, index=pd.DatetimeIndex([idx[0]]))
+
+    merged_no_dv = fundamentals.merge_fundamentals_into_bars(
+        {"AAA": no_dv},
+        {"AAA": f_frame},
+        {"AAA": "AAA"},
+        filing_lag_days=1,
+        effective_date_kind=fundamentals.EFFECTIVE_DATE_KIND_FILING_TIMESTAMP,
+    )["AAA"]
+    assert merged_no_dv.loc[idx[0], "pe_ttm"] == pytest.approx(10.0)
+    assert merged_no_dv.loc[idx[2], "pe_ttm"] == pytest.approx(10.0)
+
+    merged_zero_vol = fundamentals.merge_fundamentals_into_bars(
+        {"AAA": bars},
+        {"AAA": f_frame},
+        {"AAA": "AAA"},
+        filing_lag_days=1,
+        effective_date_kind=fundamentals.EFFECTIVE_DATE_KIND_FILING_TIMESTAMP,
+    )["AAA"]
+    assert merged_zero_vol.loc[idx[1], "pe_ttm"] == pytest.approx(10.0)
+
+
 def test_fmp_early_quarters_before_eps_ttm_do_not_fall_back_to_single_quarter_pe():
     payload = {
         "income": [
