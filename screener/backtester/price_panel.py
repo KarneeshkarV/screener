@@ -235,6 +235,7 @@ def build_price_panel(
         entry_ast=entry_ast,
         exit_ast=exit_ast,
         warnings=warnings,
+        interval=inputs.interval,
     )
 
     benchmark = _benchmark_series_from_panel(price_panel, inputs.benchmark)

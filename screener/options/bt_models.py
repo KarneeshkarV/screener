@@ -78,6 +78,8 @@ class OptionsBacktestConfig(BaseModel):
     max_hold: int | None = None
     slippage_pct: float = 0.0
     commission_per_order: float = 0.0
+    cost_model: Literal["flat", "india_options"] = "flat"
+    short_margin_pct: float = Field(default=0.15, ge=0.0)
     min_oi: float = 0.0
     min_volume: float = 0.0
     refresh: bool = False

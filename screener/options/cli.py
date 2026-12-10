@@ -497,6 +497,27 @@ def regime(
     show_default=True,
     help="Flat commission per leg per side (rupees).",
 )
+@click.option(
+    "--cost-model",
+    type=click.Choice(["flat", "india_options"]),
+    default="flat",
+    show_default=True,
+    help="Option fee model (flat or india_options statutory NSE charges).",
+)
+@click.option(
+    "--short-margin-pct",
+    type=float,
+    default=0.15,
+    show_default=True,
+    help="SPAN margin proxy fraction of underlying notional for naked short legs.",
+)
+@click.option(
+    "--initial-capital",
+    type=float,
+    default=100_000.0,
+    show_default=True,
+    help="Starting capital in rupees.",
+)
 @click.option("--min-oi", type=float, default=0.0, show_default=True)
 @click.option("--min-volume", type=float, default=0.0, show_default=True)
 @click.option("--csv", "output_csv", is_flag=True, help="Emit trade ledger as CSV.")
@@ -522,6 +543,9 @@ def backtest(
     max_hold: int | None,
     slippage_pct: float,
     commission_per_order: float,
+    cost_model: str,
+    short_margin_pct: float,
+    initial_capital: float,
     min_oi: float,
     min_volume: float,
     output_csv: bool,
@@ -547,8 +571,8 @@ def backtest(
     if isinstance(obj, dict):
         chain_loader = obj.get("chain_loader")
         price_fetcher = obj.get("price_fetcher")
-    else:
-        price_fetcher = get_price_fetcher(obj)
+    elif obj is not None:
+        price_fetcher = get_price_fetcher(obj, auto_adjust=False)
 
     try:
         cfg = OptionsBacktestConfig(
@@ -570,6 +594,9 @@ def backtest(
             max_hold=max_hold,
             slippage_pct=float(slippage_pct),
             commission_per_order=float(commission_per_order),
+            cost_model="india_options" if cost_model == "india_options" else "flat",
+            short_margin_pct=float(short_margin_pct),
+            initial_capital=float(initial_capital),
             min_oi=float(min_oi),
             min_volume=float(min_volume),
             refresh=bool(refresh),

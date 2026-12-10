@@ -41,7 +41,9 @@ class SnapshotResult:
 def metrics_row(chain: OptionChain) -> dict[str, object]:
     metrics = compute_chain_metrics(chain)
     row = metrics.model_dump()
+    published_at = pd.Timestamp(metrics.as_of)
     row["as_of"] = pd.Timestamp(metrics.as_of.date())
+    row["published_at"] = published_at
     row["SYMBOL"] = row.pop("underlying")
     row["support_strikes"] = json.dumps(list(metrics.support_strikes))
     row["resistance_strikes"] = json.dumps(list(metrics.resistance_strikes))
@@ -110,11 +112,25 @@ def enrich_panel_history(frame: pd.DataFrame) -> pd.DataFrame:
     if missing:
         raise ValueError(f"options panel missing columns: {sorted(missing)}")
     normalized = frame.copy()
-    normalized["as_of"] = pd.to_datetime(
-        normalized["as_of"], errors="coerce"
-    ).dt.normalize()
+    raw_as_of = pd.to_datetime(normalized["as_of"], errors="coerce")
+    if "published_at" not in normalized.columns and raw_as_of.notna().any():
+        if bool((raw_as_of != raw_as_of.dt.normalize()).any()):
+            normalized["published_at"] = raw_as_of
+    as_of_naive = (
+        raw_as_of.dt.tz_localize(None)
+        if isinstance(raw_as_of.dtype, pd.DatetimeTZDtype)
+        else raw_as_of
+    )
+    normalized["as_of"] = as_of_naive.dt.normalize()
     normalized = normalized[normalized["as_of"].notna()]
     normalized["SYMBOL"] = normalized["SYMBOL"].astype(str).str.upper()
+    if "published_at" in normalized.columns:
+        normalized["_pub_sort"] = pd.to_datetime(
+            normalized["published_at"], errors="coerce", utc=True
+        )
+        normalized = normalized.sort_values(
+            ["as_of", "SYMBOL", "_pub_sort"], kind="mergesort"
+        ).drop(columns=["_pub_sort"])
     normalized = normalized.drop_duplicates(PANEL_DEDUPE_KEYS, keep="last")
     pieces = [
         _history_metrics(group)

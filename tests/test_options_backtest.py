@@ -92,9 +92,20 @@ def test_point_in_time_join_never_backfills_future_rows():
     assert joined.loc[index[0], "pcr"] == 0.9
     assert pd.isna(joined.loc[index[1], "iv_rank"])
     assert joined.loc[index[2], "pcr"] == 0.7
-    assert joined.loc[index[3], "pcr"] == 0.7
+    assert joined.loc[index[3], "pcr"] == 0.9
+    assert pd.isna(joined.loc[index[3], "iv_rank"])
     assert joined.loc[index[4], "pcr"] == 1.2
     assert result.covered_symbols == ("NASDAQ:AAPL",)
+
+    bounded = merge_options_into_bars(
+        {"NASDAQ:AAPL": bars},
+        market="us",
+        fields={"pcr", "iv_rank"},
+        panel=panel,
+        max_ffill_days=3,
+    ).bars_by_tv["NASDAQ:AAPL"]
+    assert bounded.loc[index[3], "pcr"] == 0.7
+    assert bounded.loc[index[3], "iv_rank"] == 20.0
 
     future = pd.concat(
         [
@@ -121,9 +132,19 @@ def test_join_handles_india_symbols_timezone_and_missing_panel():
     index = pd.date_range("2026-07-01 09:15", periods=3, freq="h", tz="Asia/Kolkata")
     bars = make_bars(start="2026-07-01", n=3)
     bars.index = index
-    panel = pd.DataFrame([{"as_of": "2026-07-01", "SYMBOL": "RELIANCE", "pcr": 1.1}])
+    same_day_panel = pd.DataFrame(
+        [{"as_of": "2026-07-01", "SYMBOL": "RELIANCE", "pcr": 1.1}]
+    )
+    same_day = merge_options_into_bars(
+        {"NSE:RELIANCE": bars}, market="india", fields={"pcr"}, panel=same_day_panel
+    )
+    assert same_day.bars_by_tv["NSE:RELIANCE"]["pcr"].isna().all()
+
+    prior_eod_panel = pd.DataFrame(
+        [{"as_of": "2026-06-30", "SYMBOL": "RELIANCE", "pcr": 1.1}]
+    )
     joined = merge_options_into_bars(
-        {"NSE:RELIANCE": bars}, market="india", fields={"pcr"}, panel=panel
+        {"NSE:RELIANCE": bars}, market="india", fields={"pcr"}, panel=prior_eod_panel
     )
     assert joined.bars_by_tv["NSE:RELIANCE"]["pcr"].tolist() == [1.1, 1.1, 1.1]
 
@@ -136,7 +157,7 @@ def test_join_handles_india_symbols_timezone_and_missing_panel():
     assert missing.covered_symbols == ()
     assert missing.bars_by_tv["NSE:RELIANCE"]["iv_rank"].isna().all()
     untouched = merge_options_into_bars(
-        {"NSE:RELIANCE": bars}, market="india", fields=set(), panel=panel
+        {"NSE:RELIANCE": bars}, market="india", fields=set(), panel=prior_eod_panel
     )
     assert untouched.fields == ()
 
@@ -174,9 +195,7 @@ def test_historical_backtest_evaluates_options_panel_fields(panel_root: Path):
     signal_day = bars.index[50]
     cache.append_panel_snapshot(
         "options_metrics_us",
-        pd.DataFrame(
-            [{"as_of": signal_day - pd.Timedelta(days=1), "SYMBOL": "AAA", "pcr": 0.7}]
-        ),
+        pd.DataFrame([{"as_of": signal_day, "SYMBOL": "AAA", "pcr": 0.7}]),
         dedupe_keys=["as_of", "SYMBOL"],
     )
     result = run_backtest(
