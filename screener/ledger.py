@@ -77,70 +77,126 @@ def trade_return_sharpe_by_holding_period(
     )
 
 
-def event_daily_returns(
+def _simulate_event_equity(
     trades: Sequence[EventTradeSummary],
     *,
+    initial_capital: float = 1.0,
     max_slots: int | None = None,
-) -> pd.Series:
+) -> tuple[pd.Series, pd.Series]:
     if max_slots is not None and max_slots < 1:
         raise ValueError("max_slots must be >= 1")
+    if initial_capital <= 0:
+        raise ValueError("initial_capital must be > 0")
 
     taken = [trade for trade in trades if trade.passed_filter]
     if not taken:
-        return pd.Series(dtype=float, name="daily_return")
+        return (
+            pd.Series(dtype=float, name="daily_return"),
+            pd.Series(dtype=float, name="equity"),
+        )
 
     spans = [
         (
-            pd.Timestamp(trade.entry_date).normalize(),
-            pd.Timestamp(trade.exit_date).normalize(),
+            min(
+                pd.Timestamp(trade.entry_date).normalize(),
+                pd.Timestamp(trade.exit_date).normalize(),
+            ),
+            max(
+                pd.Timestamp(trade.entry_date).normalize(),
+                pd.Timestamp(trade.exit_date).normalize(),
+            ),
             float(trade.return_pct) / 100.0,
         )
         for trade in taken
     ]
-    min_day = min(min(entry, exit_) for entry, exit_, _ in spans)
-    max_day = max(max(entry, exit_) for entry, exit_, _ in spans)
+    min_day = min(lo for lo, _, _ in spans)
+    max_day = max(hi for _, hi, _ in spans)
 
     base_days = pd.bdate_range(start=min_day, end=max_day)
     extra_days = pd.DatetimeIndex(
-        [entry for entry, _, _ in spans] + [exit_ for _, exit_, _ in spans]
+        [lo for lo, _, _ in spans] + [hi for _, hi, _ in spans]
     ).unique()
     calendar = pd.DatetimeIndex(
         base_days.union(extra_days).unique().sort_values().to_numpy()
     )
 
-    ret_sum = np.zeros(len(calendar), dtype=float)
-    active_count = np.zeros(len(calendar), dtype=np.int64)
+    entries_by_idx: dict[int, list[tuple[int, int, float]]] = {}
+    for lo, hi, total_ret in spans:
+        start_i = int(calendar.searchsorted(lo))
+        end_i = int(calendar.searchsorted(hi))
+        n_active = end_i - start_i + 1
+        entries_by_idx.setdefault(start_i, []).append((end_i, n_active, total_ret))
 
-    for entry_ts, exit_ts, total_ret in spans:
-        lo, hi = (entry_ts, exit_ts) if exit_ts >= entry_ts else (exit_ts, entry_ts)
-        active_mask = (calendar >= lo) & (calendar <= hi)
+    cash = float(initial_capital)
+    open_positions: list[list[float | int]] = []
+    equity_values = np.empty(len(calendar), dtype=float)
+    daily_returns = np.empty(len(calendar), dtype=float)
+    prev_equity = float(initial_capital)
 
-        n_active = int(active_mask.sum())
-        if n_active == 0:
-            continue
-        if 1.0 + total_ret > 0.0:
-            daily_ret = (1.0 + total_ret) ** (1.0 / n_active) - 1.0
-        else:
-            daily_ret = -1.0
-        ret_sum[active_mask] += daily_ret
-        active_count[active_mask] += 1
+    for day_i in range(len(calendar)):
+        entering = entries_by_idx.get(day_i)
+        if entering:
+            k = len(entering)
+            if max_slots is not None:
+                free_slots = max(max_slots - len(open_positions), 0)
+                if free_slots > 0 and cash > 0.0:
+                    alloc = cash / max(free_slots, k)
+                else:
+                    alloc = 0.0
+            else:
+                if open_positions and cash <= 1e-12:
+                    m = len(open_positions)
+                    keep_frac = m / (m + k)
+                    freed = 0.0
+                    for pos in open_positions:
+                        val = float(pos[0])
+                        trimmed = val * (1.0 - keep_frac)
+                        pos[0] = val - trimmed
+                        freed += trimmed
+                    cash += freed
+                alloc = cash / k if cash > 0.0 else 0.0
 
-    active_positions = np.flatnonzero(active_count > 0)
-    if active_positions.size == 0:
-        return pd.Series(dtype=float, name="daily_return")
+            if alloc > 0.0:
+                for end_i, n_active, total_ret in entering:
+                    if 1.0 + total_ret > 0.0:
+                        factor = (1.0 + total_ret) ** (1.0 / n_active)
+                    else:
+                        factor = 0.0
+                    cash -= alloc
+                    open_positions.append([alloc, factor, end_i])
 
-    first_active = int(active_positions[0])
-    last_active = int(active_positions[-1])
-    sliced_cal = calendar[first_active : last_active + 1]
-    sliced_sum = ret_sum[first_active : last_active + 1]
-    sliced_cnt = active_count[first_active : last_active + 1]
+        remaining: list[list[float | int]] = []
+        open_value = 0.0
+        for pos in open_positions:
+            next_val = float(pos[0]) * float(pos[1])
+            if int(pos[2]) == day_i:
+                cash += next_val
+            else:
+                pos[0] = next_val
+                open_value += next_val
+                remaining.append(pos)
+        open_positions = remaining
 
-    min_denom = max_slots if max_slots is not None else 1
-    denom = np.maximum(sliced_cnt, min_denom)
-    portfolio_daily = np.where(sliced_cnt > 0, sliced_sum / denom, 0.0)
-    return pd.Series(
-        portfolio_daily, index=sliced_cal, dtype=float, name="daily_return"
+        total_equity = cash + open_value
+        equity_values[day_i] = total_equity
+        daily_returns[day_i] = (
+            total_equity / prev_equity - 1.0 if prev_equity > 0.0 else 0.0
+        )
+        prev_equity = total_equity
+
+    return (
+        pd.Series(daily_returns, index=calendar, dtype=float, name="daily_return"),
+        pd.Series(equity_values, index=calendar, dtype=float, name="equity"),
     )
+
+
+def event_daily_returns(
+    trades: Sequence[EventTradeSummary],
+    *,
+    max_slots: int | None = None,
+) -> pd.Series:
+    daily, _ = _simulate_event_equity(trades, initial_capital=1.0, max_slots=max_slots)
+    return daily
 
 
 def build_event_equity_curve(
@@ -149,22 +205,16 @@ def build_event_equity_curve(
     initial_capital: float = 1.0,
     max_slots: int | None = None,
 ) -> pd.Series:
-    if initial_capital <= 0:
-        raise ValueError("initial_capital must be > 0")
-
-    daily = event_daily_returns(trades, max_slots=max_slots)
-    if daily.empty:
-        return pd.Series(dtype=float, name="equity")
-
-    equity = float(initial_capital) * (1.0 + daily).cumprod()
-    equity.name = "equity"
+    _, equity = _simulate_event_equity(
+        trades, initial_capital=initial_capital, max_slots=max_slots
+    )
     return equity
 
 
 def _event_portfolio_metrics(
     taken: Sequence[EventTradeSummary],
 ) -> dict[str, float]:
-    daily = event_daily_returns(taken)
+    daily, equity = _simulate_event_equity(taken, initial_capital=1.0)
     if daily.empty:
         return {
             "portfolio_total_return_pct": 0.0,
@@ -172,7 +222,6 @@ def _event_portfolio_metrics(
             "portfolio_max_drawdown_pct": 0.0,
         }
 
-    equity = build_event_equity_curve(taken, initial_capital=1.0)
     total_return_pct = (float(equity.iloc[-1]) - 1.0) * 100.0
     running_peak = np.maximum(1.0, equity.cummax())
     max_dd = float(((equity - running_peak) / running_peak).min())

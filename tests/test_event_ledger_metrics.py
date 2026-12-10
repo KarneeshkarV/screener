@@ -61,18 +61,21 @@ def test_event_daily_returns_and_equity_curve_overlapping_trades() -> None:
         pd.Timestamp("2024-01-01"),
         pd.Timestamp("2024-01-02"),
     ]
-    r_pos = 1.10**0.5 - 1.0
-    r_neg = 0.90**0.5 - 1.0
-    expected_day = (r_pos + r_neg) / 2.0
-    assert daily.iloc[0] == pytest.approx(expected_day)
-    assert daily.iloc[1] == pytest.approx(expected_day)
-
     equity = build_event_equity_curve(trades, initial_capital=100.0)
     assert list(equity.index) == [
         pd.Timestamp("2024-01-01"),
         pd.Timestamp("2024-01-02"),
     ]
-    assert equity.iloc[-1] == pytest.approx(100.0 * (1.0 + expected_day) ** 2)
+    assert equity.iloc[-1] == pytest.approx(100.0)
+
+    asymmetric = [
+        _StubTrade(date(2024, 1, 1), date(2024, 1, 2), 100.0),
+        _StubTrade(date(2024, 1, 1), date(2024, 1, 2), -50.0),
+    ]
+    asym_equity = build_event_equity_curve(asymmetric, initial_capital=100.0)
+    assert asym_equity.iloc[-1] == pytest.approx(125.0)
+    asym_summary = compute_event_trade_summary(asymmetric, strategy="asym")
+    assert asym_summary["portfolio_total_return_pct"] == pytest.approx(25.0)
 
 
 def test_event_equity_curve_does_not_lever_concurrent_winners_and_supports_slots() -> (
@@ -88,8 +91,7 @@ def test_event_equity_curve_does_not_lever_concurrent_winners_and_supports_slots
 
     single = [_StubTrade(date(2024, 1, 1), date(2024, 1, 2), 8.0)]
     eq_slots = build_event_equity_curve(single, initial_capital=1.0, max_slots=4)
-    per_day = (1.08**0.5 - 1.0) / 4.0
-    assert eq_slots.iloc[-1] == pytest.approx((1.0 + per_day) ** 2)
+    assert eq_slots.iloc[-1] == pytest.approx(1.02)
 
     oversubscribed = [
         _StubTrade(date(2024, 1, 1), date(2024, 1, 2), 8.0) for _ in range(6)
