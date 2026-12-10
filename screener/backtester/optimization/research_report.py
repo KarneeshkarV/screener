@@ -35,6 +35,7 @@ from screener.backtester.optimization.reporting import (
     write_research_html_report,
 )
 from screener.backtester.optimization.walk_forward import (
+    _POS_INF_ELIGIBLE_METRICS,
     CAPITAL_POLICY,
     FOLD_BOUNDARY_POLICY,
     OOS_EVIDENCE_CRITERIA,
@@ -357,7 +358,7 @@ def run_research_report(
     best = _descriptive_grid_best(
         grid_results,
         min_trades=min_trades,
-        allow_pos_inf=metric in ("calmar", "sortino"),
+        allow_pos_inf=metric in _POS_INF_ELIGIBLE_METRICS,
     )
     best_params: dict[str, Any] = dict(best.params) if best is not None else {}
     descriptive_score = _finite_or_none(best.score) if best is not None else None
@@ -403,7 +404,7 @@ def run_research_report(
         n_trials_effective=None,
         **fundamental_execution_kwargs(fundamental_fetcher),
     )
-    allow_pos_inf = metric in ("calmar", "sortino")
+    allow_pos_inf = metric in _POS_INF_ELIGIBLE_METRICS
     oos_metric = (
         _valid_or_none(walk_forward.aggregate_metrics.get(metric))
         if allow_pos_inf
@@ -449,14 +450,20 @@ def run_research_report(
     n_returns = max(equity_bars - 1, 0)
     mc_method = "equity_block_bootstrap"
     mc_reasons: list[str] = []
+    ruined = bool(walk_forward.evidence.get("ruined", False))
+    if not ruined and oos_equity is not None and not oos_equity.empty:
+        ruined = bool((oos_equity <= 0.0).any())
     insufficient_data = bool(walk_forward.insufficient_data)
     if oos_metric is None:
         insufficient_data = True
         mc_reasons.append("selected OOS objective missing or non-finite")
+    if ruined:
+        mc_reasons.append("OOS equity ruined (hit <= 0); bootstrap skipped")
 
     can_run_mc = (
         oos_equity is not None
         and not oos_equity.empty
+        and not ruined
         and not insufficient_data
         and n_returns >= 2
     )
@@ -502,7 +509,6 @@ def run_research_report(
     )
     timings["monte_carlo_seconds"] = _stage_done(console, started)
 
-    ruined = bool(walk_forward.evidence.get("ruined", False))
     verdict = _verdict(
         insufficient_data=insufficient_data,
         overfit_flag=walk_forward.overfit_flag,

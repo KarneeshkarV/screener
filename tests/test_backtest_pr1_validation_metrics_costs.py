@@ -907,3 +907,134 @@ def test_zero_cost_warning_and_price_index_benchmark_warning():
     assert _benchmark_dividend_warning({}, "SPY", "full") is None
     warn = _benchmark_dividend_warning({}, "^GSPC", "full")
     assert warn is not None and "^GSPC" in warn and "price-only index" in warn
+
+
+def test_research_report_ruined_oos_equity_skips_monte_carlo_and_returns_fail(
+    monkeypatch, tmp_path
+):
+    from screener.backtester.optimization import research_report as rr_module
+    from screener.backtester.optimization import walk_forward as wf_module
+
+    def fake_grid(*args, **kwargs):
+        return [
+            GridSearchResult(
+                params={"hold": 5},
+                score=1.5,
+                metrics={"sharpe": 1.5, "total_return": 0.1},
+                trade_count=5,
+                status="completed",
+            )
+        ]
+
+    def fake_roll(cfg_arg, fetcher, *, start_date, end_date, **kwargs):
+        idx = pd.bdate_range(start_date, end_date)
+        vals = np.linspace(float(cfg_arg.initial_capital), 0.0, len(idx))
+        eq = pd.Series(vals, index=idx, dtype=float)
+        return BacktestResult(
+            config=cfg_arg,
+            trades=[_trade(pnl=-1000.0, entry_cost=1000.0, entry_date=start_date)],
+            equity_curve=eq,
+            benchmark_curve=pd.Series(400.0, index=idx, dtype=float),
+            metrics={"sharpe": -2.0, "total_return": -1.0, "max_drawdown": -1.0},
+        )
+
+    monkeypatch.setattr(wf_module, "grid_search", fake_grid)
+    monkeypatch.setattr(wf_module, "run_rolling_backtest", fake_roll)
+    monkeypatch.setattr(rr_module, "grid_search", fake_grid)
+    monkeypatch.setattr(
+        wf_module,
+        "fetch_benchmark",
+        lambda symbol, start, end, fetcher: pd.Series(
+            400.0, index=pd.bdate_range(start, end), dtype=float
+        ),
+    )
+
+    payload = rr_module.run_research_report(
+        _cfg(),
+        StubPriceFetcher({}),
+        {"hold": [5]},
+        start_date=date(2024, 1, 1),
+        end_date=date(2024, 3, 20),
+        train_days=20,
+        test_days=25,
+        step_days=25,
+        metric="sharpe",
+        mc_iterations=20,
+        mc_block=5,
+        out_path=tmp_path / "ruined_report",
+    )
+    assert payload["summary"]["verdict"] == "FAIL: walk-forward OOS equity ruined"
+    assert payload["monte_carlo"]["source"] == "none"
+
+
+def test_monte_carlo_same_bar_simultaneous_trades_count_peak_concurrency():
+    t1 = _trade(
+        ticker="AAA",
+        pnl=100.0,
+        entry_cost=1000.0,
+        entry_date=date(2024, 1, 2),
+        exit_date=date(2024, 1, 2),
+    )
+    t2 = _trade(
+        ticker="BBB",
+        pnl=100.0,
+        entry_cost=1000.0,
+        entry_date=date(2024, 1, 2),
+        exit_date=date(2024, 1, 2),
+    )
+    res = simulate_monte_carlo(
+        [t1, t2],
+        iterations=50,
+        seed=7,
+        initial_capital=100_000.0,
+    )
+    # 2 concurrent same-bar trades (+10% each) => +5% per slot => (1.05)^2 - 1 = 10.25%
+    assert res.median_return == pytest.approx(0.1025, rel=1e-6)
+
+
+def test_matched_horizon_scores_preserves_pos_inf_in_mixed_train_folds():
+    from screener.backtester.optimization.walk_forward import (
+        WalkForwardResult,
+        WalkForwardWindow,
+        matched_horizon_scores,
+    )
+
+    w1 = WalkForwardResult(
+        window=WalkForwardWindow(
+            train_start=date(2024, 1, 1),
+            train_end=date(2024, 1, 20),
+            test_start=date(2024, 1, 21),
+            test_end=date(2024, 2, 10),
+        ),
+        best_train=GridSearchResult(
+            params={"hold": 5},
+            score=float("inf"),
+            metrics={"calmar": float("inf")},
+            trade_count=3,
+            status="completed",
+        ),
+        test_metrics={"calmar": 1.0},
+        test_trade_count=3,
+    )
+    w2 = WalkForwardResult(
+        window=WalkForwardWindow(
+            train_start=date(2024, 1, 21),
+            train_end=date(2024, 2, 10),
+            test_start=date(2024, 2, 11),
+            test_end=date(2024, 3, 1),
+        ),
+        best_train=GridSearchResult(
+            params={"hold": 5},
+            score=1.0,
+            metrics={"calmar": 1.0},
+            trade_count=3,
+            status="completed",
+        ),
+        test_metrics={"calmar": 1.0},
+        test_trade_count=3,
+    )
+    train_avg, oos_score = matched_horizon_scores(
+        [w1, w2], {"calmar": 1.0}, metric="calmar"
+    )
+    assert math.isinf(train_avg) and train_avg > 0
+    assert oos_score == pytest.approx(1.0)

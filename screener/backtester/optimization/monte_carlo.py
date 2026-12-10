@@ -128,7 +128,7 @@ def _path_drawdowns(paths: np.ndarray, initial_capital: float) -> np.ndarray:
 
 
 def _max_concurrent_positions(groups: Sequence[Sequence[Trade]]) -> int:
-    events: list[tuple[pd.Timestamp, int]] = []
+    events: list[tuple[pd.Timestamp, int, int]] = []
     for group in groups:
         starts = [pd.Timestamp(t.entry_date) for t in group]
         ends = [pd.Timestamp(t.exit_date) for t in group]
@@ -138,14 +138,14 @@ def _max_concurrent_positions(groups: Sequence[Sequence[Trade]]) -> int:
         end = max(ends)
         if end < start:
             start, end = end, start
-        events.append((start, 1))
-        events.append((end, -1))
+        events.append((start, 1, 1))
+        events.append((end, 2 if end == start else 0, -1))
     if not events:
         return 1
     events.sort(key=lambda item: (item[0], item[1]))
     active = 0
     peak = 0
-    for _, delta in events:
+    for _, _, delta in events:
         active += delta
         if active > peak:
             peak = active

@@ -461,13 +461,11 @@ def matched_horizon_scores(
         allow_pos_inf = metric in _POS_INF_ELIGIBLE_METRICS
         if results:
             scores = [float(r.best_train.score) for r in results]
-            finite_scores = [s for s in scores if math.isfinite(s)]
-            if finite_scores:
-                train_avg = float(np.mean(finite_scores))
-            elif allow_pos_inf and any(math.isinf(s) and s > 0 for s in scores):
+            if allow_pos_inf and any(math.isinf(s) and s > 0 for s in scores):
                 train_avg = float("inf")
             else:
-                train_avg = 0.0
+                finite_scores = [s for s in scores if math.isfinite(s)]
+                train_avg = float(np.mean(finite_scores)) if finite_scores else 0.0
         else:
             train_avg = 0.0
         return train_avg, _valid_objective(
