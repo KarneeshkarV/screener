@@ -119,7 +119,7 @@ def test_normalize_price_frame_defaults_to_split_adjusted_source():
     raw["Stock Splits"] = [0.0, 4.0, 0.0]
     normalized = price_frames.normalize_price_frame(raw)
     assert (normalized["split_factor"] == 1.0).all()
-    assert normalized["raw_close"].tolist() == [400.0, 100.0, 100.0]
+    assert normalized["raw_close"].tolist() == [100.0, 100.0, 100.0]
 
 
 def test_full_adjustment_preserves_raw_close_and_min_price_eligibility():
@@ -194,7 +194,7 @@ def test_full_adjustment_preserves_raw_close_and_min_price_eligibility():
     assert not passes
 
 
-def test_apply_full_price_adjustment_reconstructs_split_unadjusted_raw_close():
+def test_apply_full_price_adjustment_preserves_pre_dividend_raw_close():
     index = pd.bdate_range("2024-01-02", periods=3)
     raw = pd.DataFrame(
         {
@@ -210,15 +210,10 @@ def test_apply_full_price_adjustment_reconstructs_split_unadjusted_raw_close():
     )
     adjusted = price_frames.apply_full_price_adjustment(raw)
     assert adjusted["close"].tolist() == [45.0, 45.0, 45.0]
-    assert adjusted["raw_close"].tolist() == [100.0, 50.0, 50.0]
+    assert adjusted["raw_close"].tolist() == [50.0, 50.0, 50.0]
 
-    truncated = price_frames.normalize_price_frame(
-        raw, source_adjustment="splits", splits_through_today=False
-    )
-    assert truncated["raw_close"].isna().all()
-    truncated_full = price_frames.apply_full_price_adjustment(truncated)
-    assert truncated_full["raw_close"].isna().all()
-
+    nan_raw = adjusted.copy()
+    nan_raw["raw_close"] = float("nan")
     from types import SimpleNamespace
     from screener.backtester.core import (
         _passes_entry_filters,
@@ -229,7 +224,7 @@ def test_apply_full_price_adjustment_reconstructs_split_unadjusted_raw_close():
     gates = SimpleNamespace(
         min_price=40.0, min_avg_dollar_volume=None, avg_dollar_volume_window=20
     )
-    assert _precompute_filter_signals({"AAA": truncated_full}, gates)["AAA"].all()
+    assert _precompute_filter_signals({"AAA": nan_raw}, gates)["AAA"].all()
     cfg = BacktestConfig(
         market="us",
         as_of=date(2024, 1, 4),
@@ -247,4 +242,49 @@ def test_apply_full_price_adjustment_reconstructs_split_unadjusted_raw_close():
         tickers=("AAA",),
         min_price=40.0,
     )
-    assert _passes_entry_filters(truncated_full, index[-1], cfg) == (True, None)
+    assert _passes_entry_filters(nan_raw, index[-1], cfg) == (True, None)
+
+
+def test_yfinance_raw_close_is_identical_across_cold_and_warm_cache(
+    monkeypatch, tmp_path
+):
+    import yfinance as yf
+    from screener.backtester import data as data_mod
+
+    full_idx = pd.DatetimeIndex(
+        ["2020-01-02", "2020-01-03", "2022-06-06", str(date.today())]
+    )
+    full_yahoo = pd.DataFrame(
+        {
+            "Open": [25.0, 25.0, 100.0, 110.0],
+            "High": [25.0, 25.0, 100.0, 110.0],
+            "Low": [25.0, 25.0, 100.0, 110.0],
+            "Close": [25.0, 25.0, 100.0, 110.0],
+            "Adj Close": [20.0, 20.0, 90.0, 110.0],
+            "Volume": [1000.0, 1000.0, 1000.0, 1000.0],
+            "Stock Splits": [0.0, 0.0, 4.0, 0.0],
+        },
+        index=full_idx,
+    )
+
+    def fake_download(_target, **kwargs):
+        start = pd.Timestamp(kwargs["start"])
+        end = pd.Timestamp(kwargs["end"])
+        return full_yahoo.loc[(full_yahoo.index >= start) & (full_yahoo.index < end)]
+
+    monkeypatch.setattr(yf, "download", fake_download)
+
+    cold_fetcher = data_mod.YFinancePriceFetcher(
+        cache_dir=tmp_path / "cold", auto_adjust=True
+    )
+    cold = cold_fetcher.fetch(["AAA"], date(2020, 1, 2), date(2020, 1, 3))["AAA"]
+
+    warm_fetcher = data_mod.YFinancePriceFetcher(
+        cache_dir=tmp_path / "warm", auto_adjust=True
+    )
+    warm_fetcher.fetch(["AAA"], date(2020, 1, 2), date.today())
+    warm = warm_fetcher.fetch(["AAA"], date(2020, 1, 2), date(2020, 1, 3))["AAA"]
+
+    assert cold["raw_close"].tolist() == [25.0, 25.0]
+    assert warm["raw_close"].tolist() == [25.0, 25.0]
+    pd.testing.assert_series_equal(cold["raw_close"], warm["raw_close"])

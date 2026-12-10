@@ -61,7 +61,6 @@ def normalize_price_frame(
     interval: str = "1d",
     *,
     source_adjustment: Literal["unadjusted", "splits", "full"] = "splits",
-    splits_through_today: bool = True,
 ) -> pd.DataFrame:
     if df is None or df.empty:
         return empty_ohlcv_frame()
@@ -90,14 +89,7 @@ def normalize_price_frame(
             and "raw_close" not in out.columns
             and source_adjustment != "full"
         ):
-            if source_adjustment == "splits":
-                out["raw_close"] = (
-                    out["close"].astype(float) * factor
-                    if splits_through_today
-                    else float("nan")
-                )
-            else:
-                out["raw_close"] = out["close"].astype(float)
+            out["raw_close"] = out["close"].astype(float)
     elif (
         "adj_close" in df.columns
         and "close" in out.columns
@@ -137,13 +129,7 @@ def apply_full_price_adjustment(frame: pd.DataFrame) -> pd.DataFrame:
     factor = (frame["adj_close"] / raw_close).astype(float)
     adjusted = frame.copy()
     if "raw_close" not in adjusted.columns:
-        nominal = frame["close"].astype(float)
-        if "stock_splits" in frame.columns and (
-            "split_factor" not in frame.columns
-            or bool((frame["split_factor"].astype(float) == 1.0).all())
-        ):
-            nominal = nominal * _cumulative_split_multiplier(frame["stock_splits"])
-        adjusted["raw_close"] = nominal
+        adjusted["raw_close"] = frame["close"].astype(float)
     for column in ("open", "high", "low", "close"):
         adjusted[column] = adjusted[column] * factor
     return adjusted[factor.notna().to_numpy()]
@@ -366,23 +352,14 @@ def frame_has_range(
 
 
 def split_yfinance_download(
-    raw: pd.DataFrame,
-    tickers: list[str],
-    interval: str = "1d",
-    *,
-    splits_through_today: bool = True,
+    raw: pd.DataFrame, tickers: list[str], interval: str = "1d"
 ) -> dict[str, pd.DataFrame]:
     if raw is None or raw.empty:
         return {ticker: empty_ohlcv_frame() for ticker in tickers}
     if not isinstance(raw.columns, pd.MultiIndex):
         ticker = tickers[0] if tickers else ""
         return {
-            ticker: normalize_price_frame(
-                raw,
-                interval,
-                source_adjustment="splits",
-                splits_through_today=splits_through_today,
-            )
+            ticker: normalize_price_frame(raw, interval, source_adjustment="splits")
         }
 
     frames: dict[str, pd.DataFrame] = {}
@@ -398,10 +375,7 @@ def split_yfinance_download(
             frame = selected.to_frame() if isinstance(selected, pd.Series) else selected
             break
         frames[ticker] = normalize_price_frame(
-            frame,
-            interval,
-            source_adjustment="splits",
-            splits_through_today=splits_through_today,
+            frame, interval, source_adjustment="splits"
         )
     return frames
 

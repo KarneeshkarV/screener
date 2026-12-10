@@ -617,21 +617,7 @@ class YFinancePriceFetcher:
                 fallback=(False, pd.DataFrame()),
             )
             throttled = throttle_log.take()
-            splits_through_today = (
-                fetch_end.normalize()
-                >= pd.Timestamp.today().normalize() - pd.Timedelta(days=3)
-            )
-            return (
-                job,
-                _split_download(
-                    raw,
-                    batch,
-                    self.interval,
-                    splits_through_today=splits_through_today,
-                ),
-                ok,
-                throttled,
-            )
+            return job, _split_download(raw, batch, self.interval), ok, throttled
 
         def run_jobs(
             round_jobs: list[Job],

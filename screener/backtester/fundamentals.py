@@ -475,9 +475,10 @@ def _normalize_fmp_payload(
         )
 
         balance_row = balance_by_date.get(row_date, {})
+        balance_dated = bool(balance_row) and effective_date(balance_row) is not None
         diluted_shares = (
             first_number(balance_row, "commonStockSharesOutstanding")
-            if balance_row
+            if balance_dated
             else None
         )
         shares_sources: list[dict[str, Any]] = [balance_row]
