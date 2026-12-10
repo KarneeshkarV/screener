@@ -127,11 +127,11 @@ def _simulate_event_equity(
         n_active = end_i - start_i + 1
         entries_by_idx.setdefault(start_i, []).append((end_i, n_active, total_ret))
 
-    cash = float(initial_capital)
+    cash = 1.0
     open_positions: list[list[float | int]] = []
     equity_values = np.empty(len(calendar), dtype=float)
     daily_returns = np.empty(len(calendar), dtype=float)
-    prev_equity = float(initial_capital)
+    prev_equity = 1.0
 
     for day_i in range(len(calendar)):
         entering = entries_by_idx.get(day_i)
@@ -144,17 +144,21 @@ def _simulate_event_equity(
                 else:
                     alloc = 0.0
             else:
-                if open_positions and cash <= 1e-12:
-                    m = len(open_positions)
-                    keep_frac = m / (m + k)
-                    freed = 0.0
-                    for pos in open_positions:
-                        val = float(pos[0])
-                        trimmed = val * (1.0 - keep_frac)
-                        pos[0] = val - trimmed
-                        freed += trimmed
-                    cash += freed
-                alloc = cash / k if cash > 0.0 else 0.0
+                if open_positions:
+                    open_total = sum(float(pos[0]) for pos in open_positions)
+                    total_now = cash + open_total
+                    target_new_total = total_now * (k / (len(open_positions) + k))
+                    if cash < target_new_total and open_total > 0.0:
+                        need = target_new_total - cash
+                        trim_frac = min(need / open_total, 1.0)
+                        for pos in open_positions:
+                            val = float(pos[0])
+                            trimmed = val * trim_frac
+                            pos[0] = val - trimmed
+                            cash += trimmed
+                    alloc = min(target_new_total, cash) / k
+                else:
+                    alloc = cash / k if cash > 0.0 else 0.0
 
             if alloc > 0.0:
                 for end_i, n_active, total_ret in entering:
@@ -162,7 +166,7 @@ def _simulate_event_equity(
                         factor = (1.0 + total_ret) ** (1.0 / n_active)
                     else:
                         factor = 0.0
-                    cash -= alloc
+                    cash = max(cash - alloc, 0.0)
                     open_positions.append([alloc, factor, end_i])
 
         remaining: list[list[float | int]] = []
@@ -178,7 +182,7 @@ def _simulate_event_equity(
         open_positions = remaining
 
         total_equity = cash + open_value
-        equity_values[day_i] = total_equity
+        equity_values[day_i] = total_equity * float(initial_capital)
         daily_returns[day_i] = (
             total_equity / prev_equity - 1.0 if prev_equity > 0.0 else 0.0
         )

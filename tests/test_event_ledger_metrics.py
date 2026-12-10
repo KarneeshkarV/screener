@@ -77,6 +77,16 @@ def test_event_daily_returns_and_equity_curve_overlapping_trades() -> None:
     asym_summary = compute_event_trade_summary(asymmetric, strategy="asym")
     assert asym_summary["portfolio_total_return_pct"] == pytest.approx(25.0)
 
+    staggered = [
+        _StubTrade(date(2024, 1, 1), date(2024, 1, 3), 0.0),
+        _StubTrade(date(2024, 1, 1), date(2024, 1, 3), 0.0),
+        _StubTrade(date(2024, 1, 1), date(2024, 1, 3), 0.0),
+        _StubTrade(date(2024, 1, 2), date(2024, 1, 3), 100.0),
+    ]
+    for cap in (1.0, 100.0, 1_000_000.0):
+        eq = build_event_equity_curve(staggered, initial_capital=cap)
+        assert eq.iloc[-1] / cap == pytest.approx(1.25)
+
 
 def test_event_equity_curve_does_not_lever_concurrent_winners_and_supports_slots() -> (
     None
