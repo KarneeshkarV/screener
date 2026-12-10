@@ -13,7 +13,6 @@ from screener.backtester.costs import corwin_schultz_half_spread
 from screener.backtester.data import PriceFetcher, close_series_from_panel
 from screener.backtester.fills import (
     FillModel,
-    _bar_volume,
     _resolve_entry_fill,
     is_limit_opening_fill,
 )
@@ -514,12 +513,7 @@ def _make_slot_state(
         else signal_idx + 1
     )
     liq_idx = max(signal_idx, target_entry_idx - 1)
-    needs_adv_fallback = (
-        cfg.max_volume_participation is not None
-        and target_entry_idx < len(bars)
-        and _bar_volume(bars, target_entry_idx, frame_cache) is None
-    )
-    if fills.needs_liquidity_inputs or needs_adv_fallback:
+    if fills.needs_liquidity_inputs or cfg.max_volume_participation is not None:
         adv_shares, sigma_daily = (
             _cached_trailing_liquidity(frame_cache, bars, liq_idx)
             if frame_cache is not None
@@ -542,7 +536,12 @@ def _make_slot_state(
     entry_ref = quote.entry_ref
     entry_fill = quote.entry_fill
     entry_shares = quote.shares
-    if entry_idx is None or entry_ref is None or entry_fill is None:
+    if (
+        entry_idx is None
+        or entry_ref is None
+        or entry_fill is None
+        or (quote.warning is not None and entry_shares <= 0.0)
+    ):
         return None, quote.warning
     session_last = None
     session_labels = None

@@ -195,6 +195,15 @@ def sizing_options(command: Any) -> Any:
             show_default=True,
             help="Return-volatility lookback (bars) for inverse_vol sizing.",
         ),
+        click.option(
+            "--max-position-pct",
+            type=float,
+            default=None,
+            help=(
+                "Optional per-position cap as a fraction of sizing equity for "
+                "risk/fraction rules (0 < x <= 1)."
+            ),
+        ),
     ]
     for option in reversed(options):
         command = option(command)
@@ -539,6 +548,55 @@ def _opt_entry_limit_bps(mode: str) -> OptionDecorator:
     return click.option("--entry-limit-bps", type=float, default=None)
 
 
+def _opt_entry_limit_ttl(mode: str) -> OptionDecorator:
+    return click.option(
+        "--entry-limit-ttl",
+        "entry_limit_ttl_bars",
+        type=click.IntRange(min=0),
+        default=1,
+        show_default=True,
+        help="Max ticker bars a limit entry stays open (0 disables expiry).",
+    )
+
+
+def _opt_limit_fill_mode(mode: str) -> OptionDecorator:
+    return click.option(
+        "--limit-fill-mode",
+        type=click.Choice(["trade_through", "touch"]),
+        default="trade_through",
+        show_default=True,
+        help="Limit fill rule: trade_through requires low/open < limit; touch allows <= limit.",
+    )
+
+
+def _opt_max_volume_participation(mode: str) -> OptionDecorator:
+    return click.option(
+        "--max-volume-participation",
+        type=float,
+        default=None,
+        help="Optional cap on entry shares as a fraction of causal ADV (or bar volume for MOC).",
+    )
+
+
+def _opt_block_circuit_lock_buys(mode: str) -> OptionDecorator:
+    return click.option(
+        "--block-circuit-lock-buys",
+        is_flag=True,
+        default=False,
+        help="Reject India entry fills on flat upper-circuit locked bars.",
+    )
+
+
+def _opt_delisting_haircut(mode: str) -> OptionDecorator:
+    return click.option(
+        "--delisting-haircut",
+        type=float,
+        default=0.0,
+        show_default=True,
+        help="Fractional haircut applied to last close when a holding delists mid-run.",
+    )
+
+
 def _opt_partial_exit(mode: str) -> OptionDecorator:
     help_text = (
         "Scale-out tier as 'PROFIT_FRAC:SHARES_FRAC' (e.g. 0.05:0.5 = close half at +5%). Repeat to configure multiple tiers."
@@ -638,6 +696,11 @@ _OPTION_BUILDERS: dict[str, OptionBuilder] = {
     "no-gap-fills": _opt_no_gap_fills,
     "entry-order": _opt_entry_order,
     "entry-limit-bps": _opt_entry_limit_bps,
+    "entry-limit-ttl": _opt_entry_limit_ttl,
+    "limit-fill-mode": _opt_limit_fill_mode,
+    "max-volume-participation": _opt_max_volume_participation,
+    "block-circuit-lock-buys": _opt_block_circuit_lock_buys,
+    "delisting-haircut": _opt_delisting_haircut,
     "partial-exit": _opt_partial_exit,
     "price-adjustment": _opt_price_adjustment,
     "interval": _opt_interval,

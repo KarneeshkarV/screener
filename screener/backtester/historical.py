@@ -273,12 +273,7 @@ class _ReserveRotationSource:
         )
         if self.pending_reentry:
             reentry_equity = (
-                marked_portfolio_equity(
-                    portfolio,
-                    self.bars_by_tv,
-                    day,
-                    inclusive=(cfg.entry_order_type == "moc"),
-                )
+                marked_portfolio_equity(portfolio, self.bars_by_tv, day)
                 if needs_marked
                 else None
             )

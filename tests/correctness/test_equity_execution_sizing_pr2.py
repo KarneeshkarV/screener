@@ -368,6 +368,8 @@ def test_zero_volume_bar_rejects_entries_and_defers_exits() -> None:
 
 def test_max_volume_participation_caps_shares_and_validates() -> None:
     frame = _bars(6, price=100.0, volume=50.0)
+    # Spike volume on the fill bar (idx 1) to prove MOO uses causal trailing ADV (50), not bar 1 (5000).
+    frame.iloc[1, frame.columns.get_loc("volume")] = 5000.0
     res_us = _run_engine(
         "historical",
         {"AAA": frame},
@@ -377,6 +379,17 @@ def test_max_volume_participation_caps_shares_and_validates() -> None:
     assert len(res_us.trades) == 1
     assert res_us.trades[0].shares == pytest.approx(5.0)
     assert res_us.trades[0].entry_cost == pytest.approx(500.0)
+
+    # MOC may use fill-bar volume (5000 * 0.10 = 500 cap, budget allows 100 shares).
+    res_moc = _run_engine(
+        "historical",
+        {"AAA": frame},
+        initial_capital=10_000.0,
+        entry_order_type="moc",
+        max_volume_participation=0.10,
+    )
+    assert len(res_moc.trades) == 1
+    assert res_moc.trades[0].shares == pytest.approx(100.0)
 
     india_frame = _bars(6, price=100.0, volume=55.0)
     res_india = _run_engine(
@@ -400,6 +413,9 @@ def test_max_volume_participation_caps_shares_and_validates() -> None:
         max_volume_participation=0.10,
     )
     assert res_tiny.trades == []
+    assert any(
+        "volume participation cap allows 0 shares" in w for w in res_tiny.warnings
+    )
 
     no_vol = frame.drop(columns=["volume"])
     quote = FillModel(_cfg(max_volume_participation=0.10)).resolve_entry_quote(
@@ -419,11 +435,40 @@ def test_block_circuit_lock_buys_rejects_flat_upper_circuit_bars() -> None:
     locked.iloc[1, locked.columns.get_loc("low")] = 105.0
     locked.iloc[1, locked.columns.get_loc("close")] = 105.0
 
-    blocked = _run_engine("historical", {"AAA": locked}, block_circuit_lock_buys=True)
+    blocked = _run_engine(
+        "historical",
+        {"NSE:AAA": locked},
+        market="india",
+        benchmark="^NSEI",
+        block_circuit_lock_buys=True,
+    )
     assert blocked.trades == []
     assert any("upper-circuit locked entry bar" in w for w in blocked.warnings)
 
-    allowed = _run_engine("historical", {"AAA": locked}, block_circuit_lock_buys=False)
+    locked_2pct = _bars(6, price=100.0)
+    locked_2pct.iloc[1, :4] = 102.0
+    blocked_2pct = _run_engine(
+        "historical",
+        {"NSE:AAA": locked_2pct},
+        market="india",
+        benchmark="^NSEI",
+        block_circuit_lock_buys=True,
+    )
+    assert blocked_2pct.trades == []
+
+    # US market is not subject to India upper-circuit band blocking.
+    us_allowed = _run_engine(
+        "historical", {"AAA": locked}, market="us", block_circuit_lock_buys=True
+    )
+    assert len(us_allowed.trades) == 1
+
+    allowed = _run_engine(
+        "historical",
+        {"NSE:AAA": locked},
+        market="india",
+        benchmark="^NSEI",
+        block_circuit_lock_buys=False,
+    )
     assert len(allowed.trades) == 1
 
     not_flat = locked.copy()
@@ -431,18 +476,26 @@ def test_block_circuit_lock_buys_rejects_flat_upper_circuit_bars() -> None:
     assert (
         len(
             _run_engine(
-                "historical", {"AAA": not_flat}, block_circuit_lock_buys=True
+                "historical",
+                {"NSE:AAA": not_flat},
+                market="india",
+                benchmark="^NSEI",
+                block_circuit_lock_buys=True,
             ).trades
         )
         == 1
     )
 
     below_threshold = _bars(6, price=100.0)
-    below_threshold.iloc[1, :4] = 104.0
+    below_threshold.iloc[1, :4] = 101.0
     assert (
         len(
             _run_engine(
-                "historical", {"AAA": below_threshold}, block_circuit_lock_buys=True
+                "historical",
+                {"NSE:AAA": below_threshold},
+                market="india",
+                benchmark="^NSEI",
+                block_circuit_lock_buys=True,
             ).trades
         )
         == 1
@@ -452,9 +505,13 @@ def test_block_circuit_lock_buys_rejects_flat_upper_circuit_bars() -> None:
 def test_volume_impact_zero_adv_penalty_scales_and_caps_at_one() -> None:
     model = VolumeImpactSlippage(k=0.1)
     small = model.adverse_fraction("buy", shares=100.0, adv=0.0, sigma_daily=0.02)
-    assert small == pytest.approx(0.02)
-    huge = model.adverse_fraction("buy", shares=1e9, adv=0.0, sigma_daily=0.05)
-    assert huge == pytest.approx(1.0)
+    large = model.adverse_fraction("buy", shares=5_000.0, adv=0.0, sigma_daily=0.02)
+    assert small == pytest.approx(0.002)
+    assert large == pytest.approx(0.002)
+    capped = VolumeImpactSlippage(k=50.0).adverse_fraction(
+        "buy", shares=10.0, adv=0.0, sigma_daily=0.05
+    )
+    assert capped == pytest.approx(1.0)
     assert (
         VolumeImpactSlippage(k=0.0).adverse_fraction(
             "buy", shares=100.0, adv=0.0, sigma_daily=0.02
@@ -563,10 +620,26 @@ def test_delisted_exit_uses_observation_day_haircut_and_syncs_equity(
     assert short_trade.exit_date == alive.index[4].date()
     assert short_trade.exit_price == pytest.approx(80.0 * 0.75)
     assert res.metrics["delisted_exits"] == 1
-    assert any("SHORT: history ended" in w and "25% haircut" in w for w in res.warnings)
+    assert any(
+        "SHORT: history ended" in w and "25.00% haircut" in w for w in res.warnings
+    )
     assert res.metrics["final_equity"] == pytest.approx(
         10_000.0 + sum(t.pnl for t in res.trades)
     )
+
+    # A 1-day tail lag at the end of the run closes neutrally as eod with no haircut.
+    lagged = _bars(7, price=100.0, volume=20_000.0)
+    res_lag = _run_engine(
+        engine,
+        {"LAGGED": lagged, "ALIVE": alive},
+        top=1,
+        hold=20,
+        delisting_haircut=0.25,
+    )
+    lag_trade = next(t for t in res_lag.trades if t.ticker == "LAGGED")
+    assert lag_trade.exit_reason == "eod"
+    assert lag_trade.exit_price == pytest.approx(100.0)
+    assert res_lag.metrics["delisted_exits"] == 0
 
     for bad in (-0.1, 1.1, float("nan")):
         with pytest.raises(ValidationError):
@@ -625,7 +698,97 @@ def test_historical_reentry_runs_in_after_exits_with_causal_marks(
     source.after_exits(idx[2], [])
     assert 0 in source.pending_entry_orders
     assert source.pending_entry_orders[0].signal_date == idx[2].date()
-    assert calls == [(idx[2], False)]
+    assert calls == [(idx[2], True)]
+
+
+def test_cli_exposes_and_forwards_pr2_execution_and_sizing_options() -> None:
+    from click.testing import CliRunner
+
+    from screener.backtester.workflow import BacktestRequest, _build_config
+    from screener.cli import cli
+
+    for cmd in ("backtest-historical", "backtest-rolling"):
+        res = CliRunner().invoke(cli, [cmd, "--help"])
+        assert res.exit_code == 0, res.output
+        for flag in (
+            "--entry-limit-ttl",
+            "--limit-fill-mode",
+            "--max-volume-participation",
+            "--block-circuit-lock-buys",
+            "--delisting-haircut",
+            "--max-position-pct",
+        ):
+            assert flag in res.output
+
+    req = BacktestRequest(
+        mode="rolling",
+        context_obj=None,
+        market="india",
+        hold=10,
+        top=3,
+        entry_expr="close > 0",
+        exit_expr=None,
+        strategy_name=None,
+        stop_loss=None,
+        take_profit=None,
+        trailing_stop=None,
+        slippage_bps=0.0,
+        commission_bps=0.0,
+        cost_model="flat",
+        initial_capital=100_000.0,
+        benchmark="^NSEI",
+        tickers="AAA",
+        universe_file=None,
+        max_universe=0,
+        min_price=None,
+        min_avg_dollar_volume=None,
+        adv_window=20,
+        slippage_model="fixed",
+        half_spread_bps=0.0,
+        vol_impact_k=0.1,
+        no_gap_fills=False,
+        entry_order="limit",
+        entry_limit_bps=50.0,
+        partial_exit_args=(),
+        price_adjustment="full",
+        interval="1d",
+        output_csv=False,
+        report_path=None,
+        open_report=False,
+        sizing_rule="fixed_fraction",
+        compounding=True,
+        sizing_risk_pct=0.01,
+        sizing_position_pct=0.30,
+        sizing_atr_window=14,
+        sizing_atr_multiple=2.0,
+        sizing_vol_window=20,
+        intraday_only=False,
+        entry_limit_ttl_bars=0,
+        limit_fill_mode="touch",
+        max_volume_participation=0.05,
+        block_circuit_lock_buys=True,
+        delisting_haircut=0.15,
+        max_position_pct=0.25,
+    )
+    cfg = _build_config(
+        req,
+        market="india",
+        benchmark="^NSEI",
+        as_of=date(2024, 6, 1),
+        tickers=("AAA",),
+        min_price=None,
+        min_avg_dollar_volume=None,
+        entry_expr="close > 0",
+        exit_expr=None,
+        slippage_model=None,
+        partial_exits=(),
+    )
+    assert cfg.entry_limit_ttl_bars is None
+    assert cfg.limit_fill_mode == "touch"
+    assert cfg.max_volume_participation == pytest.approx(0.05)
+    assert cfg.block_circuit_lock_buys is True
+    assert cfg.delisting_haircut == pytest.approx(0.15)
+    assert cfg.max_position_pct == pytest.approx(0.25)
 
 
 def test_historical_warns_about_fundamentals_provider() -> None:

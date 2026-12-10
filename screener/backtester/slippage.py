@@ -131,7 +131,7 @@ class VolumeImpactSlippage(BaseModel):
         if not math.isfinite(shares) or not math.isfinite(sigma_daily):
             return 0.0
         if adv <= 0.0 or not math.isfinite(adv):
-            return min(1.0, self.k * sigma_daily * math.sqrt(shares))
+            return min(1.0, self.k * sigma_daily)
         return self.k * sigma_daily * math.sqrt(shares / adv)
 
 

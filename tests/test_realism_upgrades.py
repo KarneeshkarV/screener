@@ -89,7 +89,7 @@ def test_zero_adv_falls_back_safely():
     model = VolumeImpactSlippage(k=0.5)
     zero_adv = model.adverse_fraction("buy", shares=1000.0, adv=0.0, sigma_daily=0.02)
     assert 0.0 < zero_adv <= 1.0
-    assert zero_adv == pytest.approx(min(1.0, 0.5 * 0.02 * (1000.0**0.5)))
+    assert zero_adv == pytest.approx(min(1.0, 0.5 * 0.02))
     assert model.adverse_fraction("buy", shares=0.0, adv=1e6, sigma_daily=0.02) == 0.0
     assert model.adverse_fraction("buy", shares=1000.0, adv=1e6, sigma_daily=0.0) == 0.0
 

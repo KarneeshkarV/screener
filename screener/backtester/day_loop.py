@@ -28,6 +28,10 @@ class FreedSlot:
     state: _SlotState
 
 
+_DELISTING_MIN_MISSING_SESSIONS = 3
+_DELISTING_MIN_CALENDAR_GAP = pd.Timedelta(days=5)
+
+
 def _close_slot_at_day(
     *,
     slot_id: int,
@@ -39,6 +43,7 @@ def _close_slot_at_day(
     slot_states: dict[int, _SlotState | None],
     fill_model: FillModel,
     warnings: list[str] | None = None,
+    remaining_sessions: int | None = None,
 ) -> bool:
     frame_cache = state.frame_cache
     if frame_cache is not None and frame_cache.index_i8 is not None:
@@ -55,6 +60,7 @@ def _close_slot_at_day(
                 slot_states=slot_states,
                 fill_model=fill_model,
                 warnings=warnings,
+                remaining_sessions=remaining_sessions,
             )
         if index_i8[pos] != day.value:
             return False
@@ -72,6 +78,7 @@ def _close_slot_at_day(
                     slot_states=slot_states,
                     fill_model=fill_model,
                     warnings=warnings,
+                    remaining_sessions=remaining_sessions,
                 )
             return False
         loc = bars.index.get_loc(day)
@@ -206,9 +213,15 @@ def _close_ended_slot(
     slot_states: dict[int, _SlotState | None],
     fill_model: FillModel,
     warnings: list[str] | None = None,
+    remaining_sessions: int | None = None,
 ) -> bool:
     if state.entry_idx >= len(bars):
         return False
+    is_delisted = (
+        remaining_sessions >= _DELISTING_MIN_MISSING_SESSIONS
+        if remaining_sessions is not None
+        else (day - bars.index[-1]) >= _DELISTING_MIN_CALENDAR_GAP
+    )
     if portfolio.get_position(state.ticker) is not None:
         _close_at_last_bar(
             state=state,
@@ -217,15 +230,15 @@ def _close_ended_slot(
             cfg=cfg,
             portfolio=portfolio,
             fill_model=fill_model,
-            reason="delisted",
-            exit_day=day,
-            haircut=float(cfg.delisting_haircut),
+            reason="delisted" if is_delisted else "eod",
+            exit_day=day if is_delisted else bars.index[-1],
+            haircut=float(cfg.delisting_haircut) if is_delisted else 0.0,
         )
-        if warnings is not None:
+        if is_delisted and warnings is not None:
             last_label = _bar_label(bars.index[-1], cfg)
             exit_label = _bar_label(day, cfg)
             suffix = (
-                f" with {cfg.delisting_haircut:.0%} haircut"
+                f" with {cfg.delisting_haircut:.2%} haircut"
                 if cfg.delisting_haircut > 0.0
                 else ""
             )
@@ -284,7 +297,9 @@ class DayLoop:
         self.fill_model = fill_model if fill_model is not None else FillModel(cfg)
         self.warnings = warnings
 
-    def process_exits_for_day(self, day: pd.Timestamp) -> list[FreedSlot]:
+    def process_exits_for_day(
+        self, day: pd.Timestamp, *, remaining_sessions: int | None = None
+    ) -> list[FreedSlot]:
         freed: list[FreedSlot] = []
         for slot_id, state in list(self.slot_states.items()):
             if state is None:
@@ -300,6 +315,7 @@ class DayLoop:
                 slot_states=self.slot_states,
                 fill_model=self.fill_model,
                 warnings=self.warnings,
+                remaining_sessions=remaining_sessions,
             ):
                 freed.append(FreedSlot(slot_id=slot_id, state=state))
         return freed
@@ -316,7 +332,9 @@ def run_day_loop(
     day_loop: DayLoop,
     source: CandidateSource,
 ) -> None:
-    for day in days:
+    day_list = list(days)
+    total_days = len(day_list)
+    for idx, day in enumerate(day_list):
         source.before_exits(day)
-        freed = day_loop.process_exits_for_day(day)
+        freed = day_loop.process_exits_for_day(day, remaining_sessions=total_days - idx)
         source.after_exits(day, freed)

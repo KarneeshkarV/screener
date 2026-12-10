@@ -81,8 +81,13 @@ def is_upper_circuit_lock(
     bars: pd.DataFrame,
     idx: int,
     arrays: PriceArrays | None = None,
+    *,
+    market: str = "india",
+    min_gain: float | None = None,
 ) -> bool:
-    if idx <= 0:
+    if market.lower() != "india":
+        return False
+    if idx <= 0 or idx >= len(bars):
         return False
     high_arr = getattr(arrays, "high_arr", None) if arrays is not None else None
     if arrays is not None and high_arr is not None:
@@ -113,7 +118,29 @@ def is_upper_circuit_lock(
         and abs(bar_open - close) <= tol
         and abs(high - close) <= tol
     )
-    return flat and (close / prev_close - 1.0) >= 0.045
+    threshold = 0.0195 if min_gain is None else float(min_gain)
+    return flat and (close / prev_close - 1.0) >= threshold
+
+
+def _causal_trailing_adv(
+    bars: pd.DataFrame,
+    entry_idx: int,
+    arrays: PriceArrays | None = None,
+    window: int = 20,
+) -> float | None:
+    if entry_idx <= 0:
+        return None
+    start = max(0, entry_idx - window)
+    vol_arr = getattr(arrays, "volume_arr", None) if arrays is not None else None
+    if vol_arr is not None:
+        vol = vol_arr[start:entry_idx]
+        valid = vol[np.isfinite(vol) & (vol > 0.0)]
+        return float(valid.mean()) if valid.size else None
+    if "volume" not in bars.columns:
+        return None
+    vol_s = pd.to_numeric(bars["volume"].iloc[start:entry_idx], errors="coerce")
+    valid_s = vol_s[vol_s.notna() & (vol_s > 0.0)]
+    return float(valid_s.mean()) if not valid_s.empty else None
 
 
 def is_limit_opening_fill(
@@ -168,7 +195,7 @@ def _resolve_entry_fill(
         if is_zero_volume_bar(bars, entry_idx, arrays):
             return None, None, "zero-volume entry bar"
         if cfg.block_circuit_lock_buys and is_upper_circuit_lock(
-            bars, entry_idx, arrays
+            bars, entry_idx, arrays, market=cfg.market
         ):
             return None, None, "upper-circuit locked entry bar"
         if arrays is not None:
@@ -181,7 +208,7 @@ def _resolve_entry_fill(
         if is_zero_volume_bar(bars, entry_idx, arrays):
             return None, None, "zero-volume entry bar"
         if cfg.block_circuit_lock_buys and is_upper_circuit_lock(
-            bars, entry_idx, arrays
+            bars, entry_idx, arrays, market=cfg.market
         ):
             return None, None, "upper-circuit locked entry bar"
         if arrays is not None:
@@ -197,7 +224,7 @@ def _resolve_entry_fill(
             if is_zero_volume_bar(bars, limit_bar_idx, arrays):
                 return None, None, "zero-volume entry bar"
             if cfg.block_circuit_lock_buys and is_upper_circuit_lock(
-                bars, limit_bar_idx, arrays
+                bars, limit_bar_idx, arrays, market=cfg.market
             ):
                 return None, None, "upper-circuit locked entry bar"
             low = (
@@ -221,7 +248,9 @@ def _resolve_entry_fill(
         for i in range(signal_idx + 1, end_idx):
             if is_zero_volume_bar(bars, i, arrays):
                 continue
-            if cfg.block_circuit_lock_buys and is_upper_circuit_lock(bars, i, arrays):
+            if cfg.block_circuit_lock_buys and is_upper_circuit_lock(
+                bars, i, arrays, market=cfg.market
+            ):
                 continue
             if arrays is not None:
                 bar_open = float(arrays.open_arr[i])
@@ -433,18 +462,29 @@ class FillModel:
             budget,
             whole_shares=whole_shares,
         )
+        participation_warning: str | None = None
         if self.cfg.max_volume_participation is not None:
-            bar_vol = _bar_volume(bars, entry_idx, arrays)
-            vol_basis = (
-                bar_vol
-                if bar_vol is not None and bar_vol > 0.0
-                else (adv_shares if adv_shares > 0.0 else None)
-            )
+            if self.cfg.entry_order_type == "moc":
+                bar_vol = _bar_volume(bars, entry_idx, arrays)
+                vol_basis = (
+                    bar_vol
+                    if bar_vol is not None and bar_vol > 0.0
+                    else (adv_shares if adv_shares > 0.0 else None)
+                )
+            else:
+                vol_basis = (
+                    adv_shares
+                    if adv_shares > 0.0
+                    else _causal_trailing_adv(bars, entry_idx, arrays)
+                )
             if vol_basis is not None:
                 cap = self.cfg.max_volume_participation * vol_basis
                 if whole_shares:
                     cap = float(math.floor(cap))
-                shares = min(shares, max(cap, 0.0))
+                capped = min(shares, max(cap, 0.0))
+                if shares > 0.0 and capped <= 0.0:
+                    participation_warning = "volume participation cap allows 0 shares"
+                shares = capped
         fill = self._apply_slip(
             entry_ref,
             "buy",
@@ -462,6 +502,8 @@ class FillModel:
             maximum_shares=shares,
             whole_shares=whole_shares,
         )
+        if shares <= 0.0 and participation_warning is not None:
+            return EntryQuote(entry_idx, entry_ref, fill, 0.0, participation_warning)
         return EntryQuote(entry_idx, entry_ref, fill, shares, None)
 
     def entry_quote(
