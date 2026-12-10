@@ -458,12 +458,21 @@ def matched_horizon_scores(
     oos_equity: pd.Series | None = None,
 ) -> tuple[float, float | None]:
     if metric != "total_return":
-        train_avg = (
-            float(np.mean([float(r.best_train.score) for r in results]))
-            if results
-            else 0.0
+        allow_pos_inf = metric in _POS_INF_ELIGIBLE_METRICS
+        if results:
+            scores = [float(r.best_train.score) for r in results]
+            finite_scores = [s for s in scores if math.isfinite(s)]
+            if finite_scores:
+                train_avg = float(np.mean(finite_scores))
+            elif allow_pos_inf and any(math.isinf(s) and s > 0 for s in scores):
+                train_avg = float("inf")
+            else:
+                train_avg = 0.0
+        else:
+            train_avg = 0.0
+        return train_avg, _valid_objective(
+            aggregate_metrics.get(metric), allow_pos_inf=allow_pos_inf
         )
-        return train_avg, _finite_objective(aggregate_metrics.get(metric))
 
     train_rates: list[float] = []
     for item in results:

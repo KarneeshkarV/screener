@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 from screener.backtester.models import BacktestConfig
 
-CACHE_SCHEMA_VERSION = 1
+CACHE_SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS grid_results (

@@ -768,6 +768,95 @@ def test_monotonic_calmar_pos_inf_eligible_and_cached():
     assert loaded["sharpe"] == pytest.approx(2.0)
 
 
+def test_walk_forward_and_research_report_accept_pos_inf_calmar(monkeypatch, tmp_path):
+    fold_idx = 0
+    fold_grids = [
+        [
+            GridSearchResult(
+                params={"hold": 5},
+                score=float("inf"),
+                metrics={"calmar": float("inf"), "sharpe": 4.0},
+                trade_count=3,
+            )
+        ],
+        [
+            GridSearchResult(
+                params={"hold": 5},
+                score=2.0,
+                metrics={"calmar": 2.0, "sharpe": 3.0},
+                trade_count=3,
+            )
+        ],
+    ]
+
+    def fake_grid(*args, **kwargs):
+        nonlocal fold_idx
+        rows = fold_grids[min(fold_idx, len(fold_grids) - 1)]
+        fold_idx += 1
+        return rows
+
+    def fake_roll(cfg_arg, fetcher, *, start_date, end_date):
+        idx = pd.bdate_range(start_date, end_date)
+        eq = pd.Series(
+            float(cfg_arg.initial_capital) * (1.002 ** np.arange(len(idx))),
+            index=idx,
+            dtype=float,
+        )
+        return BacktestResult(
+            config=cfg_arg,
+            trades=[_trade(pnl=100.0, entry_cost=1000.0, entry_date=start_date)],
+            equity_curve=eq,
+            benchmark_curve=eq,
+            metrics={"calmar": float("inf")},
+        )
+
+    monkeypatch.setattr(wf_module, "grid_search", fake_grid)
+    monkeypatch.setattr(wf_module, "run_rolling_backtest", fake_roll)
+    monkeypatch.setattr(rr_module, "grid_search", fake_grid)
+    monkeypatch.setattr(
+        wf_module,
+        "fetch_benchmark",
+        lambda symbol, start, end, fetcher: pd.Series(
+            400.0, index=pd.bdate_range(start, end), dtype=float
+        ),
+    )
+
+    summary = walk_forward_optimize(
+        _cfg(),
+        StubPriceFetcher({}),
+        {"hold": [5]},
+        start_date=date(2024, 1, 1),
+        end_date=date(2024, 3, 20),
+        train_days=20,
+        test_days=25,
+        step_days=25,
+        metric="calmar",
+        trial_db_path=tmp_path / "trials.db",
+    )
+    assert len(summary.windows) == 2
+    assert summary.insufficient_data is False
+    assert summary.overfit_flag is False
+    assert math.isinf(summary.aggregate_metrics["calmar"])
+
+    fold_idx = 0
+    payload = rr_module.run_research_report(
+        _cfg(),
+        StubPriceFetcher({}),
+        {"hold": [5]},
+        start_date=date(2024, 1, 1),
+        end_date=date(2024, 3, 20),
+        train_days=20,
+        test_days=25,
+        step_days=25,
+        metric="calmar",
+        mc_iterations=20,
+        mc_block=5,
+        out_path=tmp_path / "calmar_inf",
+    )
+    assert payload["summary"]["verdict"] == rr_module.PASS_VERDICT
+    assert payload["summary"]["degradation"] == pytest.approx(0.0)
+
+
 def test_rolling_cli_exposes_us_vested_and_india_intraday_cost_models():
     res = CliRunner().invoke(cli, ["backtest-rolling", "--help"])
     assert res.exit_code == 0, res.output

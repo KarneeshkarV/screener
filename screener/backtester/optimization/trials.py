@@ -14,6 +14,7 @@ import numpy as np
 from screener.backtester.models import BacktestConfig
 from screener.backtester.optimization.cache import (
     config_fingerprint,
+    dumps_metrics_json,
     dumps_strict_json,
     universe_membership_identity_from_config,
 )
@@ -213,7 +214,7 @@ def record_trial(
                 status,
                 score_value,
                 sharpe,
-                None if metrics is None else dumps_strict_json(metrics),
+                None if metrics is None else dumps_metrics_json(metrics),
                 error,
                 int(trade_count),
             ),

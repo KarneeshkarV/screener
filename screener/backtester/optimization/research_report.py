@@ -354,7 +354,11 @@ def run_research_report(
         **fundamental_execution_kwargs(fundamental_fetcher),
     )
     stability = compute_parameter_stability(grid_results, parameter_grid, metric=metric)
-    best = _descriptive_grid_best(grid_results, min_trades=min_trades)
+    best = _descriptive_grid_best(
+        grid_results,
+        min_trades=min_trades,
+        allow_pos_inf=metric in ("calmar", "sortino"),
+    )
     best_params: dict[str, Any] = dict(best.params) if best is not None else {}
     descriptive_score = _finite_or_none(best.score) if best is not None else None
     console.print(
