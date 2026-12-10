@@ -438,7 +438,7 @@ def test_partial_exit_run_reports_the_same_exposure_as_one_whole_position(
     assert {t.open_seq for t in scaled.trades} == {1}
     assert {t.entry_date for t in scaled.trades} == {whole.trades[0].entry_date}
 
-    assert scaled.metrics["exposure"] == pytest.approx(6 / 7)
+    assert scaled.metrics["exposure"] == pytest.approx(5 / 7)
     assert scaled.metrics["exposure"] == pytest.approx(whole.metrics["exposure"])
     assert scaled.metrics["exposure"] <= 1.0
 

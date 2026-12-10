@@ -47,6 +47,7 @@ class IndiaDeliveryCosts(BaseModel):
     sebi_turnover_rate: float = 0.000001
     gst_rate: float = 0.18
     ipft_rate: float = 0.000001
+    dp_charge_per_sell: float = 0.0
 
     def side_cost_fraction(self, side: Side, notional: float) -> float:
         brokerage = bps_fraction(self.brokerage_bps)
@@ -56,6 +57,8 @@ class IndiaDeliveryCosts(BaseModel):
         total = brokerage + self.stt_rate + exchange + sebi + gst + self.ipft_rate
         if side == "buy":
             total += self.stamp_duty_rate
+        elif self.dp_charge_per_sell > 0.0 and abs(float(notional)) > 0.0:
+            total += float(self.dp_charge_per_sell) / abs(float(notional))
         return total
 
     def side_cost_breakdown(
@@ -74,8 +77,55 @@ class IndiaDeliveryCosts(BaseModel):
             "sebi": notional * self.sebi_turnover_rate,
             "gst": notional * gst_frac,
             "ipft": notional * self.ipft_rate,
+            "dp_charge": (
+                float(self.dp_charge_per_sell)
+                if side == "sell" and notional > 0.0 and self.dp_charge_per_sell > 0.0
+                else 0.0
+            ),
         }
         return out
+
+
+class IndiaIntradayCosts(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    brokerage_bps: float = 0.0
+    stt_rate: float = 0.00025
+    stamp_duty_rate: float = 0.00003
+    exchange_txn_rate: float = 0.0000297
+    sebi_turnover_rate: float = 0.000001
+    gst_rate: float = 0.18
+    ipft_rate: float = 0.000001
+
+    def side_cost_fraction(self, side: Side, notional: float) -> float:
+        brokerage = bps_fraction(self.brokerage_bps)
+        exchange = self.exchange_txn_rate
+        sebi = self.sebi_turnover_rate
+        gst = self.gst_rate * (brokerage + exchange + sebi)
+        total = brokerage + exchange + sebi + gst + self.ipft_rate
+        if side == "buy":
+            total += self.stamp_duty_rate
+        else:
+            total += self.stt_rate
+        return total
+
+    def side_cost_breakdown(
+        self, side: Side, notional: float, shares: float | None = None
+    ) -> dict[str, float]:
+        notional = abs(float(notional))
+        brokerage_frac = bps_fraction(self.brokerage_bps)
+        gst_frac = self.gst_rate * (
+            brokerage_frac + self.exchange_txn_rate + self.sebi_turnover_rate
+        )
+        return {
+            "brokerage": notional * brokerage_frac,
+            "stt": notional * self.stt_rate if side == "sell" else 0.0,
+            "stamp_duty": notional * self.stamp_duty_rate if side == "buy" else 0.0,
+            "exchange_txn": notional * self.exchange_txn_rate,
+            "sebi": notional * self.sebi_turnover_rate,
+            "gst": notional * gst_frac,
+            "ipft": notional * self.ipft_rate,
+        }
 
 
 class VestedUSCosts(BaseModel):
@@ -115,18 +165,22 @@ def build_cost_model(
     if key == "flat":
         return FlatCommission(bps=float(commission_bps))
     if key == "india":
-        return IndiaDeliveryCosts()
+        return IndiaDeliveryCosts(brokerage_bps=float(commission_bps))
+    if key == "india_intraday":
+        return IndiaIntradayCosts(brokerage_bps=float(commission_bps))
     if key == "us_vested":
         return VestedUSCosts()
     raise ValueError(
-        f"unknown cost_model {name!r}; expected 'flat', 'india' or 'us_vested'"
+        f"unknown cost_model {name!r}; expected 'flat', 'india', 'india_intraday' or 'us_vested'"
     )
 
 
 def cost_model_from_config(cfg: object) -> CostModel:
-    name = getattr(cfg, "cost_model", "flat") or "flat"
+    name = str(getattr(cfg, "cost_model", "flat") or "flat").strip().lower()
     commission_bps = float(getattr(cfg, "commission_bps", 0.0) or 0.0)
-    return build_cost_model(str(name), commission_bps=commission_bps)
+    if name == "india" and bool(getattr(cfg, "intraday_only", False)):
+        name = "india_intraday"
+    return build_cost_model(name, commission_bps=commission_bps)
 
 
 def apply_round_trip_costs(

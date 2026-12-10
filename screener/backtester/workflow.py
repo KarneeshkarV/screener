@@ -174,7 +174,10 @@ def _build_config(
             slippage_bps=float(request.slippage_bps),
             commission_bps=float(request.commission_bps),
             slippage_model=slippage_model,
-            cost_model=cast(Literal["flat", "india", "us_vested"], request.cost_model),
+            cost_model=cast(
+                Literal["flat", "india", "india_intraday", "us_vested"],
+                request.cost_model,
+            ),
             gap_fills=not request.no_gap_fills,
             entry_order_type=cast(Literal["moo", "moc", "limit"], request.entry_order),
             entry_limit_bps=request.entry_limit_bps,

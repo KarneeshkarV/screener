@@ -14,18 +14,31 @@ def risk_adjusted_return(result: BacktestResult) -> float:
     return total / dd
 
 
-def optimization_metrics(result: BacktestResult, n_trials: int = 1) -> dict[str, float]:
+def optimization_metrics(
+    result: BacktestResult,
+    n_trials: int = 1,
+    *,
+    sr_trial_std_annual: float | None = None,
+) -> dict[str, float]:
     values = dict(result.metrics)
     if "hit_rate" in values:
         values.setdefault("win_rate", float(values["hit_rate"]))
     values.setdefault("risk_adjusted_return", risk_adjusted_return(result))
     values.setdefault("trade_count", float(position_count(result.trades)))
     if n_trials > 1 and not result.equity_curve.empty:
-        values["dsr"] = deflated_sharpe(
-            result.equity_curve,
-            n_trials=n_trials,
-            rf=float(result.config.risk_free_rate),
-        )
+        if sr_trial_std_annual is not None:
+            values["dsr"] = deflated_sharpe(
+                result.equity_curve,
+                n_trials=n_trials,
+                sr_trial_std_annual=sr_trial_std_annual,
+                rf=float(result.config.risk_free_rate),
+            )
+        else:
+            values["dsr"] = deflated_sharpe(
+                result.equity_curve,
+                n_trials=n_trials,
+                rf=float(result.config.risk_free_rate),
+            )
         values["dsr_trials"] = float(n_trials)
     return values
 

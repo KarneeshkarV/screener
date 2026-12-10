@@ -432,8 +432,13 @@ def _exposure(
     entries = pd.DatetimeIndex(entry_stamps)
     exits = pd.DatetimeIndex(exit_stamps)
     starts = equity_index.searchsorted(entries, side="left")
-    stops = equity_index.searchsorted(exits, side="right")
-    valid = (starts < len(equity_index)) & (stops > 0)
+    stops = equity_index.searchsorted(exits, side="left")
+    same_bar = entries == exits
+    if np.any(same_bar):
+        stops = np.where(
+            same_bar, equity_index.searchsorted(exits, side="right"), stops
+        )
+    valid = (starts < len(equity_index)) & (stops > starts)
     np.add.at(changes, starts[valid], 1)
     np.add.at(changes, np.minimum(stops[valid], len(equity_index)), -1)
     open_count = np.cumsum(changes[:-1])
@@ -450,7 +455,7 @@ def _sortino(
     excess = daily - rf / periods_per_year
     downside_dev = float(np.sqrt(np.mean(np.minimum(excess, 0.0) ** 2)))
     if downside_dev == 0:
-        return 0.0
+        return float("inf") if float(excess.mean()) > 0.0 else 0.0
     return float(excess.mean() / downside_dev * np.sqrt(periods_per_year))
 
 
@@ -459,7 +464,7 @@ def _calmar(equity: pd.Series, periods_per_year: int = TRADING_DAYS_PER_YEAR) ->
         return 0.0
     mdd = _max_drawdown(equity)
     if mdd >= 0:
-        return 0.0
+        return float("inf") if _cagr(equity, periods_per_year) > 0.0 else 0.0
     return float(_cagr(equity, periods_per_year) / abs(mdd))
 
 

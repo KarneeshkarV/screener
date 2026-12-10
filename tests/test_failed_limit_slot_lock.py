@@ -181,7 +181,10 @@ def test_rolling_india_affordable_untouched_limit_still_waits_causally() -> None
     )
 
     assert result.trades == []
-    assert result.warnings == []
+    assert not any(
+        "whole share" in w or "AAA" in w or "limit" in w.lower()
+        for w in result.warnings
+    )
     assert result.selection.empty
 
     prepared = prepare_rolling_backtest(

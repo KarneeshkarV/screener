@@ -317,21 +317,15 @@ def _opt_commission_bps(mode: str) -> OptionDecorator:
 
 
 def _opt_cost_model(mode: str) -> OptionDecorator:
-    if mode == "historical":
-        choices = ["flat", "india", "us_vested"]
-        help_text = (
-            "Statutory fee model. 'flat' applies --commission-bps on every fill "
-            "(legacy). 'india' applies NSE equity delivery fees (STT, stamp duty, "
-            "exchange, SEBI, GST, IPFT). 'us_vested' applies the Vested/DriveWealth "
-            "US equity fee stack (brokerage cap, SEC Section 31, FINRA TAF)."
-        )
-    else:
-        choices = ["flat", "india"]
-        help_text = (
-            "Statutory fee model. 'flat' applies --commission-bps on every fill "
-            "(legacy). 'india' applies NSE equity delivery fees (STT, stamp duty, "
-            "exchange, SEBI, GST, IPFT)."
-        )
+    choices = ["flat", "india", "india_intraday", "us_vested"]
+    help_text = (
+        "Statutory fee model. 'flat' applies --commission-bps on every fill "
+        "(legacy). 'india' applies NSE equity delivery fees (STT, stamp duty, "
+        "exchange, SEBI, GST, IPFT). 'india_intraday' applies NSE equity "
+        "intraday fees (sell-only 0.025% STT, buy-only 0.003% stamp duty). "
+        "'us_vested' applies the Vested/DriveWealth US equity fee stack "
+        "(brokerage cap, SEC Section 31, FINRA TAF)."
+    )
     return click.option(
         "--cost-model",
         type=click.Choice(choices),

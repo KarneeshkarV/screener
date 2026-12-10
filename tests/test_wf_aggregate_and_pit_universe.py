@@ -129,11 +129,14 @@ def test_walk_forward_dsr_metric_uses_real_trial_count(monkeypatch, tmp_path):
 
     assert len(summary.windows) >= 2
     assert summary.evidence["missing_eligible_folds"] == 0
+    expected_trials = 4 * len(summary.windows)
     assert "dsr" in summary.aggregate_metrics
-    assert summary.aggregate_metrics["dsr_trials"] == pytest.approx(4.0)
+    assert summary.aggregate_metrics["dsr_trials"] == pytest.approx(
+        float(expected_trials)
+    )
     assert math.isfinite(summary.aggregate_metrics["dsr"])
     assert summary.evidence["oos_objective_finite"] is True
-    assert summary.evidence["aggregate_dsr_trials"] == 4
+    assert summary.evidence["aggregate_dsr_trials"] == expected_trials
     assert summary.insufficient_data is False
 
 

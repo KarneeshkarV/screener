@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -99,9 +100,12 @@ def generate_walk_forward_windows(
     train_days: int,
     test_days: int,
     step_days: int | None = None,
+    embargo_days: int = 0,
 ) -> list[WalkForwardWindow]:
     if train_days <= 0 or test_days <= 0:
         raise ValueError("train_days and test_days must be positive")
+    if embargo_days < 0:
+        raise ValueError("embargo_days must be non-negative")
     if step_days is None:
         step = test_days
     else:
@@ -114,7 +118,7 @@ def generate_walk_forward_windows(
     while True:
         train_start = cursor
         train_end = train_start + pd.Timedelta(days=train_days - 1)
-        test_start = train_end + pd.Timedelta(days=1)
+        test_start = train_end + pd.Timedelta(days=1 + embargo_days)
         test_end = test_start + pd.Timedelta(days=test_days - 1)
         if test_end > final:
             break
@@ -163,16 +167,22 @@ def evidence_trade_floor(min_trades: int) -> int:
     return max(1, int(min_trades))
 
 
+def _finite_objective(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def train_result_eligible(result: GridSearchResult, *, min_trades: int = 1) -> bool:
     if result.error is not None:
         return False
     if int(result.trade_count) < evidence_trade_floor(min_trades):
         return False
-    try:
-        score = float(result.score)
-    except (TypeError, ValueError):
-        return False
-    return bool(math.isfinite(score))
+    return _finite_objective(result.score) is not None
 
 
 def oos_evidence_adequate(
@@ -190,7 +200,7 @@ def oos_evidence_adequate(
         return False
     if trade_count < evidence_trade_floor(min_trades):
         return False
-    if oos_objective is None or not math.isfinite(float(oos_objective)):
+    if _finite_objective(oos_objective) is None:
         return False
     if equity is None or equity.empty:
         return False
@@ -362,19 +372,119 @@ def _aggregate_trial_count(
     n_combos: int,
     n_trials_effective: int | None,
 ) -> int:
+    fallback_per_fold = (
+        max(int(n_trials_effective), 1)
+        if n_trials_effective is not None
+        else max(int(n_combos), 1)
+    )
+    if not results:
+        return fallback_per_fold
+    fold_counts: list[int] = []
+    any_multi = fallback_per_fold >= 2
     for result in results:
         recorded = result.best_train.metrics.get("dsr_trials")
-        if recorded is None:
-            continue
-        try:
-            value = float(recorded)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(value) and value >= 2:
-            return int(round(value))
-    if n_trials_effective is not None:
-        return max(int(n_trials_effective), 1)
-    return max(int(n_combos), 1)
+        parsed: int | None = None
+        if recorded is not None:
+            try:
+                value = float(recorded)
+            except (TypeError, ValueError):
+                value = float("nan")
+            if math.isfinite(value) and value >= 1:
+                parsed = int(round(value))
+        if parsed is not None:
+            if parsed >= 2:
+                any_multi = True
+            fold_counts.append(parsed)
+        else:
+            fold_counts.append(fallback_per_fold)
+    if not any_multi:
+        return 1
+    return max(sum(fold_counts), 1)
+
+
+def _empirical_sr_trial_std(fold_sharpes: Sequence[Sequence[float]]) -> float | None:
+    ss_within = 0.0
+    dof = 0
+    all_sharpes: list[float] = []
+    for sharpes in fold_sharpes:
+        finite = [float(s) for s in sharpes if math.isfinite(float(s))]
+        all_sharpes.extend(finite)
+        if len(finite) >= 2:
+            arr = np.asarray(finite, dtype=float)
+            mean = float(arr.mean())
+            ss_within += float(np.sum((arr - mean) ** 2))
+            dof += len(finite) - 1
+    if dof >= 1:
+        std = math.sqrt(ss_within / dof)
+        return std if math.isfinite(std) else None
+    if len(all_sharpes) >= 2:
+        std = float(np.std(all_sharpes, ddof=1))
+        return std if math.isfinite(std) else None
+    return None
+
+
+def _annualize_total_return(total_return: float, bars: int) -> float:
+    if not math.isfinite(total_return):
+        return total_return
+    if total_return <= -1.0:
+        return -1.0
+    years = max(bars / 252.0, 1e-9)
+    try:
+        return float((1.0 + total_return) ** (1.0 / years) - 1.0)
+    except OverflowError:
+        return float("inf") if total_return > 0.0 else -1.0
+
+
+def matched_horizon_scores(
+    results: Sequence[WalkForwardResult],
+    aggregate_metrics: Mapping[str, float],
+    *,
+    metric: str,
+    oos_equity: pd.Series | None = None,
+) -> tuple[float, float | None]:
+    if metric != "total_return":
+        train_avg = (
+            float(np.mean([float(r.best_train.score) for r in results]))
+            if results
+            else 0.0
+        )
+        return train_avg, _finite_objective(aggregate_metrics.get(metric))
+
+    train_rates: list[float] = []
+    for item in results:
+        cagr = _finite_objective(item.best_train.metrics.get("cagr"))
+        if cagr is not None:
+            train_rates.append(cagr)
+        else:
+            bars = max(
+                len(pd.bdate_range(item.window.train_start, item.window.train_end)) - 1,
+                1,
+            )
+            train_rates.append(
+                _annualize_total_return(float(item.best_train.score), bars)
+            )
+    train_avg = float(np.mean(train_rates)) if train_rates else 0.0
+
+    oos_cagr = _finite_objective(aggregate_metrics.get("cagr"))
+    if oos_cagr is None:
+        oos_total = _finite_objective(aggregate_metrics.get("total_return"))
+        if oos_total is not None:
+            if oos_equity is not None and len(oos_equity) >= 2:
+                oos_bars = len(oos_equity) - 1
+            else:
+                oos_bars = max(
+                    sum(
+                        max(
+                            len(pd.bdate_range(r.window.test_start, r.window.test_end))
+                            - 1,
+                            1,
+                        )
+                        for r in results
+                    ),
+                    1,
+                )
+            oos_cagr = _annualize_total_return(oos_total, oos_bars)
+    return train_avg, oos_cagr
 
 
 def _sum_fold_fee_metrics(
@@ -408,6 +518,7 @@ def walk_forward_optimize(
     train_days: int,
     test_days: int,
     step_days: int | None = None,
+    embargo_days: int = 0,
     metric: str = "sharpe",
     min_trades: int = 1,
     max_workers: int | None = None,
@@ -429,6 +540,7 @@ def walk_forward_optimize(
         train_days=train_days,
         test_days=test_days,
         step_days=step_days,
+        embargo_days=embargo_days,
     )
     if len(windows) > 1 and len(set(parameter_grid.get("risk_free_rate", []))) > 1:
         raise RiskFreeHurdleAmbiguity(
@@ -437,7 +549,7 @@ def walk_forward_optimize(
             "use a constant hurdle"
         )
     results: list[WalkForwardResult] = []
-    train_scores: list[float] = []
+    fold_trial_sharpes: list[list[float]] = []
     selected_hurdles: set[float] = set()
     oos_trades: list[Trade] = []
     equity_pieces: list[pd.Series] = []
@@ -445,12 +557,24 @@ def walk_forward_optimize(
     skipped_fold_details: list[dict[str, Any]] = []
     initial_capital = float(cfg.initial_capital)
     capital = initial_capital
+    ruined = False
     last_equity_ts: pd.Timestamp | None = None
     oos_anchor: dict[str, Any] | None = None
     calendar = _session_calendar(fetcher, cfg, start_date, end_date)
     n_combos = len(parameter_combinations(parameter_grid))
 
     for idx, window in enumerate(windows):
+        if capital <= 0.0:
+            ruined = True
+            last_equity_ts = _append_idle_range(
+                equity_pieces,
+                calendar=calendar,
+                start=pd.Timestamp(window.test_start),
+                end=pd.Timestamp(windows[-1].test_end),
+                after=last_equity_ts,
+                capital=0.0,
+            )
+            break
         window_cache = None
         if cache_path:
             base = Path(cache_path)
@@ -476,6 +600,15 @@ def walk_forward_optimize(
             n_trials_effective=n_trials_effective,
             **fundamental_execution_kwargs(fundamental_fetcher),
         )
+        fold_sharpes = [
+            float(row.metrics["sharpe"])
+            for row in ranked
+            if row.error is None
+            and "sharpe" in row.metrics
+            and math.isfinite(float(row.metrics["sharpe"]))
+        ]
+        if fold_sharpes:
+            fold_trial_sharpes.append(fold_sharpes)
         best = next(
             (
                 row
@@ -585,7 +718,12 @@ def walk_forward_optimize(
                 )
             equity_pieces.append(fold_equity)
             last_equity_ts = pd.Timestamp(fold_equity.index[-1])
-            capital = float(fold_equity.iloc[-1])
+            raw_end_capital = float(fold_equity.iloc[-1])
+            if not math.isfinite(raw_end_capital) or raw_end_capital <= 0.0:
+                capital = 0.0
+                ruined = True
+            else:
+                capital = raw_end_capital
             last_equity_ts = _append_idle_range(
                 equity_pieces,
                 calendar=calendar,
@@ -606,7 +744,6 @@ def walk_forward_optimize(
                 test_trade_count=count,
             )
         )
-        train_scores.append(float(best.score))
 
     combined_equity = _combine_equity_pieces(equity_pieces)
     if windows and not combined_equity.empty:
@@ -651,6 +788,7 @@ def walk_forward_optimize(
         n_combos=n_combos,
         n_trials_effective=n_trials_effective,
     )
+    sr_trial_std = _empirical_sr_trial_std(fold_trial_sharpes)
 
     aggregate_hurdle = next(iter(selected_hurdles), float(cfg.risk_free_rate))
     if not combined_equity.empty:
@@ -680,28 +818,26 @@ def walk_forward_optimize(
                 metrics=combined_metrics,
             ),
             n_trials=aggregate_trials,
+            sr_trial_std_annual=sr_trial_std,
         )
     else:
         aggregate = {}
 
     params = [result.best_train.params for result in results]
     stability = _parameter_stability(params)
-    train_avg = float(np.mean(train_scores)) if train_scores else 0.0
-    oos_objective_raw = aggregate.get(metric)
-    try:
-        oos_objective = (
-            float(oos_objective_raw) if oos_objective_raw is not None else None
-        )
-    except (TypeError, ValueError):
-        oos_objective = None
-    if oos_objective is not None and not math.isfinite(oos_objective):
-        oos_objective = None
-    if train_avg > 0 and oos_objective is not None:
-        ratio = train_avg / oos_objective if abs(oos_objective) >= 1e-9 else 1.0 / 1e-9
+    oos_objective = _finite_objective(aggregate.get(metric))
+    train_cmp, oos_cmp = matched_horizon_scores(
+        results,
+        aggregate,
+        metric=metric,
+        oos_equity=combined_equity if not combined_equity.empty else None,
+    )
+    if train_cmp > 0 and oos_cmp is not None:
+        ratio = train_cmp / oos_cmp if abs(oos_cmp) >= 1e-9 else 1.0 / 1e-9
     else:
         ratio = 0.0
-    overfit = train_avg > 0 and (
-        ratio >= overfit_ratio or (oos_objective is not None and oos_objective <= 0)
+    overfit = train_cmp > 0 and (
+        ratio >= overfit_ratio or (oos_cmp is not None and oos_cmp <= 0)
     )
 
     adequate = oos_evidence_adequate(
@@ -740,11 +876,14 @@ def walk_forward_optimize(
         "capital_policy": CAPITAL_POLICY,
         "aggregate_risk_free_rate": aggregate_hurdle,
         "aggregate_dsr_trials": aggregate_trials if aggregate_trials > 1 else None,
+        "aggregate_sr_trial_std_annual": sr_trial_std,
         "risk_free_policy": "selected_constant_hurdle_reject_varying_folds",
         "window_length_unit": WINDOW_LENGTH_UNIT,
         "train_days": train_days,
         "test_days": test_days,
         "step_days": step_days if step_days is not None else test_days,
+        "embargo_days": embargo_days,
+        "ruined": ruined,
         "interval": SUPPORTED_INTERVAL,
         "oos_anchor": oos_anchor,
         "exposure_unavailable_reason": exposure_reason,

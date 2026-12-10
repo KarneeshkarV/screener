@@ -120,9 +120,9 @@ def test_calmar_matches_empyrical_oracle():
     assert abs(screener - emp) < 1e-9, f"_calmar {screener} != empyrical {emp}"
 
 
-def test_calmar_returns_zero_when_no_drawdown():
+def test_calmar_returns_inf_when_no_drawdown():
     equity = pd.Series(np.linspace(100.0, 200.0, 252))
-    assert _calmar(equity) == 0.0
+    assert _calmar(equity) == float("inf")
 
 
 def test_bar_returns_pct_change_golden():

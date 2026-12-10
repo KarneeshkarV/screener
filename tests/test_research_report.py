@@ -1543,8 +1543,14 @@ def test_train_test_ratio_uses_aggregate_oos_metric(monkeypatch, growth):
         metric="total_return",
         min_trades=1,
     )
-    oos = float(summary.aggregate_metrics["total_return"])
-    assert summary.train_test_score_ratio == pytest.approx(2.0 / oos)
+    train_cmp, oos_cmp = wf_mod.matched_horizon_scores(
+        summary.windows,
+        summary.aggregate_metrics,
+        metric="total_return",
+        oos_equity=summary.oos_equity,
+    )
+    assert oos_cmp is not None
+    assert summary.train_test_score_ratio == pytest.approx(train_cmp / oos_cmp)
     assert summary.overfit_flag is True
 
 

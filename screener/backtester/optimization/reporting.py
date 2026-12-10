@@ -266,7 +266,9 @@ def write_html_report(
     title: str = "Optimization Report",
     disclaimer: str | None = None,
 ) -> None:
-    payload = html_lib.escape(json.dumps(data, indent=2, default=_json_default))
+    payload = html_lib.escape(
+        json.dumps(_json_safe(data), indent=2, default=_json_default, allow_nan=False)
+    )
     warning = (
         f'<section class="panel">{_callout(disclaimer)}</section>\n'
         if disclaimer
@@ -420,7 +422,11 @@ def write_research_html_report(data: Mapping[str, Any], path: Path | str) -> Non
             colors=signed_colors(combo_scores),
             labels=True,
         )
-        scores = [float(v) for v in combo_scores if isinstance(v, int | float)]
+        scores = [
+            float(v)
+            for v in combo_scores
+            if isinstance(v, int | float) and math.isfinite(float(v))
+        ]
         if scores and min(scores) < 0:
             grid_option["xAxis"]["min"] = round(min(scores) * 1.4, 3)
         grid_chart = chart_html(

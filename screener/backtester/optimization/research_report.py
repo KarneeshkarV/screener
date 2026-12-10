@@ -40,6 +40,7 @@ from screener.backtester.optimization.walk_forward import (
     OOS_EVIDENCE_CRITERIA,
     WINDOW_LENGTH_UNIT,
     holding_period_fold_warnings,
+    matched_horizon_scores,
     require_daily_walk_forward_scope,
     train_result_eligible,
     walk_forward_optimize,
@@ -257,6 +258,7 @@ def run_research_report(
     train_days: int = 252,
     test_days: int = 63,
     step_days: int | None = 63,
+    embargo_days: int = 0,
     metric: str = "sharpe",
     min_trades: int = 1,
     max_workers: int | None = 1,
@@ -359,6 +361,7 @@ def run_research_report(
         train_days=train_days,
         test_days=test_days,
         step_days=step_days,
+        embargo_days=embargo_days,
         metric=metric,
         min_trades=min_trades,
         max_workers=max_workers,
@@ -374,11 +377,18 @@ def run_research_report(
             sum(w.best_train.score for w in walk_forward.windows)
             / len(walk_forward.windows)
         )
+        is_cmp, oos_cmp = matched_horizon_scores(
+            walk_forward.windows,
+            walk_forward.aggregate_metrics,
+            metric=metric,
+            oos_equity=walk_forward.oos_equity,
+        )
     else:
         is_from_wf = float("nan")
+        is_cmp, oos_cmp = float("nan"), oos_metric
     degradation = (
-        _degradation_ratio(is_from_wf, oos_metric)
-        if math.isfinite(is_from_wf) and oos_metric is not None
+        _degradation_ratio(is_cmp, oos_cmp)
+        if math.isfinite(is_cmp) and oos_cmp is not None
         else 1.0
     )
     console.print(
@@ -505,6 +515,7 @@ def run_research_report(
             "train_days": train_days,
             "test_days": test_days,
             "step_days": step_days if step_days is not None else test_days,
+            "embargo_days": embargo_days,
             "window_length_unit": WINDOW_LENGTH_UNIT,
             "fold_boundary_policy": FOLD_BOUNDARY_POLICY,
             "capital_policy": CAPITAL_POLICY,

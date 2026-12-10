@@ -372,6 +372,7 @@ def _common_options(fn: Callable[P, R]) -> Callable[P, R]:
             type=click.Choice(
                 [
                     "sharpe",
+                    "sortino",
                     "profit_factor",
                     "risk_adjusted_return",
                     "calmar",
@@ -540,7 +541,16 @@ def optimize_grid(**kwargs) -> None:
     default=None,
     help="Step between folds in calendar days (default: test-days).",
 )
-def optimize_walk_forward(train_days, test_days, step_days, **kwargs) -> None:
+@click.option(
+    "--embargo-days",
+    type=int,
+    default=0,
+    show_default=True,
+    help="Gap in calendar days between train_end and test_start.",
+)
+def optimize_walk_forward(
+    train_days, test_days, step_days, embargo_days, **kwargs
+) -> None:
     """Run rolling train/test walk-forward optimization.
 
     Daily interval only. Train/test/step lengths are calendar days.
@@ -591,6 +601,7 @@ def optimize_walk_forward(train_days, test_days, step_days, **kwargs) -> None:
             train_days=train_days,
             test_days=test_days,
             step_days=step_days,
+            embargo_days=embargo_days,
         )
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -609,6 +620,7 @@ def optimize_walk_forward(train_days, test_days, step_days, **kwargs) -> None:
         train_days=train_days,
         test_days=test_days,
         step_days=step_days,
+        embargo_days=embargo_days,
         metric=kwargs["metric"],
         min_trades=kwargs["min_trades"],
         max_workers=kwargs["workers"],
@@ -710,11 +722,31 @@ def _load_trades(path: Path) -> list[Trade]:
     return trades
 
 
+def _infer_json_slot_count(path: Path) -> int | None:
+    if path.suffix.lower() != ".json":
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    config = data.get("config")
+    if isinstance(config, dict) and config.get("top") is not None:
+        try:
+            top = _opt_int(config.get("top"), 0)
+            return top if top > 0 else None
+        except ValueError:
+            return None
+    return None
+
+
 _VALIDATE_FLAG_FOR_FIELD = {
     "iterations": "--iterations",
     "seed": "--seed",
     "initial_capital": "--initial-capital",
     "ruin_threshold": "--ruin-threshold",
+    "slot_count": "--slot-count",
 }
 
 
@@ -737,9 +769,23 @@ def _validate_flag_message(error: ValueError) -> str:
 @click.option("--seed", type=int, default=42, show_default=True)
 @click.option("--initial-capital", type=float, default=100_000.0, show_default=True)
 @click.option("--ruin-threshold", type=float, default=0.5, show_default=True)
+@click.option(
+    "--slot-count",
+    "--slots",
+    "slot_count",
+    type=int,
+    default=None,
+    help="Concurrent portfolio slots for return weighting; defaults to entry_cost / initial_capital.",
+)
 @click.option("--json", "json_path", type=click.Path(path_type=Path), default=None)
 def optimize_validate(
-    trades_path, iterations, seed, initial_capital, ruin_threshold, json_path
+    trades_path,
+    iterations,
+    seed,
+    initial_capital,
+    ruin_threshold,
+    slot_count,
+    json_path,
 ) -> None:
     """Run Monte Carlo stress testing on an existing trade ledger."""
     from rich.console import Console
@@ -751,17 +797,25 @@ def optimize_validate(
             seed=seed,
             initial_capital=float(initial_capital),
             ruin_threshold=float(ruin_threshold),
+            slot_count=slot_count,
         )
     except ValueError as exc:
         raise click.UsageError(_validate_flag_message(exc)) from exc
 
     try:
+        trades = _load_trades(trades_path)
+        resolved_slots = (
+            slot_count
+            if slot_count is not None
+            else _infer_json_slot_count(trades_path)
+        )
         result = simulate_monte_carlo(
-            _load_trades(trades_path),
+            trades,
             iterations=iterations,
             seed=seed,
             initial_capital=initial_capital,
             ruin_threshold=ruin_threshold,
+            slot_count=resolved_slots,
         )
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -905,6 +959,13 @@ def _resolve_universe_tickers(
     show_default=True,
     help="Step between folds in calendar days.",
 )
+@click.option(
+    "--embargo-days",
+    type=int,
+    default=0,
+    show_default=True,
+    help="Gap in calendar days between train_end and test_start.",
+)
 @click.option("--mc-iterations", type=int, default=1000, show_default=True)
 @click.option("--mc-seed", type=int, default=42, show_default=True)
 @click.option("--mc-block", type=int, default=20, show_default=True)
@@ -923,6 +984,7 @@ def research_report(
     train_days: int,
     test_days: int,
     step_days: int,
+    embargo_days: int,
     mc_iterations: int,
     mc_seed: int,
     mc_block: int,
@@ -1102,6 +1164,7 @@ def research_report(
             train_days=train_days,
             test_days=test_days,
             step_days=step_days,
+            embargo_days=embargo_days,
         )
         validate_equity_monte_carlo_flags(
             iterations=int(mc_iterations),
@@ -1121,6 +1184,7 @@ def research_report(
         train_days=train_days,
         test_days=test_days,
         step_days=step_days,
+        embargo_days=embargo_days,
         metric=kwargs["metric"],
         min_trades=kwargs["min_trades"],
         max_workers=kwargs["workers"],
