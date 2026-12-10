@@ -310,6 +310,7 @@ def test_delayed_limit_fill_on_rebalance_day_is_not_liquidated_on_entry_bar():
             rank_universe_size=1,
             entry_order_type="limit",
             entry_limit_bps=500.0,
+            entry_limit_ttl_bars=None,
         ),
         data=data,
     )

@@ -63,7 +63,7 @@ from screener.backtester.signal_panel import (
 from screener.backtester.sizing import (
     entry_budget_for,
     marked_portfolio_equity,
-    sizing_allows_slot_growth,
+    sizing_needs_marked_equity,
 )
 
 _PREPARED_CONFIG_FIELDS = PRICE_PANEL_CONFIG_FIELDS | SIGNAL_PANEL_CONFIG_FIELDS
@@ -260,10 +260,12 @@ class _DailyRankingSource:
         if not free_slots:
             return
 
-        grows_slots = sizing_allows_slot_growth(cfg.sizing_rule)
+        needs_marked = sizing_needs_marked_equity(
+            cfg.sizing_rule, portfolio.compounding
+        )
         current_equity = (
             marked_portfolio_equity(portfolio, self.bars_by_tv, day)
-            if grows_slots
+            if needs_marked
             else None
         )
 
@@ -334,6 +336,8 @@ class _DailyRankingSource:
                     current_equity=current_equity,
                     free_slots=total_free_slots,
                     series_cache=self.caches.frame(ticker, bars).sizing_series,
+                    warnings=self.warnings,
+                    ticker=ticker,
                 )
                 if entry_budget <= 0:
                     continue
@@ -545,7 +549,7 @@ def run_prepared_rolling_backtest(
         )
 
     assert prepared.candidate_matrices is not None
-    book = open_book(cfg)
+    book = open_book(cfg, warnings=warnings)
 
     source = _DailyRankingSource(
         candidate_matrices=prepared.candidate_matrices,

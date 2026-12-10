@@ -169,6 +169,7 @@ def test_rolling_india_affordable_untouched_limit_still_waits_causally() -> None
         initial_capital=1_000.0,
         entry_order_type="limit",
         entry_limit_bps=1200.0,
+        entry_limit_ttl_bars=None,
         min_price=0.0,
         min_avg_dollar_volume=0.0,
     )
@@ -258,6 +259,7 @@ def test_rolling_india_limit_becomes_unaffordable_at_fill_frees_slot() -> None:
         sizing_rule="equal_slot",
         entry_order_type="limit",
         entry_limit_bps=500.0,
+        entry_limit_ttl_bars=None,
         min_price=0.0,
         min_avg_dollar_volume=0.0,
     )
@@ -478,6 +480,7 @@ def test_historical_india_limit_triggered_reserve_failure_demotes_to_back() -> N
         reserve_multiple=3,
         entry_order_type="limit",
         entry_limit_bps=500.0,
+        entry_limit_ttl_bars=None,
         min_price=0.0,
         min_avg_dollar_volume=0.0,
     )
@@ -517,6 +520,7 @@ def test_fill_pending_entries_drops_failed_triggered_limit_but_keeps_untouched()
         initial_capital=30_000.0,
         entry_order_type="limit",
         entry_limit_bps=500.0,
+        entry_limit_ttl_bars=None,
         min_price=0.0,
         min_avg_dollar_volume=0.0,
     )
@@ -634,6 +638,7 @@ def test_fill_pending_entries_drops_triggered_limit_with_non_finite_open() -> No
         initial_capital=30_000.0,
         entry_order_type="limit",
         entry_limit_bps=500.0,
+        entry_limit_ttl_bars=None,
         min_price=0.0,
         min_avg_dollar_volume=0.0,
     )

@@ -53,7 +53,7 @@ from screener.backtester.portfolio import (
 from screener.backtester.sizing import (
     entry_budget_for,
     marked_portfolio_equity,
-    sizing_allows_slot_growth,
+    sizing_needs_marked_equity,
 )
 from screener.backtester.warmup import _warmup_days_for_interval
 from screener.options.backtest import merge_referenced_options
@@ -262,14 +262,24 @@ class _ReserveRotationSource:
                     self.reserve_queue.append(reserve)
 
     def before_exits(self, day: pd.Timestamp) -> None:
+        self._fill_pending(day, at_close=False)
+
+    def after_exits(self, day: pd.Timestamp, freed_slots: list[FreedSlot]) -> None:
         cfg = self.cfg
         portfolio = self.portfolio
-        grows_slots = sizing_allows_slot_growth(cfg.sizing_rule)
-        self._fill_pending(day, at_close=False)
+        self._fill_pending(day, at_close=True)
+        needs_marked = sizing_needs_marked_equity(
+            cfg.sizing_rule, portfolio.compounding
+        )
         if self.pending_reentry:
-            current_equity = (
-                marked_portfolio_equity(portfolio, self.bars_by_tv, day)
-                if grows_slots
+            reentry_equity = (
+                marked_portfolio_equity(
+                    portfolio,
+                    self.bars_by_tv,
+                    day,
+                    inclusive=(cfg.entry_order_type == "moc"),
+                )
+                if needs_marked
                 else None
             )
             pending = list(self.pending_reentry.items())
@@ -296,9 +306,11 @@ class _ReserveRotationSource:
                     portfolio,
                     slot_frame,
                     reentry_signal_idx,
-                    current_equity=current_equity,
+                    current_equity=reentry_equity,
                     free_slots=total_pending,
                     series_cache=self.caches.frame(ticker, slot_frame).sizing_series,
+                    warnings=self.warnings,
+                    ticker=ticker,
                 )
                 if entry_budget <= 0:
                     continue
@@ -311,10 +323,6 @@ class _ReserveRotationSource:
                 self._reentry_orders.add(slot_id)
                 del self.pending_reentry[slot_id]
 
-    def after_exits(self, day: pd.Timestamp, freed_slots: list[FreedSlot]) -> None:
-        cfg = self.cfg
-        portfolio = self.portfolio
-        self._fill_pending(day, at_close=True)
         freed: list[int] = []
         held_for_reentry: set[int] = set()
         for freed_slot in freed_slots:
@@ -335,10 +343,9 @@ class _ReserveRotationSource:
         if not cfg.reinvest or not freed:
             return
 
-        grows_slots = sizing_allows_slot_growth(cfg.sizing_rule)
         current_equity = (
             marked_portfolio_equity(portfolio, self.bars_by_tv, day)
-            if grows_slots
+            if needs_marked
             else None
         )
         refillable = [s for s in freed if s not in held_for_reentry]
@@ -387,6 +394,8 @@ class _ReserveRotationSource:
                     current_equity=current_equity,
                     free_slots=total_refillable,
                     series_cache=self.caches.frame(ticker, reserve_bars).sizing_series,
+                    warnings=self.warnings,
+                    ticker=ticker,
                 )
                 if entry_budget <= 0:
                     rejected.add(ticker)
@@ -487,10 +496,10 @@ def _run_event_driven_sim(
     reentries_left: dict[int, int] = {}
     pending_reentry: dict[int, str] = {}
     pending_entry_orders: dict[int, PendingEntryOrder] = {}
-    grows_slots = sizing_allows_slot_growth(cfg.sizing_rule)
+    needs_marked = sizing_needs_marked_equity(cfg.sizing_rule, portfolio.compounding)
     initial_equity = (
         marked_portfolio_equity(portfolio, bars_by_tv, as_of_ts)
-        if grows_slots
+        if needs_marked
         else None
     )
     total_active_slots = len(actives_df)
@@ -517,6 +526,8 @@ def _run_event_driven_sim(
             current_equity=initial_equity,
             free_slots=total_active_slots,
             series_cache=caches.frame(ticker, bars).sizing_series,
+            warnings=warnings,
+            ticker=ticker,
         )
         slot_states[slot_id] = None
         if entry_budget > 0:
@@ -564,6 +575,7 @@ def _run_event_driven_sim(
         slot_states=slot_states,
         slot_bars=slot_bars,
         fill_model=fill_model,
+        warnings=warnings,
     )
 
     source = _ReserveRotationSource(
@@ -630,6 +642,7 @@ def _rolling_only_gate_warnings(cfg: BacktestConfig) -> list[str]:
         for name, active in (
             ("regime_filter", bool(cfg.regime_filter)),
             ("earnings_blackout_days", cfg.earnings_blackout_days is not None),
+            ("fundamentals_provider", cfg.fundamentals_provider is not None),
             ("sector_neutral", cfg.sector_neutral),
             ("membership_windows", bool(cfg.membership_windows)),
             ("membership_added", bool(cfg.membership_added)),

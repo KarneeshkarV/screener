@@ -10,7 +10,8 @@ Accepted.
 
 Available cash remains the hard cap, as it was before.
 
-The same realized equity is the equity the risk rules (`fixed_fraction`, `fixed_risk`, `atr_risk`, `inverse_vol`) size against.
+The risk and fraction rules (`fixed_fraction`, `fixed_risk`, `atr_risk`, `inverse_vol`) size against `min(realized_equity, marked_equity)` when compounding is enabled, preserving the rule against sizing up on paper gains while shrinking new risk budgets during large unrealized drawdowns.
+They are capped by `max_position_pct * sizing_equity` when configured (otherwise `sizing_equity`) and always bounded by available cash, rather than silently clamped to `realized_equity / slot_count`.
 
 `reinvested_equal_slot` is unchanged and keeps sizing from marked-to-market equity.
 

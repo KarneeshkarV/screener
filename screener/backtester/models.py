@@ -72,6 +72,11 @@ class BacktestConfig(BaseModel):
     gap_fills: bool = True
     entry_order_type: Literal["moo", "moc", "limit"] = "moo"
     entry_limit_bps: float | None = Field(default=None, lt=10_000.0)
+    entry_limit_ttl_bars: int | None = Field(default=1, ge=1)
+    limit_fill_mode: Literal["touch", "trade_through"] = "trade_through"
+    max_volume_participation: float | None = Field(default=None, gt=0.0, le=1.0)
+    block_circuit_lock_buys: bool = False
+    delisting_haircut: float = Field(default=0.0, ge=0.0, le=1.0)
     partial_exits: tuple[tuple[float, float], ...] = ()
 
     rank_exit_every: int | None = Field(default=None, ge=1)
@@ -92,6 +97,7 @@ class BacktestConfig(BaseModel):
     compounding: bool = True
     sizing_risk_pct: float = Field(default=0.01, gt=0.0)
     sizing_position_pct: float = Field(default=0.10, gt=0.0)
+    max_position_pct: float | None = Field(default=None, gt=0.0, le=1.0)
     sizing_atr_window: int = Field(default=14, gt=0)
     sizing_atr_multiple: float = Field(default=2.0, gt=0.0)
     sizing_vol_window: int = Field(default=20, gt=1)
@@ -138,6 +144,9 @@ class BacktestConfig(BaseModel):
         "slippage_bps",
         "commission_bps",
         "entry_limit_bps",
+        "max_volume_participation",
+        "max_position_pct",
+        "delisting_haircut",
         "initial_capital",
     )
     @classmethod

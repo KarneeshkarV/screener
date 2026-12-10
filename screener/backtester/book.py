@@ -13,14 +13,18 @@ from screener.backtester.core import (
 )
 from screener.backtester.costs import cost_model_from_config
 from screener.backtester.day_loop import DayLoop
-from screener.backtester.fills import FillModel, _resolve_entry_fill
+from screener.backtester.fills import (
+    FillModel,
+    _resolve_entry_fill,
+    is_limit_opening_fill,
+)
 from screener.backtester.models import BacktestConfig
 from screener.backtester.portfolio import Portfolio
 from screener.backtester.sizing import (
     entry_budget_for,
     entry_opens_no_shares,
     marked_portfolio_equity,
-    sizing_allows_slot_growth,
+    sizing_needs_marked_equity,
 )
 
 
@@ -44,10 +48,11 @@ def fill_pending_entries(
         return []
     if at_close and is_final_bar:
         return []
-    fillable: list[tuple[int, PendingEntryOrder, int]] = []
+    opening_fillable: list[tuple[int, PendingEntryOrder, int]] = []
+    intraday_fillable: list[tuple[int, PendingEntryOrder, int]] = []
     for slot_id, order in list(pending_orders.items()):
         bars = bars_by_ticker[order.ticker]
-        if day > bars.index[-1] or (at_close and day >= bars.index[-1]):
+        if day > bars.index[-1]:
             del pending_orders[slot_id]
             continue
         frame_cache = caches.frame(order.ticker, bars)
@@ -61,66 +66,93 @@ def fill_pending_entries(
             entry_idx = int(bars.index.get_indexer(pd.DatetimeIndex([day]))[0])
         if day <= pd.Timestamp(order.signal_date) or entry_idx <= order.signal_idx:
             continue
-        index, reference, _warn = _resolve_entry_fill(
+        if (
+            cfg.entry_order_type == "limit"
+            and cfg.entry_limit_ttl_bars is not None
+            and entry_idx - order.signal_idx > cfg.entry_limit_ttl_bars
+        ):
+            del pending_orders[slot_id]
+            continue
+        index, reference, warn = _resolve_entry_fill(
             bars, order.signal_idx, cfg, frame_cache, entry_idx
         )
         if index is not None and reference is not None and 0 < reference < float("inf"):
-            fillable.append((slot_id, order, entry_idx))
+            if cfg.entry_order_type == "limit" and not is_limit_opening_fill(
+                bars, order.signal_idx, entry_idx, cfg, frame_cache
+            ):
+                intraday_fillable.append((slot_id, order, entry_idx))
+            else:
+                opening_fillable.append((slot_id, order, entry_idx))
         elif index is not None or cfg.entry_order_type != "limit":
+            if warn and index is None:
+                warnings.append(f"{order.ticker}: {warn}")
             del pending_orders[slot_id]
-    if not fillable:
+        elif (
+            cfg.entry_limit_ttl_bars is not None
+            and entry_idx - order.signal_idx >= cfg.entry_limit_ttl_bars
+        ):
+            del pending_orders[slot_id]
+    if not opening_fillable and not intraday_fillable:
         return []
-    grows_slots = sizing_allows_slot_growth(cfg.sizing_rule)
+    needs_marked = sizing_needs_marked_equity(cfg.sizing_rule, portfolio.compounding)
+    allow_growth = cfg.sizing_rule != "equal_slot"
     current_equity = (
         marked_portfolio_equity(portfolio, bars_by_ticker, day, inclusive=at_close)
-        if grows_slots
+        if needs_marked
         else None
     )
     filled: list[PendingEntryOrder] = []
-    for offset, (slot_id, order, entry_idx) in enumerate(fillable):
-        bars = bars_by_ticker[order.ticker]
-        budget = entry_budget_for(
-            cfg,
-            portfolio,
-            bars,
-            order.signal_idx,
-            current_equity=current_equity,
-            free_slots=len(fillable) - offset,
-            series_cache=caches.frame(order.ticker, bars).sizing_series,
-        )
-        state, warn = _make_slot_state(
-            order.ticker,
-            bars,
-            order.signal_idx,
-            cfg,
-            exit_ast,
-            order.rank,
-            fill_model,
-            caches=caches,
-            entry_budget=budget,
-            limit_bar_idx=entry_idx,
-        )
-        if state is None or entry_opens_no_shares(budget, state.entry_shares):
-            if warn:
-                warnings.append(f"{order.ticker}: {warn}")
+    for batch in (opening_fillable, intraday_fillable):
+        for offset, (slot_id, order, entry_idx) in enumerate(batch):
+            bars = bars_by_ticker[order.ticker]
+            sizing_idx = max(order.signal_idx, entry_idx - 1)
+            budget = entry_budget_for(
+                cfg,
+                portfolio,
+                bars,
+                sizing_idx,
+                current_equity=current_equity,
+                free_slots=len(batch) - offset,
+                series_cache=caches.frame(order.ticker, bars).sizing_series,
+                warnings=warnings,
+                ticker=order.ticker,
+            )
+            if budget <= 0.0:
+                del pending_orders[slot_id]
+                continue
+            state, warn = _make_slot_state(
+                order.ticker,
+                bars,
+                order.signal_idx,
+                cfg,
+                exit_ast,
+                order.rank,
+                fill_model,
+                caches=caches,
+                entry_budget=budget,
+                limit_bar_idx=entry_idx,
+            )
+            if state is None or entry_opens_no_shares(budget, state.entry_shares):
+                if warn:
+                    warnings.append(f"{order.ticker}: {warn}")
+                del pending_orders[slot_id]
+                continue
+            portfolio.assign(order.ticker, order.rank, order.signal_date)
+            position = portfolio.open(
+                order.ticker,
+                state.entry_date,
+                state.entry_fill,
+                budget=budget,
+                shares=state.entry_shares,
+                allow_slot_growth=allow_growth,
+                share_scale=state.nominal_ratio,
+            )
+            if position.shares <= 0:
+                raise RuntimeError("Pending entry fill created an empty position")
+            slot_states[slot_id] = state
+            slot_bars[slot_id] = bars
             del pending_orders[slot_id]
-            continue
-        portfolio.assign(order.ticker, order.rank, order.signal_date)
-        position = portfolio.open(
-            order.ticker,
-            state.entry_date,
-            state.entry_fill,
-            budget=budget,
-            shares=state.entry_shares,
-            allow_slot_growth=grows_slots,
-            share_scale=state.nominal_ratio,
-        )
-        if position.shares <= 0:
-            raise RuntimeError("Pending entry fill created an empty position")
-        slot_states[slot_id] = state
-        slot_bars[slot_id] = bars
-        del pending_orders[slot_id]
-        filled.append(order)
+            filled.append(order)
     return filled
 
 
@@ -153,10 +185,16 @@ BOOK_CONFIG_FIELDS = frozenset(
         "gap_fills",
         "entry_order_type",
         "entry_limit_bps",
+        "entry_limit_ttl_bars",
+        "limit_fill_mode",
+        "max_volume_participation",
+        "block_circuit_lock_buys",
+        "delisting_haircut",
         "sizing_rule",
         "compounding",
         "sizing_risk_pct",
         "sizing_position_pct",
+        "max_position_pct",
         "sizing_atr_window",
         "sizing_atr_multiple",
         "sizing_vol_window",
@@ -174,7 +212,7 @@ class Book:
     day_loop: DayLoop
 
 
-def open_book(cfg: BacktestConfig) -> Book:
+def open_book(cfg: BacktestConfig, *, warnings: list[str] | None = None) -> Book:
     portfolio = Portfolio(
         cfg.initial_capital,
         max(cfg.top, 1),
@@ -199,5 +237,6 @@ def open_book(cfg: BacktestConfig) -> Book:
             slot_states=slot_states,
             slot_bars=slot_bars,
             fill_model=fill_model,
+            warnings=warnings,
         ),
     )

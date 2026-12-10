@@ -288,6 +288,7 @@ def _resolve_rolling(request: BacktestRequest) -> BacktestRun:
             market=request.market,
             fields=fields or None,
             lag_days=max(resolved_lag, 0),
+            refresh=request.refresh,
         )
     except ValueError as exc:
         raise click.UsageError(str(exc)) from exc
@@ -565,6 +566,7 @@ def _resolve_historical(request: BacktestRequest) -> BacktestRun:
             request.context_obj,
             price_adjustment=request.price_adjustment,
             interval=request.interval,
+            refresh=request.refresh,
         ),
         fundamental_fetcher=None,
         start_date=as_of_date,

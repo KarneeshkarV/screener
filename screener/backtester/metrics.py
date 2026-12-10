@@ -96,6 +96,7 @@ _RESULT_VIEW_ORDER: tuple[tuple[str, str, MetricKind], ...] = (
     ("expectancy", "Expectancy", "pct"),
     ("winning_trades", "Winning Trades", "count"),
     ("losing_trades", "Losing Trades", "count"),
+    ("delisted_exits", "Delisted Exits", "count"),
     ("mc_iterations", "MC Iterations", "int"),
     ("mc_block", "MC Block (bars)", "int"),
     ("mc_median_return", "MC Median Return", "pct"),
@@ -876,6 +877,7 @@ def compute_metrics(
         "risk_free_rate": rf,
         "benchmark_return": bench_return,
         "trade_count": position_count(trades),
+        "delisted_exits": sum(1 for t in trades if t.exit_reason == "delisted"),
         "invested_return": _invested_return(trades),
     }
     if n_trials > 1:

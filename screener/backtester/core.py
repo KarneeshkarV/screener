@@ -11,7 +11,12 @@ import pandas as pd
 
 from screener.backtester.costs import corwin_schultz_half_spread
 from screener.backtester.data import PriceFetcher, close_series_from_panel
-from screener.backtester.fills import FillModel
+from screener.backtester.fills import (
+    FillModel,
+    _bar_volume,
+    _resolve_entry_fill,
+    is_limit_opening_fill,
+)
 from screener.backtester.models import BacktestConfig
 from screener.backtester.pine import (
     PineError,
@@ -88,7 +93,11 @@ def _trailing_liquidity(
     window_bars = bars.iloc[start : signal_idx + 1]
     if window_bars.empty:
         return 0.0, 0.0
-    vol = window_bars["volume"].astype(float)
+    vol = (
+        window_bars["volume"].astype(float)
+        if "volume" in window_bars.columns
+        else pd.Series(dtype=float)
+    )
     adv = float(vol.mean()) if vol.size else 0.0
     close = window_bars["close"].astype(float)
     if close.size < 2:
@@ -111,7 +120,7 @@ class _FrameCache:
     close_arr: np.ndarray
     dividend_arr: np.ndarray | None
     index_i8: np.ndarray | None
-    volume_arr: np.ndarray
+    volume_arr: np.ndarray | None
     rets_arr: np.ndarray
     liquidity_by_idx: dict[tuple[int, int], tuple[float, float]] = field(
         default_factory=dict
@@ -157,7 +166,9 @@ def _build_frame_cache(bars: pd.DataFrame) -> _FrameCache:
             bars["dividend"].to_numpy() if "dividend" in bars.columns else None
         ),
         index_i8=index_i8,
-        volume_arr=bars["volume"].to_numpy(dtype=float),
+        volume_arr=(
+            bars["volume"].to_numpy(dtype=float) if "volume" in bars.columns else None
+        ),
         rets_arr=rets,
         raw_close_arr=(
             bars["raw_close"].to_numpy(dtype=float)
@@ -262,6 +273,8 @@ def _liquidity_series(
     if cached is not None:
         return cached
     vol = frame_cache.volume_arr
+    if vol is None:
+        return None
     valid_volume = ~np.isnan(vol)
     vol_sum = sliding_window_view(np.where(valid_volume, vol, 0.0), window).sum(axis=1)
     count = sliding_window_view(valid_volume, window).sum(axis=1)
@@ -309,7 +322,11 @@ def _cached_trailing_liquidity(
     elif np.isnan(close_win).any():
         result = _trailing_liquidity(bars, signal_idx, window)
     else:
-        vol = frame_cache.volume_arr[start : signal_idx + 1]
+        vol = (
+            frame_cache.volume_arr[start : signal_idx + 1]
+            if frame_cache.volume_arr is not None
+            else np.empty(0, dtype=float)
+        )
         if vol.size:
             valid_volume = ~np.isnan(vol)
             count = int(valid_volume.sum())
@@ -415,6 +432,7 @@ class _SlotState:
     nominal_ratio: float = 1.0
     rank_exit: bool = False
     entry_at_open: bool = True
+    exit_expr_pending: bool = False
 
     def __post_init__(self) -> None:
         if self.target_levels:
@@ -482,15 +500,34 @@ def _make_slot_state(
 ) -> tuple[_SlotState | None, str | None]:
     fills = fill_model if fill_model is not None else FillModel(cfg)
     frame_cache = caches.frame(ticker, bars) if caches is not None else None
-    if fills.needs_liquidity_inputs:
+    effective_limit_bar_idx = limit_bar_idx
+    if effective_limit_bar_idx is None and cfg.entry_order_type == "limit":
+        resolved_idx, _resolved_ref, resolved_warn = _resolve_entry_fill(
+            bars, signal_idx, cfg, frame_cache, None
+        )
+        if resolved_idx is None:
+            return None, resolved_warn
+        effective_limit_bar_idx = resolved_idx
+    target_entry_idx = (
+        effective_limit_bar_idx
+        if effective_limit_bar_idx is not None
+        else signal_idx + 1
+    )
+    liq_idx = max(signal_idx, target_entry_idx - 1)
+    needs_adv_fallback = (
+        cfg.max_volume_participation is not None
+        and target_entry_idx < len(bars)
+        and _bar_volume(bars, target_entry_idx, frame_cache) is None
+    )
+    if fills.needs_liquidity_inputs or needs_adv_fallback:
         adv_shares, sigma_daily = (
-            _cached_trailing_liquidity(frame_cache, bars, signal_idx)
+            _cached_trailing_liquidity(frame_cache, bars, liq_idx)
             if frame_cache is not None
-            else _trailing_liquidity(bars, signal_idx)
+            else _trailing_liquidity(bars, liq_idx)
         )
     else:
         adv_shares, sigma_daily = 0.0, 0.0
-    half_spread = _half_spread_at_signal(bars, signal_idx, cfg, frame_cache)
+    half_spread = _half_spread_at_signal(bars, liq_idx, cfg, frame_cache)
     quote = fills.resolve_entry_quote(
         bars,
         signal_idx,
@@ -499,7 +536,7 @@ def _make_slot_state(
         sigma_daily=sigma_daily,
         half_spread=half_spread,
         arrays=frame_cache,
-        limit_bar_idx=limit_bar_idx,
+        limit_bar_idx=effective_limit_bar_idx,
     )
     entry_idx = quote.entry_idx
     entry_ref = quote.entry_ref
@@ -585,7 +622,11 @@ def _make_slot_state(
             session_labels=session_labels,
             entry_shares=(
                 entry_shares
-                if fills.needs_liquidity_inputs or cfg.market.lower() == "india"
+                if (
+                    fills.needs_liquidity_inputs
+                    or cfg.market.lower() == "india"
+                    or cfg.max_volume_participation is not None
+                )
                 else None
             ),
             nominal_ratio=quote.nominal_ratio,
@@ -593,9 +634,9 @@ def _make_slot_state(
                 cfg.entry_order_type == "moo"
                 or (
                     cfg.entry_order_type == "limit"
-                    and float(bars["open"].iloc[entry_idx])
-                    <= float(bars["close"].iloc[signal_idx])
-                    * (1.0 - float(cfg.entry_limit_bps or 0.0) / 10_000.0)
+                    and is_limit_opening_fill(
+                        bars, signal_idx, entry_idx, cfg, frame_cache
+                    )
                 )
             ),
         ),
@@ -653,6 +694,8 @@ def refresh_exit_liquidity(
 
 
 def _exit_expr_due(state: _SlotState, i: int) -> bool:
+    if state.exit_expr_pending:
+        return True
     if i <= state.entry_idx or state.exit_signal is None:
         return False
     if state.exit_signal_values is not None:
