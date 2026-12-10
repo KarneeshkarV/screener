@@ -345,9 +345,39 @@ def test_india_whole_share_affordability_uses_raw_close_and_keeps_pnl_invariant(
         end_date=idx[-1].date(),
     )
     assert result_affordable.trades
+    assert result_affordable.trades[0].shares == pytest.approx(2.5)
+    assert result_affordable.trades[0].entry_cost == pytest.approx(2000.0)
     for trade in result_affordable.trades:
         assert trade.entry_cost == pytest.approx(trade.shares * trade.entry_price)
         assert trade.pnl == pytest.approx(trade.exit_value - trade.entry_cost)
     assert result_affordable.equity_curve.iloc[-1] == pytest.approx(
         2500.0 + sum(t.pnl for t in result_affordable.trades)
     )
+
+    p_india = Portfolio(2500.0, 1, whole_shares=True)
+    pos = p_india.open(
+        "AAA",
+        idx[1].date(),
+        quote_adj.entry_fill,
+        budget=2500.0,
+        shares=quote_adj.shares,
+        share_scale=quote_adj.nominal_ratio,
+    )
+    assert pos.shares == pytest.approx(2.5)
+    partial_trade = p_india.partial_close("AAA", idx[2].date(), 850.0, "target", 0.5)
+    assert partial_trade.shares == pytest.approx(1.25)
+
+    reverse_split = pd.DataFrame(
+        {
+            "open": [1000.0, 1000.0, 1000.0],
+            "high": [1000.0, 1000.0, 1000.0],
+            "low": [1000.0, 1000.0, 1000.0],
+            "close": [1000.0, 1000.0, 1000.0],
+            "raw_close": [100.0, 100.0, 100.0],
+            "volume": [10_000.0, 10_000.0, 10_000.0],
+        },
+        index=idx[:3],
+    )
+    quote_rev = fm.resolve_entry_quote(reverse_split, signal_idx=0, budget=500.0)
+    assert quote_rev.shares == pytest.approx(0.5)
+    assert quote_rev.shares * quote_rev.entry_fill == pytest.approx(500.0)

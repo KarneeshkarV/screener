@@ -16,6 +16,7 @@ class PriceArrays(Protocol):
     open_arr: np.ndarray
     low_arr: np.ndarray
     close_arr: np.ndarray
+    raw_close_arr: np.ndarray | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +26,7 @@ class EntryQuote:
     entry_fill: float | None
     shares: float
     warning: str | None
+    nominal_ratio: float = 1.0
 
 
 def _limit_price_from_close(signal_close: float, cfg: BacktestConfig) -> float:
@@ -115,8 +117,8 @@ def _nominal_price_ratio(
     bar_idx: int,
     arrays: PriceArrays | None = None,
 ) -> float:
-    if arrays is not None and hasattr(arrays, "raw_close_arr"):
-        raw_arr = getattr(arrays, "raw_close_arr")
+    if arrays is not None:
+        raw_arr = arrays.raw_close_arr
         if raw_arr is None:
             return 1.0
         raw_close = float(raw_arr[bar_idx])
@@ -296,9 +298,11 @@ class FillModel:
                     maximum_shares=shares,
                     whole_shares=False,
                 )
-            if shares < 1.0:
+            if nominal_shares < 1.0:
                 shares = 0.0
-            return EntryQuote(entry_idx, entry_ref, fill, shares, None)
+            return EntryQuote(
+                entry_idx, entry_ref, fill, shares, None, nominal_ratio=nominal_ratio
+            )
         shares = affordable_buy_shares(
             self.cost_model,
             entry_ref,

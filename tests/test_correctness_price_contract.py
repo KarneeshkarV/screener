@@ -211,3 +211,40 @@ def test_apply_full_price_adjustment_reconstructs_split_unadjusted_raw_close():
     adjusted = price_frames.apply_full_price_adjustment(raw)
     assert adjusted["close"].tolist() == [45.0, 45.0, 45.0]
     assert adjusted["raw_close"].tolist() == [100.0, 50.0, 50.0]
+
+    truncated = price_frames.normalize_price_frame(
+        raw, source_adjustment="splits", splits_through_today=False
+    )
+    assert truncated["raw_close"].isna().all()
+    truncated_full = price_frames.apply_full_price_adjustment(truncated)
+    assert truncated_full["raw_close"].isna().all()
+
+    from types import SimpleNamespace
+    from screener.backtester.core import (
+        _passes_entry_filters,
+        _precompute_filter_signals,
+    )
+    from screener.backtester.models import BacktestConfig
+
+    gates = SimpleNamespace(
+        min_price=40.0, min_avg_dollar_volume=None, avg_dollar_volume_window=20
+    )
+    assert _precompute_filter_signals({"AAA": truncated_full}, gates)["AAA"].all()
+    cfg = BacktestConfig(
+        market="us",
+        as_of=date(2024, 1, 4),
+        hold=2,
+        top=1,
+        entry_expr="close > 0",
+        exit_expr=None,
+        stop_loss=None,
+        take_profit=None,
+        trailing_stop=None,
+        slippage_bps=0.0,
+        commission_bps=0.0,
+        initial_capital=10_000.0,
+        benchmark="SPY",
+        tickers=("AAA",),
+        min_price=40.0,
+    )
+    assert _passes_entry_filters(truncated_full, index[-1], cfg) == (True, None)

@@ -330,12 +330,6 @@ def test_normalize_survives_a_row_whose_date_pandas_rejects(monkeypatch):
     assert frame.index[0] == pd.Timestamp("2024-05-15")
 
 
-def test_prior_year_key_is_none_for_a_date_pandas_rejects():
-    assert fundamentals._prior_year_key("2024-06-30") == "2023-06-30"
-    assert fundamentals._prior_year_key("0000-00-00") is None
-    assert fundamentals._prior_year_key("not-a-date") is None
-
-
 def test_session_assigned_after_construction_is_routed_through(monkeypatch):
     monkeypatch.setattr(fundamentals, "load_env_file", lambda: None)
     fetcher = fundamentals.FMPFundamentalFetcher(api_key="x", max_workers=4)
@@ -1040,7 +1034,7 @@ def test_fmp_reconstructs_ttm_statements_and_recomputes_daily_valuations():
     )["AAA"]
 
     assert pd.isna(merged.loc[pd.Timestamp("2024-05-02"), "pe_ttm"])
-    assert merged.loc[pd.Timestamp("2024-05-03"), "pe_ttm"] == pytest.approx(99.0)
+    assert pd.isna(merged.loc[pd.Timestamp("2024-05-03"), "pe_ttm"])
     day_a = pd.Timestamp("2024-05-07")
     day_b = pd.Timestamp("2024-05-09")
     assert merged.loc[day_a, "pe_ttm"] == pytest.approx(bars.loc[day_a, "close"] / 5.0)
@@ -1145,3 +1139,79 @@ def test_merge_fundamentals_daily_valuation_uses_raw_close_and_masks_nonpositive
     assert pd.isna(merged.loc[idx[3], "pe_ttm"])
     assert merged.loc[idx[2], "pb_ttm"] == pytest.approx(110.0 / 25.0)
     assert merged.loc[idx[2], "market_cap"] == pytest.approx(1100.0)
+
+
+def test_merge_fundamentals_daily_valuation_uses_dollar_volume_over_volume_without_splits():
+    idx = pd.bdate_range("2024-05-01", periods=3)
+    bars = pd.DataFrame(
+        {
+            "open": [80.0, 80.0, 80.0],
+            "high": [80.0, 80.0, 80.0],
+            "low": [80.0, 80.0, 80.0],
+            "close": [80.0, 80.0, 80.0],
+            "volume": [1000.0, 1000.0, 1000.0],
+            "dollar_volume": [100_000.0, 100_000.0, 100_000.0],
+        },
+        index=idx,
+    )
+    f_frame = pd.DataFrame(
+        {"eps_ttm": [5.0], "book_value_per_share": [20.0], "diluted_shares": [10.0]},
+        index=pd.DatetimeIndex([idx[0]]),
+    )
+    merged = fundamentals.merge_fundamentals_into_bars(
+        {"AAA": bars},
+        {"AAA": f_frame},
+        {"AAA": "AAA"},
+        filing_lag_days=1,
+        effective_date_kind=fundamentals.EFFECTIVE_DATE_KIND_FILING_TIMESTAMP,
+    )["AAA"]
+    assert merged.loc[idx[1], "pe_ttm"] == pytest.approx(20.0)
+    assert merged.loc[idx[1], "pb_ttm"] == pytest.approx(5.0)
+    assert merged.loc[idx[1], "market_cap"] == pytest.approx(1000.0)
+
+
+def test_fmp_early_quarters_before_eps_ttm_do_not_fall_back_to_single_quarter_pe():
+    payload = {
+        "income": [
+            {
+                "date": "2024-09-30",
+                "acceptedDate": "2024-11-01",
+                "epsdiluted": 2.0,
+                "netIncome": 200.0,
+            },
+            {
+                "date": "2024-06-30",
+                "acceptedDate": "2024-08-01",
+                "epsdiluted": 2.0,
+                "netIncome": 200.0,
+            },
+            {
+                "date": "2024-03-31",
+                "acceptedDate": "2024-05-01",
+                "epsdiluted": 2.0,
+                "netIncome": 200.0,
+            },
+            {
+                "date": "2023-12-31",
+                "acceptedDate": "2024-02-01",
+                "epsdiluted": 2.0,
+                "netIncome": 200.0,
+            },
+        ],
+        "ratios": [
+            {
+                "date": "2023-12-31",
+                "acceptedDate": "2024-02-01",
+                "priceEarningsRatio": 80.0,
+            },
+            {
+                "date": "2024-09-30",
+                "acceptedDate": "2024-11-01",
+                "priceEarningsRatio": 80.0,
+            },
+        ],
+        "balance": [],
+    }
+    frame = fundamentals._normalize_fmp_payload(payload, fields=("pe_ttm",), lag_days=1)
+    assert pd.isna(frame.loc[pd.Timestamp("2024-02-02"), "pe_ttm"])
+    assert frame.loc[pd.Timestamp("2024-11-02"), "eps_ttm"] == pytest.approx(8.0)

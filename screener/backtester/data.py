@@ -352,9 +352,9 @@ class YFinancePriceFetcher:
     def _cache_key(self, ticker: str) -> str:
         base = ticker if self.interval == "1d" else f"{ticker}__{self.interval}"
         return (
-            f"{base}__full_turnover_v3"
+            f"{base}__full_turnover_v4"
             if self.auto_adjust
-            else f"{base}__raw_split_contract_v3"
+            else f"{base}__raw_split_contract_v4"
         )
 
     _INTRADAY_CAP_DAYS = {
@@ -617,7 +617,21 @@ class YFinancePriceFetcher:
                 fallback=(False, pd.DataFrame()),
             )
             throttled = throttle_log.take()
-            return job, _split_download(raw, batch, self.interval), ok, throttled
+            splits_through_today = (
+                fetch_end.normalize()
+                >= pd.Timestamp.today().normalize() - pd.Timedelta(days=3)
+            )
+            return (
+                job,
+                _split_download(
+                    raw,
+                    batch,
+                    self.interval,
+                    splits_through_today=splits_through_today,
+                ),
+                ok,
+                throttled,
+            )
 
         def run_jobs(
             round_jobs: list[Job],

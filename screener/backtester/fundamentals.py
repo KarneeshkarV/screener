@@ -177,14 +177,6 @@ def _filing_timestamp(raw: Any) -> pd.Timestamp | None:
     return ts.tz_localize(None).normalize()
 
 
-@lru_cache(maxsize=1024)
-def _prior_year_key(row_date: str) -> str | None:
-    ts = _filing_timestamp(row_date)
-    if ts is None:
-        return None
-    return (ts - pd.DateOffset(years=1)).date().isoformat()
-
-
 def _find_prior_year_row(
     rows: list[dict[str, Any]],
     period_dates: list[pd.Timestamp | None],
@@ -470,8 +462,8 @@ def _normalize_fmp_payload(
             first_number(prior_income, "revenue"),
         )
         eps_growth = pct_change(
-            first_number(row, "eps", "epsdiluted", "epsDiluted"),
-            first_number(prior_income, "eps", "epsdiluted", "epsDiluted"),
+            first_number(row, "epsdiluted", "epsDiluted", "eps"),
+            first_number(prior_income, "epsdiluted", "epsDiluted", "eps"),
         )
 
         publish("revenue_growth_yoy", revenue_growth, [row, prior_income])
@@ -483,13 +475,17 @@ def _normalize_fmp_payload(
         )
 
         balance_row = balance_by_date.get(row_date, {})
-        diluted_shares = first_number(
-            row, "weightedAverageShsOutDil", "weightedAverageShsOut"
+        diluted_shares = (
+            first_number(balance_row, "commonStockSharesOutstanding")
+            if balance_row
+            else None
         )
-        shares_sources: list[dict[str, Any]] = [row]
-        if diluted_shares is None and balance_row:
-            diluted_shares = first_number(balance_row, "commonStockSharesOutstanding")
-            shares_sources = [balance_row]
+        shares_sources: list[dict[str, Any]] = [balance_row]
+        if diluted_shares is None:
+            diluted_shares = first_number(
+                row, "weightedAverageShsOutDil", "weightedAverageShsOut"
+            )
+            shares_sources = [row]
         if diluted_shares is not None and diluted_shares > 0.0:
             publish("diluted_shares", diluted_shares, shares_sources, priority=2)
         else:
@@ -548,7 +544,23 @@ def _normalize_fmp_payload(
     if not records:
         return pd.DataFrame(columns=list(fields), index=pd.DatetimeIndex([]))
 
-    frame = pd.DataFrame(records).sort_values(
+    has_eps_ttm = any("eps_ttm" in rec for rec in records)
+    has_bvps = any("book_value_per_share" in rec for rec in records)
+    has_reconstructed_roe = any(
+        "roe_ttm" in rec and rec.get("_priority", 0) >= 2 for rec in records
+    )
+    filtered_records: list[dict[str, Any]] = []
+    for rec in records:
+        if rec.get("_priority", 0) == 0:
+            if has_eps_ttm and "pe_ttm" in rec:
+                continue
+            if has_bvps and "pb_ttm" in rec:
+                continue
+            if has_reconstructed_roe and "roe_ttm" in rec:
+                continue
+        filtered_records.append(rec)
+
+    frame = pd.DataFrame(filtered_records).sort_values(
         ["fiscal_period", "_priority"], kind="stable"
     )
     frame = frame.drop(columns=["fiscal_period", "_priority"])
@@ -1105,11 +1117,7 @@ def _expire_stale_fundamentals(
 
 def _fundamental_valuation_price(bars: pd.DataFrame) -> pd.Series:
     close = pd.to_numeric(bars["close"], errors="coerce").astype(float)
-    if (
-        "stock_splits" in bars.columns
-        and "dollar_volume" in bars.columns
-        and "volume" in bars.columns
-    ):
+    if "dollar_volume" in bars.columns and "volume" in bars.columns:
         volume = pd.to_numeric(bars["volume"], errors="coerce").astype(float)
         dollar_volume = pd.to_numeric(bars["dollar_volume"], errors="coerce").astype(
             float

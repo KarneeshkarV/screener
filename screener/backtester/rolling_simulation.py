@@ -336,11 +336,16 @@ class _DailyRankingSource:
                 )
                 if entry_budget <= 0:
                     continue
+                signal_price = float(row["as_of_close"])
+                if "raw_close" in bars.columns:
+                    raw_val = float(bars["raw_close"].iloc[int(row["signal_idx"])])
+                    if np.isfinite(raw_val) and raw_val > 0.0:
+                        signal_price = raw_val
                 if (
                     cfg.market.lower() == "india"
                     and affordable_buy_shares(
                         portfolio.cost_model,
-                        signal_reference_price(float(row["as_of_close"]), cfg),
+                        signal_reference_price(signal_price, cfg),
                         entry_budget,
                         whole_shares=True,
                     )

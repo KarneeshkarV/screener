@@ -353,9 +353,11 @@ def _passes_entry_filters(
         return True, None
     if cfg.min_price is not None:
         if frame_cache is not None and frame_cache.raw_close_arr is not None:
-            filter_price = float(frame_cache.raw_close_arr[pos - 1])
+            raw_val = float(frame_cache.raw_close_arr[pos - 1])
+            filter_price = raw_val if np.isfinite(raw_val) else close
         elif "raw_close" in bars.columns:
-            filter_price = float(bars["raw_close"].iloc[pos - 1])
+            raw_val = float(bars["raw_close"].iloc[pos - 1])
+            filter_price = raw_val if np.isfinite(raw_val) else close
         else:
             filter_price = close
         min_price = float(cfg.min_price)
@@ -410,6 +412,7 @@ class _SlotState:
     session_last: np.ndarray | None = None
     session_labels: np.ndarray | None = None
     entry_shares: float | None = None
+    nominal_ratio: float = 1.0
     rank_exit: bool = False
     entry_at_open: bool = True
 
@@ -585,6 +588,7 @@ def _make_slot_state(
                 if fills.needs_liquidity_inputs or cfg.market.lower() == "india"
                 else None
             ),
+            nominal_ratio=quote.nominal_ratio,
             entry_at_open=(
                 cfg.entry_order_type == "moo"
                 or (
@@ -720,7 +724,9 @@ def _fire_partial_exits_at_bar(
             portfolio.close(state.ticker, bar_date, fill, "target")
             break
         close_shares = portfolio.partial_exit_shares(
-            pos.shares, state.partial_fractions[tier_idx]
+            pos.shares,
+            state.partial_fractions[tier_idx],
+            share_scale=pos.share_scale,
         )
         if close_shares <= 0:
             continue
@@ -1098,8 +1104,9 @@ def _filter_signals_for_group(
         price_block = np.empty((n_bars, n_tickers), dtype=float)
         for position, frame in enumerate(frames):
             if "raw_close" in frame.columns:
-                price_block[:, position] = frame["raw_close"].to_numpy(
-                    dtype=float, copy=False
+                raw_col = frame["raw_close"].to_numpy(dtype=float, copy=False)
+                price_block[:, position] = np.where(
+                    np.isfinite(raw_col), raw_col, close_block[:, position]
                 )
             else:
                 price_block[:, position] = close_block[:, position]
