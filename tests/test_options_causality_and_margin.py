@@ -904,6 +904,50 @@ def test_daily_moc_lags_date_only_options_snapshot_by_one_session():
     assert pd.isna(pre_close.iloc[1])
     assert pd.isna(pre_close.iloc[2])
 
+    delayed_panel = pd.DataFrame(
+        [
+            {
+                "as_of": "2026-07-01",
+                "published_at": "2026-07-03T10:00:00+05:30",
+                "SYMBOL": "RELIANCE",
+                "pcr": 1.45,
+            }
+        ]
+    )
+    delayed = merge_options_into_bars(
+        {"NSE:RELIANCE": bars},
+        market="india",
+        fields={"pcr"},
+        panel=delayed_panel,
+        max_ffill_days=0,
+        lag_daily_eod=True,
+    ).bars_by_tv["NSE:RELIANCE"]["pcr"]
+    assert pd.isna(delayed.iloc[0])
+    assert pd.isna(delayed.iloc[1])
+    assert delayed.iloc[2] == pytest.approx(1.45)
+
+    us_post_close_panel = pd.DataFrame(
+        [
+            {
+                "as_of": "2026-07-01",
+                "published_at": "2026-07-01T16:00:00-04:00",
+                "SYMBOL": "AAPL",
+                "pcr": 0.85,
+            }
+        ]
+    )
+    us_post_close = merge_options_into_bars(
+        {"NASDAQ:AAPL": bars},
+        market="us",
+        fields={"pcr"},
+        panel=us_post_close_panel,
+        max_ffill_days=0,
+        lag_daily_eod=True,
+    ).bars_by_tv["NASDAQ:AAPL"]["pcr"]
+    assert pd.isna(us_post_close.iloc[0])
+    assert us_post_close.iloc[1] == pytest.approx(0.85)
+    assert pd.isna(us_post_close.iloc[2])
+
 
 def test_reconstruct_raw_close_reverses_in_window_splits_for_intrinsic_fallback():
     expiry, d0, d1, d_split = (

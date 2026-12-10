@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import NoneType
-from typing import Any, get_args
+from typing import Any, Literal, get_args
 
 import numpy as np
 import pandas as pd
@@ -19,27 +19,31 @@ _MARKET_CLOSE_INFO: dict[str, tuple[str, tuple[int, int]]] = {
 }
 
 
-def _published_at_or_after_close(
-    pub_ts: pd.Timestamp, as_of_date: pd.Timestamp, market: str
-) -> bool:
-    tz_name, (close_hour, close_minute) = _MARKET_CLOSE_INFO.get(
-        market.lower(), ("UTC", (23, 59))
-    )
+def _local_pub_ts(
+    pub_ts: pd.Timestamp, market: str
+) -> tuple[pd.Timestamp, tuple[int, int]]:
+    tz_name, close_hm = _MARKET_CLOSE_INFO.get(market.lower(), ("UTC", (23, 59)))
     local_ts = (
         pub_ts.tz_convert(tz_name)
         if pub_ts.tzinfo is not None
         else pub_ts.tz_localize(tz_name)
     )
-    if local_ts.date() > as_of_date.date():
-        return True
-    if local_ts.date() < as_of_date.date():
-        return False
-    return (
-        local_ts.hour,
-        local_ts.minute,
-        local_ts.second,
-        local_ts.microsecond,
-    ) >= (close_hour, close_minute, 0, 0)
+    return local_ts, close_hm
+
+
+def _next_session_date(
+    session_dates: pd.DatetimeIndex,
+    anchor: pd.Timestamp,
+    *,
+    strictly_after: bool,
+) -> pd.Timestamp:
+    side: Literal["left", "right"] = "right" if strictly_after else "left"
+    idx = int(session_dates.searchsorted(anchor, side=side))
+    if idx < len(session_dates) and (session_dates[idx] - anchor) <= pd.Timedelta(
+        days=_MAX_NEXT_SESSION_GAP_DAYS
+    ):
+        return pd.Timestamp(session_dates[idx])
+    return anchor + pd.Timedelta(days=1) if strictly_after else anchor
 
 
 def _numeric_metrics_fields() -> frozenset[str]:
@@ -188,38 +192,51 @@ def _align_daily_field(
     target_dates = (
         target_index.tz_localize(None) if target_index.tz is not None else target_index
     ).normalize()
-    if lag_eod:
-        session_dates = pd.DatetimeIndex(target_dates.unique()).sort_values()
-        eff_dates: list[pd.Timestamp] = []
-        raw_values = pd.to_numeric(symbol_rows[field], errors="coerce").to_numpy(
-            dtype=float
-        )
-        for as_of_date, pub_ts, is_date_only in zip(
-            symbol_rows["_as_of_date"].tolist(),
-            symbol_rows["_pub_ts"].tolist(),
-            symbol_rows["_is_date_only"].tolist(),
-            strict=True,
-        ):
-            needs_next_session = is_date_only or _published_at_or_after_close(
-                pub_ts, as_of_date, market
+    session_dates = pd.DatetimeIndex(target_dates.unique()).sort_values()
+    eff_dates: list[pd.Timestamp] = []
+    raw_values = pd.to_numeric(symbol_rows[field], errors="coerce").to_numpy(
+        dtype=float
+    )
+    for as_of_date, pub_ts, is_date_only in zip(
+        symbol_rows["_as_of_date"].tolist(),
+        symbol_rows["_pub_ts"].tolist(),
+        symbol_rows["_is_date_only"].tolist(),
+        strict=True,
+    ):
+        if is_date_only:
+            pub_date = pd.Timestamp(pub_ts.year, pub_ts.month, pub_ts.day)
+            anchor = max(as_of_date, pub_date)
+            eff_date = (
+                _next_session_date(session_dates, anchor, strictly_after=True)
+                if lag_eod
+                else anchor
             )
-            if needs_next_session:
-                next_idx = int(session_dates.searchsorted(as_of_date, side="right"))
-                if next_idx < len(session_dates) and (
-                    session_dates[next_idx] - as_of_date
-                ) <= pd.Timedelta(days=_MAX_NEXT_SESSION_GAP_DAYS):
-                    eff_dates.append(pd.Timestamp(session_dates[next_idx]))
+        else:
+            local_ts, (close_hour, close_minute) = _local_pub_ts(pub_ts, market)
+            pub_date = pd.Timestamp(local_ts.year, local_ts.month, local_ts.day)
+            after_close = (
+                local_ts.hour,
+                local_ts.minute,
+                local_ts.second,
+                local_ts.microsecond,
+            ) >= (close_hour, close_minute, 0, 0)
+            if lag_eod:
+                if after_close:
+                    eff_date = _next_session_date(
+                        session_dates, max(as_of_date, pub_date), strictly_after=True
+                    )
                 else:
-                    eff_dates.append(as_of_date + pd.Timedelta(days=1))
+                    eff_date = max(
+                        as_of_date,
+                        _next_session_date(
+                            session_dates, pub_date, strictly_after=False
+                        ),
+                    )
             else:
-                eff_dates.append(as_of_date)
-        series = pd.Series(raw_values, index=pd.DatetimeIndex(eff_dates), dtype=float)
-        series = series[~series.index.duplicated(keep="last")].sort_index()
-    else:
-        day_rows = symbol_rows.drop_duplicates("_as_of_date", keep="last")
-        series = pd.to_numeric(day_rows[field], errors="coerce")
-        series.index = pd.DatetimeIndex(day_rows["_as_of_date"])
-        series = series.sort_index()
+                eff_date = max(as_of_date, pub_date)
+        eff_dates.append(eff_date)
+    series = pd.Series(raw_values, index=pd.DatetimeIndex(eff_dates), dtype=float)
+    series = series[~series.index.duplicated(keep="last")].sort_index()
     if max_ffill_days == 0:
         return series.reindex(target_dates)
     return series.reindex(
