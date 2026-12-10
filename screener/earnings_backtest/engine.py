@@ -9,6 +9,7 @@ from screener.backtester.costs import apply_round_trip_costs, build_cost_model
 from screener.backtester.slippage import fixed_bps_round_trip
 from screener.earnings_backtest.data import (
     fetch_price_data,
+    load_sp500_membership_dates,
     load_universe,
 )
 from screener.earnings_backtest.earnings_dates import (
@@ -30,6 +31,7 @@ from screener.ledger import compute_event_trade_summary as compute_backtest_summ
 logger = logging.getLogger(__name__)
 
 _SIGNAL_BARS = 21
+DEFAULT_POSITION_NOTIONAL = 10_000.0
 
 
 def run_earnings_backtest(
@@ -43,7 +45,12 @@ def run_earnings_backtest(
     slippage_bps: float = 5.0,
     batch_size: int = 50,
     tickers: list[str] | None = None,
+    *,
+    position_size: float = DEFAULT_POSITION_NOTIONAL,
+    include_estimated: bool = False,
 ) -> list[EarningsTrade]:
+    if position_size <= 0:
+        raise ValueError("position_size must be > 0")
     costs = build_cost_model(cost_model, commission_bps=float(commission_bps))
     fees_paid: dict[str, float] = {}
 
@@ -58,6 +65,8 @@ def run_earnings_backtest(
         price_window=lambda events_df, cutoff: _predrift_price_window(
             events_df, cutoff, days_before
         ),
+        include_estimated=include_estimated,
+        load_membership=load_sp500_membership_dates,
     )
     events_df = prepared.events
     price_data = prepared.prices
@@ -83,23 +92,32 @@ def run_earnings_backtest(
             bars,
             ed,
             days_before,
-            released_before_close=_release_flag(event.get("released_before_close"))
-            is True,
+            released_before_close=_release_flag(event.get("released_before_close")),
         )
         if entry_date is None or exit_date is None:
             continue
 
-        entry_bar = bars[bars.index == pd.Timestamp(entry_date)]
+        entry_ts = pd.Timestamp(entry_date)
+        entry_bar = bars[bars.index == entry_ts]
         exit_bar = bars[bars.index == pd.Timestamp(exit_date)]
 
         if entry_bar.empty or exit_bar.empty:
             continue
 
-        entry_price = float(entry_bar.iloc[-1]["close"])
+        entry_price = float(entry_bar.iloc[-1]["open"])
         exit_price = float(exit_bar.iloc[-1]["close"])
+        if entry_price <= 0:
+            continue
 
         entry_price, exit_price = fixed_bps_round_trip(
             entry_price, exit_price, slippage_bps
+        )
+
+        prior_bars = bars[bars.index < entry_ts]
+        signal_date = (
+            prior_bars.index[-1]
+            if not prior_bars.empty
+            else entry_ts - pd.Timedelta(days=1)
         )
 
         scores: dict[str, float] = {}
@@ -113,7 +131,7 @@ def run_earnings_backtest(
                     ed,
                     bars,
                     threshold=0.0,
-                    as_of_date=pd.Timestamp(entry_date),
+                    as_of_date=signal_date,
                 )
             elif strat_name == "analyst_sentiment":
                 if not _can_use_current_snapshot(entry_date):
@@ -149,8 +167,9 @@ def run_earnings_backtest(
 
         passed_filter = final_score >= min_score
 
+        shares = position_size / entry_price
         ret_raw, ret_net, trade_fees = apply_round_trip_costs(
-            entry_price, exit_price, costs
+            entry_price, exit_price, costs, shares=shares
         )
         if passed_filter:
             for name, amount in trade_fees.items():
@@ -188,7 +207,7 @@ def run_earnings_backtest(
 def _predrift_price_window(
     events_df: pd.DataFrame, cutoff_date: date, days_before: int = 1
 ) -> tuple[date, date]:
-    pad = timedelta(days=int((_SIGNAL_BARS + days_before) * 1.6) + 10)
+    pad = timedelta(days=int((_SIGNAL_BARS + days_before + 2) * 1.6) + 10)
     earliest = events_df["earnings_date"].min().date() - pad
     latest = (events_df["earnings_date"].max() + pd.Timedelta(days=5)).date()
     price_start = max(earliest, cutoff_date - pad)
@@ -221,12 +240,14 @@ def _find_entry_exit(
     earnings_date: pd.Timestamp,
     days_before: int,
     *,
-    released_before_close: bool = False,
+    released_before_close: bool | None = None,
 ) -> tuple[date | None, date | None]:
     ed = pd.Timestamp(earnings_date).normalize()
 
     exit_bars = (
-        bars[bars.index < ed] if released_before_close else bars[bars.index <= ed]
+        bars[bars.index <= ed]
+        if released_before_close is False
+        else bars[bars.index < ed]
     )
     if exit_bars.empty:
         return None, None

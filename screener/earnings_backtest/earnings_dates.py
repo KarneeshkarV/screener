@@ -30,6 +30,20 @@ logger = logging.getLogger(__name__)
 INDIA_EARNINGS_FILING_LAG_DAYS = 60
 
 
+def _announcement_timestamp_iso(
+    stamp: pd.Timestamp, ticker: str | None = None
+) -> str | None:
+    ts = pd.Timestamp(stamp)
+    if ts.tzinfo is not None:
+        if ticker:
+            ts = ts.tz_convert(session_for(ticker).timezone).tz_localize(None)
+        else:
+            ts = ts.tz_localize(None)
+    if ts.time() == clock_time(0):
+        return None
+    return ts.isoformat()
+
+
 def _released_before_close(stamp: pd.Timestamp, ticker: str) -> bool | None:
     session = session_for(ticker)
     ts = pd.Timestamp(stamp)
@@ -50,9 +64,12 @@ def _earnings_to_records(
         records.append(
             {
                 "earnings_date": ts.date().isoformat(),
+                "announcement_timestamp": _announcement_timestamp_iso(stamp, ticker),
                 "released_before_close": (
                     _released_before_close(stamp, ticker) if ticker else None
                 ),
+                "date_source": "yfinance",
+                "is_estimated": False,
                 "eps_estimate": jsonable(row.get("EPS Estimate", float("nan"))),
                 "reported_eps": jsonable(row.get("Reported EPS", float("nan"))),
                 "surprise_pct": jsonable(row.get("Surprise(%)", float("nan"))),
@@ -172,16 +189,22 @@ def fetch_earnings_dates_nse() -> pd.DataFrame | None:
                     if not symbol or not dt_str:
                         continue
                     try:
-                        ann_date = pd.Timestamp(dt_str).normalize()
+                        ann_ts = pd.Timestamp(dt_str)
+                        ann_date = ann_ts.normalize()
                     except Exception:
                         continue
                     rows.append(
                         {
                             "ticker": f"{symbol}.NS",
                             "earnings_date": ann_date,
-                            "released_before_close": _released_before_close(
-                                pd.Timestamp(dt_str), f"{symbol}.NS"
+                            "announcement_timestamp": _announcement_timestamp_iso(
+                                ann_ts, f"{symbol}.NS"
                             ),
+                            "released_before_close": _released_before_close(
+                                ann_ts, f"{symbol}.NS"
+                            ),
+                            "date_source": "nse",
+                            "is_estimated": False,
                             "desc": ann.get("desc", ""),
                         }
                     )
@@ -221,9 +244,12 @@ def _earnings_rows_for_ticker(ticker: str, years: int) -> list[dict[str, Any]]:
             {
                 "ticker": ticker,
                 "earnings_date": idx.date() if hasattr(idx, "date") else idx,
+                "announcement_timestamp": row.get("announcement_timestamp"),
                 "released_before_close": _release_flag(
                     row.get("released_before_close")
                 ),
+                "date_source": row.get("date_source") or "yfinance",
+                "is_estimated": bool(row.get("is_estimated", False)),
                 "eps_estimate": row.get("EPS Estimate", float("nan")),
                 "reported_eps": row.get("Reported EPS", float("nan")),
                 "surprise_pct": row.get("Surprise(%)", float("nan")),
@@ -293,7 +319,10 @@ def fetch_earnings_dates_openscreener(
             records.append(
                 {
                     "earnings_date": announce_date.date().isoformat(),
+                    "announcement_timestamp": None,
                     "period_end": period_end.date().isoformat(),
+                    "date_source": "openscreener_estimated",
+                    "is_estimated": True,
                     "eps_estimate": None,
                     "reported_eps": jsonable(item.get("eps")),
                     "surprise_pct": None,
@@ -315,7 +344,15 @@ def fetch_earnings_dates_openscreener(
             extra={"ticker": ticker, "error": str(exc)},
         )
         return None
-    return _earnings_from_records(records)
+    df = _earnings_from_records(records)
+    if df is not None:
+        if "date_source" not in df.columns:
+            df["date_source"] = "openscreener_estimated"
+        if "is_estimated" not in df.columns:
+            df["is_estimated"] = True
+        if "announcement_timestamp" not in df.columns:
+            df["announcement_timestamp"] = None
+    return df
 
 
 def _openscreener_earnings_rows_for_ticker(
@@ -330,7 +367,10 @@ def _openscreener_earnings_rows_for_ticker(
             {
                 "ticker": ticker,
                 "earnings_date": idx.date() if hasattr(idx, "date") else idx,
+                "announcement_timestamp": row.get("announcement_timestamp"),
                 "period_end": row.get("period_end"),
+                "date_source": row.get("date_source") or "openscreener_estimated",
+                "is_estimated": bool(row.get("is_estimated", True)),
                 "eps_estimate": row.get("EPS Estimate", float("nan")),
                 "reported_eps": row.get("Reported EPS", float("nan")),
                 "surprise_pct": row.get("Surprise(%)", float("nan")),
@@ -409,7 +449,10 @@ def fetch_earnings_dates_fmp(
             records.append(
                 {
                     "earnings_date": ed.date().isoformat(),
+                    "announcement_timestamp": None,
                     "released_before_close": released_before_close,
+                    "date_source": "fmp",
+                    "is_estimated": False,
                     "eps_estimate": jsonable(eps_est),
                     "reported_eps": jsonable(eps),
                     "surprise_pct": jsonable(surprise),
@@ -443,9 +486,12 @@ def _fmp_earnings_rows_for_ticker(ticker: str, years: int) -> list[dict[str, Any
             {
                 "ticker": ticker,
                 "earnings_date": idx.date() if hasattr(idx, "date") else idx,
+                "announcement_timestamp": row.get("announcement_timestamp"),
                 "released_before_close": _release_flag(
                     row.get("released_before_close")
                 ),
+                "date_source": row.get("date_source") or "fmp",
+                "is_estimated": bool(row.get("is_estimated", False)),
                 "eps_estimate": row.get("EPS Estimate", float("nan")),
                 "reported_eps": row.get("Reported EPS", float("nan")),
                 "surprise_pct": row.get("Surprise(%)", float("nan")),
@@ -518,9 +564,12 @@ def _collect_india_fmp_events(
                 {
                     "ticker": row["ticker"],
                     "earnings_date": row["earnings_date"],
+                    "announcement_timestamp": row.get("announcement_timestamp"),
                     "released_before_close": _release_flag(
                         row.get("released_before_close")
                     ),
+                    "date_source": row.get("date_source") or "nse",
+                    "is_estimated": bool(row.get("is_estimated", False)),
                     "eps_estimate": (
                         fmp_match["eps_estimate"] if fmp_match else float("nan")
                     ),
@@ -542,7 +591,10 @@ def _collect_india_fmp_events(
             {
                 "ticker": fmp_row["ticker"],
                 "earnings_date": fmp_row["earnings_date"],
+                "announcement_timestamp": fmp_row.get("announcement_timestamp"),
                 "released_before_close": fmp_row.get("released_before_close"),
+                "date_source": fmp_row.get("date_source") or "fmp",
+                "is_estimated": bool(fmp_row.get("is_estimated", False)),
                 "eps_estimate": fmp_row["eps_estimate"],
                 "reported_eps": fmp_row["reported_eps"],
                 "surprise_pct": fmp_row["surprise_pct"],
@@ -581,9 +633,12 @@ def collect_earnings_events(
                     {
                         "ticker": row["ticker"],
                         "earnings_date": row["earnings_date"],
+                        "announcement_timestamp": row.get("announcement_timestamp"),
                         "released_before_close": _release_flag(
                             row.get("released_before_close")
                         ),
+                        "date_source": row.get("date_source") or "nse",
+                        "is_estimated": bool(row.get("is_estimated", False)),
                         "eps_estimate": float("nan"),
                         "reported_eps": float("nan"),
                         "surprise_pct": float("nan"),
@@ -604,7 +659,11 @@ def collect_earnings_events(
                     quarter = pd.Timestamp(pe).to_period("Q")
                     if (str(osc_row["ticker"]), quarter) in nse_quarters:
                         continue
-                rows.append({k: v for k, v in osc_row.items() if k != "period_end"})
+                row_out = {k: v for k, v in osc_row.items() if k != "period_end"}
+                row_out.setdefault("announcement_timestamp", None)
+                row_out.setdefault("date_source", "openscreener_estimated")
+                row_out.setdefault("is_estimated", True)
+                rows.append(row_out)
     else:
         for i in range(0, len(tickers), batch_size):
             batch = tickers[i : i + batch_size]
@@ -627,13 +686,48 @@ def collect_earnings_events(
     return pd.DataFrame(rows)
 
 
-def events_to_dates_map(events: pd.DataFrame) -> dict[str, list[date]]:
+def filter_estimated_earnings(
+    events: pd.DataFrame,
+    *,
+    include_estimated: bool = False,
+    context: str = "earnings",
+) -> pd.DataFrame:
+    if events is None or events.empty or include_estimated:
+        return events
+    is_est = pd.Series(False, index=events.index)
+    if "is_estimated" in events.columns:
+        is_est = is_est | events["is_estimated"].eq(True)
+    if "date_source" in events.columns:
+        is_est = is_est | events["date_source"].eq("openscreener_estimated")
+    dropped = int(is_est.sum())
+    if dropped == 0:
+        return events
+    logger.warning(
+        "dropped_estimated_earnings_dates: excluded %d synthetic/estimated earnings "
+        "row(s) in %s (pass include_estimated=True to opt in)",
+        dropped,
+        context,
+        extra={"context": context, "dropped": dropped, "total": len(events)},
+    )
+    return events.loc[~is_est].copy()
+
+
+def events_to_dates_map(
+    events: pd.DataFrame,
+    *,
+    include_estimated: bool = False,
+) -> dict[str, list[date]]:
     if events is None or events.empty:
         return {}
     if "ticker" not in events.columns or "earnings_date" not in events.columns:
         return {}
+    filtered = filter_estimated_earnings(
+        events, include_estimated=include_estimated, context="earnings_blackout"
+    )
+    if filtered.empty:
+        return {}
     out: dict[str, list[date]] = {}
-    for ticker, group in events.groupby("ticker", sort=False):
+    for ticker, group in filtered.groupby("ticker", sort=False):
         dates: list[date] = []
         for raw in group["earnings_date"]:
             ts = pd.Timestamp(raw)
@@ -651,6 +745,7 @@ def load_earnings_dates_map(
     *,
     years: int = 5,
     collect_fn: Any | None = None,
+    include_estimated: bool = False,
 ) -> dict[str, list[date]]:
     if not tickers:
         return {}
@@ -663,7 +758,7 @@ def load_earnings_dates_map(
             extra={"market": market, "n_tickers": len(tickers), "error": str(exc)},
         )
         return {}
-    return events_to_dates_map(events)
+    return events_to_dates_map(events, include_estimated=include_estimated)
 
 
 def next_earnings_date(

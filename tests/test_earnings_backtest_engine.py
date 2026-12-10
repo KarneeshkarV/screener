@@ -106,8 +106,9 @@ def test_earnings_flat_cost_model_uses_per_fill_commission(monkeypatch) -> None:
     assert trade.details["raw_return_pct"] == pytest.approx(raw * 100, abs=1e-4)
     assert trade.return_pct == pytest.approx(net * 100, abs=1e-4)
     assert "commission" in trade.details["fees"]
+    shares = engine_module.DEFAULT_POSITION_NOTIONAL / entry
     assert trade.details["fees"]["commission"] == pytest.approx(
-        entry * 0.001 + exit_ * 0.001, abs=1e-6
+        (entry * shares + exit_ * shares) * 0.001, abs=1e-6
     )
 
 
@@ -280,3 +281,276 @@ def test_report_after_the_close_still_exits_at_its_own_close(monkeypatch) -> Non
     assert [(t.entry_date, t.exit_date) for t in trades] == [
         (IDX[29].date(), report_day.date())
     ]
+
+
+def test_pre_earnings_signals_cannot_see_entry_date_close_or_volume(
+    monkeypatch,
+) -> None:
+    report_day = IDX[30]
+    entry_day = IDX[29]
+
+    def _flat_bars() -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "open": [100.0] * len(IDX),
+                "high": [101.0] * len(IDX),
+                "low": [99.0] * len(IDX),
+                "close": [100.0] * len(IDX),
+                "volume": [10_000.0] * len(IDX),
+            },
+            index=IDX,
+        )
+
+    baseline = _flat_bars()
+    mutated = _flat_bars()
+    mutated.loc[entry_day, "close"] = 110.0
+    mutated.loc[entry_day, "high"] = 111.0
+    mutated.loc[entry_day, "volume"] = 500_000.0
+
+    amc_event = _events(report_day.date()).assign(released_before_close=False)
+    monkeypatch.setattr(
+        engine_module, "collect_earnings_events", lambda *a, **kw: amc_event
+    )
+
+    for strat in ("price_momentum", "volume_surge"):
+        monkeypatch.setattr(
+            engine_module, "fetch_price_data", lambda *a, **kw: {"AAA": baseline}
+        )
+        base_trades = run_earnings_backtest(
+            market="us",
+            strategy=strat,
+            days_before=1,
+            min_score=0.5,
+            slippage_bps=0.0,
+            tickers=["AAA"],
+        )
+        monkeypatch.setattr(
+            engine_module, "fetch_price_data", lambda *a, **kw: {"AAA": mutated}
+        )
+        mut_trades = run_earnings_backtest(
+            market="us",
+            strategy=strat,
+            days_before=1,
+            min_score=0.5,
+            slippage_bps=0.0,
+            tickers=["AAA"],
+        )
+
+        assert len(base_trades) == 1 and len(mut_trades) == 1
+        assert base_trades[0].entry_date == entry_day.date()
+        assert mut_trades[0].score == base_trades[0].score
+        assert mut_trades[0].passed_filter == base_trades[0].passed_filter
+        assert mut_trades[0].entry_price == base_trades[0].entry_price == 100.0
+        sig_date = mut_trades[0].details["signals"][strat]["signal_date"]
+        assert sig_date == IDX[28].date().isoformat()
+
+
+def test_unknown_release_time_exits_prior_bar_while_confirmed_amc_exits_event_bar(
+    monkeypatch,
+) -> None:
+    report_day = IDX[30]
+    bars = _bars(IDX)
+    bars.loc[report_day, ["open", "high", "low", "close"]] = [
+        180.0,
+        181.0,
+        179.0,
+        180.0,
+    ]
+    monkeypatch.setattr(
+        engine_module, "fetch_price_data", lambda *a, **kw: {"AAA": bars}
+    )
+
+    unknown_events = _events(report_day.date()).assign(released_before_close=None)
+    monkeypatch.setattr(
+        engine_module, "collect_earnings_events", lambda *a, **kw: unknown_events
+    )
+    unknown_trades = run_earnings_backtest(
+        market="us",
+        strategy="price_momentum",
+        days_before=1,
+        min_score=0.0,
+        slippage_bps=0.0,
+        tickers=["AAA"],
+    )
+    assert len(unknown_trades) == 1
+    assert unknown_trades[0].entry_date == IDX[28].date()
+    assert unknown_trades[0].exit_date == IDX[29].date()
+    assert unknown_trades[0].exit_price < 180.0
+
+    amc_events = _events(report_day.date()).assign(released_before_close=False)
+    monkeypatch.setattr(
+        engine_module, "collect_earnings_events", lambda *a, **kw: amc_events
+    )
+    amc_trades = run_earnings_backtest(
+        market="us",
+        strategy="price_momentum",
+        days_before=1,
+        min_score=0.0,
+        slippage_bps=0.0,
+        tickers=["AAA"],
+    )
+    assert len(amc_trades) == 1
+    assert amc_trades[0].entry_date == IDX[29].date()
+    assert amc_trades[0].exit_date == report_day.date()
+    assert amc_trades[0].exit_price == pytest.approx(180.0)
+
+
+def test_earnings_backtest_passes_realistic_shares_to_cost_model(monkeypatch) -> None:
+    _patch_single_event(monkeypatch)
+
+    large = run_earnings_backtest(
+        market="us",
+        strategy="price_momentum",
+        min_score=0.0,
+        cost_model="us_vested",
+        slippage_bps=0.0,
+        tickers=["AAA"],
+        position_size=20_000.0,
+    )
+    one_share_like = run_earnings_backtest(
+        market="us",
+        strategy="price_momentum",
+        min_score=0.0,
+        cost_model="us_vested",
+        slippage_bps=0.0,
+        tickers=["AAA"],
+        position_size=128.0,
+    )
+
+    assert len(large) == 1 and len(one_share_like) == 1
+    assert large[0].details["fees"]["brokerage"] == pytest.approx(70.0)
+    expected_shares = 20_000.0 / large[0].entry_price
+    assert large[0].details["fees"]["taf"] == pytest.approx(
+        expected_shares * 0.000195, rel=1e-4
+    )
+    assert large[0].return_pct > one_share_like[0].return_pct
+
+    with pytest.raises(ValueError, match="position_size"):
+        run_earnings_backtest("us", tickers=["AAA"], position_size=0.0)
+
+
+def test_earnings_backtest_excludes_estimated_dates_by_default(
+    monkeypatch, caplog
+) -> None:
+    import logging
+
+    events = pd.DataFrame(
+        [
+            {
+                "ticker": "REAL",
+                "earnings_date": IDX[30].date(),
+                "date_source": "nse",
+                "is_estimated": False,
+                "eps_estimate": 1.0,
+                "reported_eps": 1.1,
+                "surprise_pct": 10.0,
+            },
+            {
+                "ticker": "EST",
+                "earnings_date": IDX[30].date(),
+                "date_source": "openscreener_estimated",
+                "is_estimated": True,
+                "eps_estimate": float("nan"),
+                "reported_eps": 1.1,
+                "surprise_pct": float("nan"),
+            },
+        ]
+    )
+    monkeypatch.setattr(
+        engine_module, "collect_earnings_events", lambda *a, **kw: events
+    )
+    monkeypatch.setattr(
+        engine_module,
+        "fetch_price_data",
+        lambda *a, **kw: {"REAL": _bars(IDX), "EST": _bars(IDX)},
+    )
+
+    with caplog.at_level(logging.WARNING):
+        default_trades = run_earnings_backtest(
+            market="india",
+            strategy="price_momentum",
+            min_score=0.0,
+            tickers=["REAL", "EST"],
+        )
+    assert [t.ticker for t in default_trades] == ["REAL"]
+    assert "dropped_estimated_earnings_dates" in caplog.text
+
+    opt_in_trades = run_earnings_backtest(
+        market="india",
+        strategy="price_momentum",
+        min_score=0.0,
+        tickers=["REAL", "EST"],
+        include_estimated=True,
+    )
+    assert [t.ticker for t in opt_in_trades] == ["REAL", "EST"]
+
+
+def test_prepare_earnings_run_survivorship_warning_and_sp500_membership_filter(
+    caplog,
+) -> None:
+    import logging
+
+    from screener.earnings_backtest.prepare import prepare_earnings_run
+
+    events = pd.DataFrame(
+        [
+            {"ticker": "OLD", "earnings_date": IDX[20].date()},
+            {"ticker": "NEW", "earnings_date": IDX[20].date()},
+            {"ticker": "NEW", "earnings_date": IDX[30].date()},
+        ]
+    )
+    bars = {"OLD": _bars(IDX), "NEW": _bars(IDX)}
+
+    with caplog.at_level(logging.WARNING):
+        prepared_in = prepare_earnings_run(
+            market="india",
+            years=3,
+            batch_size=50,
+            tickers=None,
+            load_universe=lambda _m: ["OLD", "NEW"],
+            collect_events=lambda *a, **kw: events,
+            fetch_prices=lambda *a, **kw: bars,
+            price_window=lambda _e, _c: (IDX[0].date(), IDX[-1].date()),
+        )
+    assert any("survivorship bias" in w for w in prepared_in.warnings)
+    assert "Nifty 500" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        prepared_us = prepare_earnings_run(
+            market="us",
+            years=3,
+            batch_size=50,
+            tickers=None,
+            load_universe=lambda _m: ["OLD", "NEW"],
+            collect_events=lambda *a, **kw: events,
+            fetch_prices=lambda *a, **kw: bars,
+            price_window=lambda _e, _c: (IDX[0].date(), IDX[-1].date()),
+            load_membership=lambda: {"OLD": IDX[0].date(), "NEW": IDX[25].date()},
+        )
+    kept = [
+        (row["ticker"], pd.Timestamp(row["earnings_date"]).date())
+        for _, row in prepared_us.events.iterrows()
+    ]
+    assert kept == [("OLD", IDX[20].date()), ("NEW", IDX[30].date())]
+    assert any(
+        "survivorship bias" in w and "1 pre-inclusion" in w
+        for w in prepared_us.warnings
+    )
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        prepared_fallback = prepare_earnings_run(
+            market="us",
+            years=3,
+            batch_size=50,
+            tickers=None,
+            load_universe=lambda _m: ["OLD"],
+            collect_events=lambda *a, **kw: events.iloc[:1],
+            fetch_prices=lambda *a, **kw: bars,
+            price_window=lambda _e, _c: (IDX[0].date(), IDX[-1].date()),
+            load_membership=lambda: None,
+        )
+    assert any(
+        "survivorship bias" in w and "S&P 500" in w for w in prepared_fallback.warnings
+    )

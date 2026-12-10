@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 
 import numpy as np
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 
 def _preview_warning(symbols: list[str], template: str) -> str:
@@ -234,6 +237,7 @@ def _build_rolling_candidate_matrices(
     require_next_bar: bool = True,
     min_score: float | None = None,
     max_stale_sessions: int = 0,
+    earnings_schedule_known: bool = False,
 ) -> _RollingCandidateMatrices:
     master_ix = pd.DatetimeIndex(master_dates)
     valid_tickers = [
@@ -283,11 +287,13 @@ def _build_rolling_candidate_matrices(
     ):
         day_ord = master_ix.map(pd.Timestamp.toordinal).to_numpy(dtype=np.int64)
         missing_earnings: list[str] = []
+        gated_tickers = 0
         for tv in valid_tickers:
             edates = earnings_blackout.get(tv) or []
             if not edates:
                 missing_earnings.append(tv)
                 continue
+            gated_tickers += 1
             ed_ord = np.fromiter(
                 (pd.Timestamp(d).toordinal() for d in edates),
                 dtype=np.int64,
@@ -296,6 +302,15 @@ def _build_rolling_candidate_matrices(
             diffs = ed_ord[None, :] - day_ord[:, None]
             in_blackout = ((diffs >= 0) & (diffs <= earnings_blackout_days)).any(axis=1)
             signal_np[in_blackout, col_by_ticker[tv]] = False
+        if gated_tickers and not earnings_schedule_known:
+            caveat = (
+                "earnings blackout uses realized event dates without schedule "
+                "publication timestamps; pre-event gating assumes announcement "
+                "dates were known in advance"
+            )
+            if warnings is not None:
+                warnings.append(caveat)
+            logger.warning("earnings_blackout_without_schedule_timestamps")
         if missing_earnings and warnings is not None:
             warnings.append(
                 _preview_warning(

@@ -116,12 +116,16 @@ def test_earnings_from_records_empty():
     assert earnings_dates._earnings_from_records([]) is None
 
 
-def test_load_sp500(monkeypatch):
+def test_load_sp500(monkeypatch, caplog):
+    import logging
+
     fake_univ = types.SimpleNamespace(symbols=["AAA", "BBB"])
     universes = types.ModuleType("screener.universes")
     universes.load_current_universe = lambda name: fake_univ
     monkeypatch.setitem(sys.modules, "screener.universes", universes)
-    assert ebd.load_sp500() == ["AAA", "BBB"]
+    with caplog.at_level(logging.WARNING):
+        assert ebd.load_sp500() == ["AAA", "BBB"]
+    assert "earnings_universe_survivorship_bias" in caplog.text
 
 
 def test_load_universe_dispatch(monkeypatch):
@@ -133,12 +137,29 @@ def test_load_universe_dispatch(monkeypatch):
         ebd.load_universe("mars")
 
 
-def test_load_nifty500_delegates_to_universes(monkeypatch):
+def test_load_nifty500_delegates_to_universes(monkeypatch, caplog):
+    import logging
+
     fake_univ = types.SimpleNamespace(symbols=("AAA.NS", "BBB.NS"))
     universes = types.ModuleType("screener.universes")
     universes.load_current_universe = lambda name: fake_univ
     monkeypatch.setitem(sys.modules, "screener.universes", universes)
-    assert ebd.load_nifty500() == ["AAA.NS", "BBB.NS"]
+    with caplog.at_level(logging.WARNING):
+        assert ebd.load_nifty500() == ["AAA.NS", "BBB.NS"]
+    assert "earnings_universe_survivorship_bias" in caplog.text
+
+
+def test_load_sp500_membership_dates_handles_success_and_failure(monkeypatch):
+    universes = types.ModuleType("screener.universes")
+    universes.load_sp500_membership = lambda: {"AAA": date(2020, 1, 1)}
+    monkeypatch.setitem(sys.modules, "screener.universes", universes)
+    assert ebd.load_sp500_membership_dates() == {"AAA": date(2020, 1, 1)}
+
+    def boom():
+        raise RuntimeError("offline")
+
+    universes.load_sp500_membership = boom
+    assert ebd.load_sp500_membership_dates() is None
 
 
 def test_fetch_earnings_dates_yf_cache_hit(monkeypatch):
