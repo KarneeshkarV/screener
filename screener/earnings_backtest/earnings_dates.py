@@ -30,15 +30,17 @@ logger = logging.getLogger(__name__)
 INDIA_EARNINGS_FILING_LAG_DAYS = 60
 
 
+def _local_session_ts(stamp: pd.Timestamp, ticker: str) -> pd.Timestamp:
+    ts = pd.Timestamp(stamp)
+    if ts.tzinfo is not None:
+        return ts.tz_convert(session_for(ticker).timezone).tz_localize(None)
+    return ts
+
+
 def _announcement_timestamp_iso(
     stamp: pd.Timestamp, ticker: str | None = None
 ) -> str | None:
-    ts = pd.Timestamp(stamp)
-    if ts.tzinfo is not None:
-        if ticker:
-            ts = ts.tz_convert(session_for(ticker).timezone).tz_localize(None)
-        else:
-            ts = ts.tz_localize(None)
+    ts = _local_session_ts(stamp, ticker) if ticker else pd.Timestamp(stamp)
     if ts.time() == clock_time(0):
         return None
     return ts.isoformat()
@@ -46,9 +48,7 @@ def _announcement_timestamp_iso(
 
 def _released_before_close(stamp: pd.Timestamp, ticker: str) -> bool | None:
     session = session_for(ticker)
-    ts = pd.Timestamp(stamp)
-    if ts.tzinfo is not None:
-        ts = ts.tz_convert(session.timezone).tz_localize(None)
+    ts = _local_session_ts(stamp, ticker)
     if ts.time() == clock_time(0):
         return None
     return ts.time() < session.close
@@ -344,15 +344,7 @@ def fetch_earnings_dates_openscreener(
             extra={"ticker": ticker, "error": str(exc)},
         )
         return None
-    df = _earnings_from_records(records)
-    if df is not None:
-        if "date_source" not in df.columns:
-            df["date_source"] = "openscreener_estimated"
-        if "is_estimated" not in df.columns:
-            df["is_estimated"] = True
-        if "announcement_timestamp" not in df.columns:
-            df["announcement_timestamp"] = None
-    return df
+    return _earnings_from_records(records)
 
 
 def _openscreener_earnings_rows_for_ticker(
@@ -659,11 +651,7 @@ def collect_earnings_events(
                     quarter = pd.Timestamp(pe).to_period("Q")
                     if (str(osc_row["ticker"]), quarter) in nse_quarters:
                         continue
-                row_out = {k: v for k, v in osc_row.items() if k != "period_end"}
-                row_out.setdefault("announcement_timestamp", None)
-                row_out.setdefault("date_source", "openscreener_estimated")
-                row_out.setdefault("is_estimated", True)
-                rows.append(row_out)
+                rows.append({k: v for k, v in osc_row.items() if k != "period_end"})
     else:
         for i in range(0, len(tickers), batch_size):
             batch = tickers[i : i + batch_size]

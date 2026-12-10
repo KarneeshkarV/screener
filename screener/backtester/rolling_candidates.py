@@ -237,7 +237,6 @@ def _build_rolling_candidate_matrices(
     require_next_bar: bool = True,
     min_score: float | None = None,
     max_stale_sessions: int = 0,
-    earnings_schedule_known: bool = False,
 ) -> _RollingCandidateMatrices:
     master_ix = pd.DatetimeIndex(master_dates)
     valid_tickers = [
@@ -302,15 +301,12 @@ def _build_rolling_candidate_matrices(
             diffs = ed_ord[None, :] - day_ord[:, None]
             in_blackout = ((diffs >= 0) & (diffs <= earnings_blackout_days)).any(axis=1)
             signal_np[in_blackout, col_by_ticker[tv]] = False
-        if gated_tickers and not earnings_schedule_known:
-            caveat = (
+        if gated_tickers and warnings is not None:
+            warnings.append(
                 "earnings blackout uses realized event dates without schedule "
                 "publication timestamps; pre-event gating assumes announcement "
                 "dates were known in advance"
             )
-            if warnings is not None:
-                warnings.append(caveat)
-            logger.warning("earnings_blackout_without_schedule_timestamps")
         if missing_earnings and warnings is not None:
             warnings.append(
                 _preview_warning(

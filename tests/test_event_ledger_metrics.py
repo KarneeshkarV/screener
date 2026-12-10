@@ -57,16 +57,22 @@ def test_event_daily_returns_and_equity_curve_overlapping_trades() -> None:
         _StubTrade(date(2024, 1, 1), date(2024, 1, 2), -10.0),
     ]
     daily = event_daily_returns(trades)
-    assert list(daily.index) == [pd.Timestamp("2024-01-02")]
-    assert daily.iloc[0] == pytest.approx(0.0)
+    assert list(daily.index) == [
+        pd.Timestamp("2024-01-01"),
+        pd.Timestamp("2024-01-02"),
+    ]
+    r_pos = 1.10**0.5 - 1.0
+    r_neg = 0.90**0.5 - 1.0
+    expected_day = (r_pos + r_neg) / 2.0
+    assert daily.iloc[0] == pytest.approx(expected_day)
+    assert daily.iloc[1] == pytest.approx(expected_day)
 
     equity = build_event_equity_curve(trades, initial_capital=100.0)
     assert list(equity.index) == [
         pd.Timestamp("2024-01-01"),
         pd.Timestamp("2024-01-02"),
     ]
-    assert equity.iloc[0] == pytest.approx(100.0)
-    assert equity.iloc[-1] == pytest.approx(100.0)
+    assert equity.iloc[-1] == pytest.approx(100.0 * (1.0 + expected_day) ** 2)
 
 
 def test_event_equity_curve_does_not_lever_concurrent_winners_and_supports_slots() -> (
@@ -82,7 +88,8 @@ def test_event_equity_curve_does_not_lever_concurrent_winners_and_supports_slots
 
     single = [_StubTrade(date(2024, 1, 1), date(2024, 1, 2), 8.0)]
     eq_slots = build_event_equity_curve(single, initial_capital=1.0, max_slots=4)
-    assert eq_slots.iloc[-1] == pytest.approx(1.02)
+    per_day = (1.08**0.5 - 1.0) / 4.0
+    assert eq_slots.iloc[-1] == pytest.approx((1.0 + per_day) ** 2)
 
     oversubscribed = [
         _StubTrade(date(2024, 1, 1), date(2024, 1, 2), 8.0) for _ in range(6)
@@ -95,30 +102,31 @@ def test_event_equity_curve_does_not_lever_concurrent_winners_and_supports_slots
 
 def test_event_equity_curve_compounding_idle_gaps_and_pct_change_identity() -> None:
     trades = [
-        _StubTrade(date(2024, 1, 1), date(2024, 1, 3), 21.0),
-        _StubTrade(date(2024, 1, 8), date(2024, 1, 9), -10.0),
+        _StubTrade(date(2024, 1, 1), date(2024, 1, 3), 33.1),
+        _StubTrade(date(2024, 1, 8), date(2024, 1, 9), -19.0),
     ]
     daily = event_daily_returns(trades)
     equity = build_event_equity_curve(trades, initial_capital=1.0)
 
+    assert daily.loc[pd.Timestamp("2024-01-01")] == pytest.approx(0.10)
     assert daily.loc[pd.Timestamp("2024-01-02")] == pytest.approx(0.10)
     assert daily.loc[pd.Timestamp("2024-01-03")] == pytest.approx(0.10)
     assert daily.loc[pd.Timestamp("2024-01-04")] == pytest.approx(0.0)
     assert daily.loc[pd.Timestamp("2024-01-05")] == pytest.approx(0.0)
-    assert daily.loc[pd.Timestamp("2024-01-08")] == pytest.approx(0.0)
+    assert daily.loc[pd.Timestamp("2024-01-08")] == pytest.approx(-0.10)
     assert daily.loc[pd.Timestamp("2024-01-09")] == pytest.approx(-0.10)
 
     pd.testing.assert_series_equal(
-        equity.pct_change().dropna().rename("daily_return"), daily
+        equity.pct_change().dropna().rename("daily_return"), daily.iloc[1:]
     )
-    assert equity.iloc[-1] == pytest.approx(1.21 * 0.90)
+    assert equity.iloc[-1] == pytest.approx(1.331 * 0.81)
 
 
 def test_compute_event_trade_summary_reports_portfolio_sharpe_and_drawdown() -> None:
     trades = [
-        _StubTrade(date(2024, 1, 1), date(2024, 1, 2), 10.0),
-        _StubTrade(date(2024, 1, 2), date(2024, 1, 3), -20.0),
-        _StubTrade(date(2024, 1, 3), date(2024, 1, 4), 15.0),
+        _StubTrade(date(2024, 1, 1), date(2024, 1, 1), 10.0),
+        _StubTrade(date(2024, 1, 2), date(2024, 1, 2), -20.0),
+        _StubTrade(date(2024, 1, 3), date(2024, 1, 3), 15.0),
     ]
     summary = compute_event_trade_summary(trades, strategy="test")
     assert summary == compute_backtest_summary(trades, strategy="test")

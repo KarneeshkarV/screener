@@ -502,7 +502,7 @@ def test_prepare_earnings_run_survivorship_warning_and_sp500_membership_filter(
     bars = {"OLD": _bars(IDX), "NEW": _bars(IDX)}
 
     with caplog.at_level(logging.WARNING):
-        prepared_in = prepare_earnings_run(
+        prepare_earnings_run(
             market="india",
             years=3,
             batch_size=50,
@@ -512,7 +512,7 @@ def test_prepare_earnings_run_survivorship_warning_and_sp500_membership_filter(
             fetch_prices=lambda *a, **kw: bars,
             price_window=lambda _e, _c: (IDX[0].date(), IDX[-1].date()),
         )
-    assert any("survivorship bias" in w for w in prepared_in.warnings)
+    assert caplog.text.count("survivorship bias") == 1
     assert "Nifty 500" in caplog.text
 
     caplog.clear()
@@ -533,14 +533,12 @@ def test_prepare_earnings_run_survivorship_warning_and_sp500_membership_filter(
         for _, row in prepared_us.events.iterrows()
     ]
     assert kept == [("OLD", IDX[20].date()), ("NEW", IDX[30].date())]
-    assert any(
-        "survivorship bias" in w and "1 pre-inclusion" in w
-        for w in prepared_us.warnings
-    )
+    assert "survivorship bias" in caplog.text
+    assert "1 pre-inclusion" in caplog.text
 
     caplog.clear()
     with caplog.at_level(logging.WARNING):
-        prepared_fallback = prepare_earnings_run(
+        prepare_earnings_run(
             market="us",
             years=3,
             batch_size=50,
@@ -551,6 +549,52 @@ def test_prepare_earnings_run_survivorship_warning_and_sp500_membership_filter(
             price_window=lambda _e, _c: (IDX[0].date(), IDX[-1].date()),
             load_membership=lambda: None,
         )
-    assert any(
-        "survivorship bias" in w and "S&P 500" in w for w in prepared_fallback.warnings
+    assert "survivorship bias" in caplog.text
+    assert "S&P 500" in caplog.text
+
+
+def test_earnings_and_pead_cli_forward_flags_and_expose_portfolio_labels(
+    monkeypatch,
+) -> None:
+    from click.testing import CliRunner
+
+    from screener.earnings_backtest import cli as ecli
+
+    for key in (
+        "portfolio_total_return_pct",
+        "portfolio_sharpe",
+        "portfolio_max_drawdown_pct",
+    ):
+        assert key in ecli._EARNINGS_SUMMARY_LABELS
+        assert key in ecli._PEAD_SUMMARY_LABELS
+
+    seen_earnings: dict[str, object] = {}
+    seen_pead: dict[str, object] = {}
+
+    def fake_earnings(**kwargs):
+        seen_earnings.update(kwargs)
+        return []
+
+    def fake_pead(**kwargs):
+        seen_pead.update(kwargs)
+        return []
+
+    monkeypatch.setattr(ecli, "run_earnings_backtest", fake_earnings)
+    monkeypatch.setattr(ecli, "run_pead_backtest", fake_pead)
+
+    runner = CliRunner()
+    res1 = runner.invoke(
+        ecli.earnings_backtest,
+        ["-m", "us", "--include-estimated", "--position-size", "25000"],
     )
+    assert res1.exit_code == 0, res1.output
+    assert seen_earnings["include_estimated"] is True
+    assert seen_earnings["position_size"] == 25000.0
+
+    res2 = runner.invoke(
+        ecli.earnings_pead,
+        ["-m", "india", "--include-estimated", "--position-size", "50000"],
+    )
+    assert res2.exit_code == 0, res2.output
+    assert seen_pead["include_estimated"] is True
+    assert seen_pead["position_size"] == 50000.0

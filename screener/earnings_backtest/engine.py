@@ -17,7 +17,10 @@ from screener.earnings_backtest.earnings_dates import (
     collect_earnings_events,
 )
 from screener.earnings_backtest.models import EarningsTrade
-from screener.earnings_backtest.prepare import prepare_earnings_run
+from screener.earnings_backtest.prepare import (
+    DEFAULT_POSITION_NOTIONAL,
+    prepare_earnings_run,
+)
 from screener.earnings_backtest.sentiment import (
     fetch_analyst_sentiment,
     fetch_iv_sentiment,
@@ -31,7 +34,6 @@ from screener.ledger import compute_event_trade_summary as compute_backtest_summ
 logger = logging.getLogger(__name__)
 
 _SIGNAL_BARS = 21
-DEFAULT_POSITION_NOTIONAL = 10_000.0
 
 
 def run_earnings_backtest(

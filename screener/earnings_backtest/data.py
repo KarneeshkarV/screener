@@ -13,23 +13,13 @@ logger = logging.getLogger(__name__)
 def load_sp500() -> list[str]:
     from screener.universes import load_current_universe
 
-    univ = load_current_universe("sp500")
-    logger.warning(
-        "earnings_universe_survivorship_bias: using current S&P 500 constituents "
-        "without full historical point-in-time membership"
-    )
-    return list(univ.symbols)
+    return list(load_current_universe("sp500").symbols)
 
 
 def load_nifty500() -> list[str]:
     from screener.universes import load_current_universe
 
-    univ = load_current_universe("nifty500")
-    logger.warning(
-        "earnings_universe_survivorship_bias: using current Nifty 500 constituents "
-        "without historical point-in-time membership"
-    )
-    return list(univ.symbols)
+    return list(load_current_universe("nifty500").symbols)
 
 
 def load_sp500_membership_dates() -> dict[str, date | None] | None:

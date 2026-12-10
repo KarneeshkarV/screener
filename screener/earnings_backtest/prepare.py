@@ -13,6 +13,8 @@ from screener.earnings_backtest.earnings_dates import filter_estimated_earnings
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_POSITION_NOTIONAL = 10_000.0
+
 CollectEvents = Callable[..., pd.DataFrame]
 
 FetchPrices = Callable[..., dict[str, pd.DataFrame]]
@@ -28,7 +30,6 @@ LoadMembership = Callable[[], dict[str, date | None] | None]
 class EventsAndPrices:
     events: pd.DataFrame
     prices: dict[str, pd.DataFrame]
-    warnings: tuple[str, ...] = ()
 
 
 def _filter_by_sp500_membership(
@@ -82,14 +83,11 @@ def prepare_earnings_run(
     include_estimated: bool = False,
     load_membership: LoadMembership | None = None,
 ) -> EventsAndPrices:
-    run_warnings: list[str] = []
     used_default_universe = tickers is None
     if tickers is None:
         tickers = load_universe(market)
         if market != "us":
-            msg = _survivorship_warning(market)
-            run_warnings.append(msg)
-            logger.warning(msg)
+            logger.warning(_survivorship_warning(market))
 
     cutoff_date = date.today() - timedelta(days=years * 365)
     events_df = collect_events(
@@ -101,10 +99,8 @@ def prepare_earnings_run(
     )
     if events_df.empty:
         if used_default_universe and market == "us":
-            msg = _survivorship_warning(market)
-            run_warnings.append(msg)
-            logger.warning(msg)
-        return EventsAndPrices(events_df, {}, warnings=tuple(run_warnings))
+            logger.warning(_survivorship_warning(market))
+        return EventsAndPrices(events_df, {})
 
     events_df = filter_estimated_earnings(
         events_df,
@@ -113,10 +109,8 @@ def prepare_earnings_run(
     )
     if events_df.empty:
         if used_default_universe and market == "us":
-            msg = _survivorship_warning(market)
-            run_warnings.append(msg)
-            logger.warning(msg)
-        return EventsAndPrices(events_df, {}, warnings=tuple(run_warnings))
+            logger.warning(_survivorship_warning(market))
+        return EventsAndPrices(events_df, {})
 
     events_df = events_df.copy()
     events_df["earnings_date"] = pd.to_datetime(events_df["earnings_date"])
@@ -131,23 +125,19 @@ def prepare_earnings_run(
             events_df, dropped_pre_inclusion = _filter_by_sp500_membership(
                 events_df, membership
             )
-            msg = (
+            logger.warning(
                 "survivorship bias: filtered "
                 f"{dropped_pre_inclusion} pre-inclusion S&P 500 event(s) using "
                 "'date added' membership; removed/delisted historical constituents "
                 "are not reconstructed"
             )
-            run_warnings.append(msg)
-            logger.warning(msg)
         else:
-            msg = _survivorship_warning(market)
-            run_warnings.append(msg)
-            logger.warning(msg)
+            logger.warning(_survivorship_warning(market))
 
     if refine_events is not None:
         events_df = refine_events(events_df)
     if events_df.empty:
-        return EventsAndPrices(events_df, {}, warnings=tuple(run_warnings))
+        return EventsAndPrices(events_df, {})
 
     event_tickers = events_df["ticker"].unique().tolist()
     start, end = price_window(events_df, cutoff_date)
@@ -155,7 +145,7 @@ def prepare_earnings_run(
         event_tickers, start, end, fetcher=fetcher, batch_size=batch_size
     )
     price_data = {k: v for k, v in price_data.items() if not v.empty}
-    return EventsAndPrices(events_df, price_data, warnings=tuple(run_warnings))
+    return EventsAndPrices(events_df, price_data)
 
 
-__all__ = ["EventsAndPrices", "prepare_earnings_run"]
+__all__ = ["DEFAULT_POSITION_NOTIONAL", "EventsAndPrices", "prepare_earnings_run"]

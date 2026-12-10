@@ -20,14 +20,16 @@ from screener.earnings_backtest.data import (
 )
 from screener.earnings_backtest.earnings_dates import collect_earnings_events
 from screener.earnings_backtest.models import PeadTrade
-from screener.earnings_backtest.prepare import prepare_earnings_run
+from screener.earnings_backtest.prepare import (
+    DEFAULT_POSITION_NOTIONAL,
+    prepare_earnings_run,
+)
 from screener.ledger import compute_event_trade_summary
 
 logger = logging.getLogger(__name__)
 
 
 EXIT_MODES = ("fixed", "dynamic")
-DEFAULT_POSITION_NOTIONAL = 10_000.0
 
 
 def run_pead_backtest(

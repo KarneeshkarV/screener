@@ -518,29 +518,12 @@ def test_events_to_dates_map_excludes_estimated_by_default(caplog):
     assert loaded_opt_in == opt_in_map
 
 
-def test_earnings_blackout_emits_schedule_timestamp_caveat_warning(caplog):
-    import logging
-
+def test_earnings_blackout_emits_schedule_timestamp_caveat_warning():
     idx = pd.date_range("2024-01-01", periods=10, freq="D")
     bars = make_bars(n=10, open_base=100.0)
     bars.index = idx
 
     warnings: list[str] = []
-    with caplog.at_level(logging.WARNING):
-        _build_rolling_candidate_matrices(
-            {"AAA": bars},
-            {"AAA": pd.Series(True, index=idx)},
-            {},
-            list(idx),
-            lookback_required=1,
-            earnings_blackout={"AAA": [idx[5].date()]},
-            earnings_blackout_days=2,
-            warnings=warnings,
-        )
-    assert any("schedule publication timestamps" in w for w in warnings)
-    assert "earnings_blackout_without_schedule_timestamps" in caplog.text
-
-    warnings_known: list[str] = []
     _build_rolling_candidate_matrices(
         {"AAA": bars},
         {"AAA": pd.Series(True, index=idx)},
@@ -549,7 +532,6 @@ def test_earnings_blackout_emits_schedule_timestamp_caveat_warning(caplog):
         lookback_required=1,
         earnings_blackout={"AAA": [idx[5].date()]},
         earnings_blackout_days=2,
-        warnings=warnings_known,
-        earnings_schedule_known=True,
+        warnings=warnings,
     )
-    assert not any("schedule publication timestamps" in w for w in warnings_known)
+    assert any("schedule publication timestamps" in w for w in warnings)
