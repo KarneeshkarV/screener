@@ -34,10 +34,11 @@ def _contract(
     lot_size: float | None = 500.0,
     oi: float = 100_000.0,
     volume: float = 1_000.0,
+    underlying: str = "RELIANCE",
 ) -> OptionContract:
     return OptionContract(
-        symbol=f"RELIANCE{expiry:%d%b}{strike:g}{right[0].upper()}",
-        underlying="RELIANCE",
+        symbol=f"{underlying}{expiry:%d%b}{strike:g}{right[0].upper()}",
+        underlying=underlying,
         expiry=expiry,
         strike=strike,
         right=right,
@@ -786,3 +787,261 @@ def test_auto_adjust_false_fetcher_preserves_raw_close_and_adjusts_signal_bars()
     )
     assert len(res.trades) == 1
     assert res.trades[0].legs[0].exit_price == pytest.approx(20.0)
+
+
+def test_intraday_post_close_published_at_is_visible_on_next_session():
+    idx = pd.DatetimeIndex(
+        [
+            "2026-07-01 09:15:00+05:30",
+            "2026-07-01 15:15:00+05:30",
+            "2026-07-02 09:15:00+05:30",
+            "2026-07-02 15:15:00+05:30",
+            "2026-07-03 09:15:00+05:30",
+        ]
+    )
+    bars = pd.DataFrame(
+        {
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 1000.0,
+        },
+        index=idx,
+    )
+    panel = pd.DataFrame(
+        [
+            {
+                "as_of": "2026-07-01",
+                "published_at": "2026-07-01T16:00:00+05:30",
+                "SYMBOL": "RELIANCE",
+                "pcr": 1.35,
+            }
+        ]
+    )
+    res = merge_options_into_bars(
+        {"NSE:RELIANCE": bars},
+        market="india",
+        fields={"pcr"},
+        panel=panel,
+        max_ffill_days=0,
+    )
+    joined = res.bars_by_tv["NSE:RELIANCE"]["pcr"]
+    assert pd.isna(joined.iloc[0])
+    assert pd.isna(joined.iloc[1])
+    assert joined.iloc[2] == pytest.approx(1.35)
+    assert joined.iloc[3] == pytest.approx(1.35)
+    assert pd.isna(joined.iloc[4])
+
+
+def test_daily_moc_lags_date_only_options_snapshot_by_one_session():
+    idx = pd.to_datetime(["2026-07-01", "2026-07-02", "2026-07-03"])
+    bars = pd.DataFrame(
+        {
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 1000.0,
+        },
+        index=idx,
+    )
+    panel = pd.DataFrame([{"as_of": "2026-07-01", "SYMBOL": "RELIANCE", "pcr": 1.25}])
+    res = merge_options_into_bars(
+        {"NSE:RELIANCE": bars},
+        market="india",
+        fields={"pcr"},
+        panel=panel,
+        max_ffill_days=0,
+        lag_daily_eod=True,
+    )
+    joined = res.bars_by_tv["NSE:RELIANCE"]["pcr"]
+    assert pd.isna(joined.iloc[0])
+    assert joined.iloc[1] == pytest.approx(1.25)
+    assert pd.isna(joined.iloc[2])
+
+
+def test_reconstruct_raw_close_reverses_in_window_splits_for_intrinsic_fallback():
+    expiry, d0, d1, d_split = (
+        date(2026, 7, 10),
+        date(2026, 7, 8),
+        date(2026, 7, 9),
+        date(2026, 7, 13),
+    )
+    bars = _bars(d0, d_split, default_close=650.0)
+    bars["stock_splits"] = 0.0
+    bars.loc[pd.Timestamp(d_split), "stock_splits"] = 2.0
+    bars["split_factor"] = 1.0
+
+    class RawFetcher(StubPriceFetcher):
+        auto_adjust = False
+
+    schedule = {
+        d1: _chain(
+            d1,
+            _contract(d1, right="call", strike=1280.0, expiry=expiry, last=10.0),
+        ),
+        expiry: _chain(
+            expiry,
+            OptionContract(
+                symbol="RELIANCE10JUL1280C",
+                underlying="RELIANCE",
+                expiry=expiry,
+                strike=1280.0,
+                right="call",
+                oi=100_000.0,
+                volume=1_000.0,
+                last=15.0,
+                settle=None,
+                lot_size=500.0,
+                as_of=datetime.combine(expiry, datetime.min.time(), tzinfo=UTC),
+                source="fixture",
+            ),
+            spot=None,
+        ),
+    }
+    cfg = OptionsBacktestConfig(
+        tickers=("RELIANCE",),
+        start=d0,
+        end=d_split,
+        structure="long_call",
+        entry_expr="true",
+        exit_dte=0,
+    )
+    res = _run(
+        cfg,
+        chain_loader=_loader(schedule),
+        price_fetcher=RawFetcher({"RELIANCE.NS": bars}),
+    )
+    assert len(res.trades) == 1
+    assert res.trades[0].legs[0].exit_price == pytest.approx(20.0)
+
+
+def test_underwater_short_reduces_available_buying_power():
+    d0, d1, d2, d3 = (
+        date(2026, 7, 6),
+        date(2026, 7, 7),
+        date(2026, 7, 8),
+        date(2026, 7, 9),
+    )
+    expiry = date(2026, 7, 30)
+    schedule = {
+        d1: {
+            "RELIANCE": _chain(
+                d1,
+                _contract(
+                    d1,
+                    right="put",
+                    strike=100.0,
+                    expiry=expiry,
+                    last=2.0,
+                    lot_size=100.0,
+                ),
+                spot=100.0,
+            ),
+        },
+        d2: {
+            "RELIANCE": _chain(
+                d2,
+                _contract(
+                    d2,
+                    right="put",
+                    strike=100.0,
+                    expiry=expiry,
+                    last=120.0,
+                    lot_size=100.0,
+                ),
+                spot=50.0,
+            ),
+            "TCS": _chain(
+                d2,
+                _contract(
+                    d2,
+                    right="put",
+                    strike=100.0,
+                    expiry=expiry,
+                    last=5.0,
+                    lot_size=100.0,
+                    underlying="TCS",
+                ),
+                spot=100.0,
+                underlying="TCS",
+            ),
+        },
+        d3: {
+            "RELIANCE": _chain(
+                d3,
+                _contract(
+                    d3,
+                    right="put",
+                    strike=100.0,
+                    expiry=expiry,
+                    last=120.0,
+                    lot_size=100.0,
+                ),
+                spot=50.0,
+            ),
+            "TCS": _chain(
+                d3,
+                _contract(
+                    d3,
+                    right="put",
+                    strike=100.0,
+                    expiry=expiry,
+                    last=5.0,
+                    lot_size=100.0,
+                    underlying="TCS",
+                ),
+                spot=100.0,
+                underlying="TCS",
+            ),
+        },
+    }
+    bars_rel = _bars(d0, d3, default_close=100.0)
+    bars_tcs = _bars(d0, d3, default_close=50.0, closes={d2: 200.0})
+    fetcher = StubPriceFetcher({"RELIANCE.NS": bars_rel, "TCS.NS": bars_tcs})
+    cfg = OptionsBacktestConfig(
+        tickers=("RELIANCE", "TCS"),
+        start=d0,
+        end=d3,
+        structure="short_put",
+        entry_expr="close >= 100",
+        exit_dte=0,
+        short_margin_pct=0.15,
+        initial_capital=10_000.0,
+    )
+    res = _run(cfg, chain_loader=_loader(schedule), price_fetcher=fetcher)
+    assert any("TCS" in w and "insufficient buying power" in w for w in res.warnings)
+    assert all(t.symbol == "RELIANCE" for t in res.trades)
+
+
+def test_carried_expiry_exit_charges_zero_exercise_stt_and_commission():
+    d0, d1, expiry = date(2026, 7, 8), date(2026, 7, 9), date(2026, 7, 10)
+    bars = _bars(d0, d1, default_close=100.0)
+    schedule = {
+        d1: _chain(
+            d1,
+            _contract(
+                d1, right="call", strike=100.0, expiry=expiry, last=10.0, lot_size=500.0
+            ),
+            spot=100.0,
+        ),
+    }
+    cfg = OptionsBacktestConfig(
+        tickers=("RELIANCE",),
+        start=d0,
+        end=expiry,
+        structure="long_call",
+        entry_expr="true",
+        exit_dte=0,
+        cost_model="india_options",
+        commission_per_order=20.0,
+    )
+    res = _run(
+        cfg,
+        chain_loader=_loader(schedule),
+        price_fetcher=StubPriceFetcher({"RELIANCE.NS": bars}),
+    )
+    assert len(res.trades) == 1
+    assert res.trades[0].details.get("exit_mark") == "carried"
+    assert res.trades[0].details["exit_costs"] == pytest.approx(0.0)

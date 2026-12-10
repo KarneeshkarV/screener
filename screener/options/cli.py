@@ -627,6 +627,9 @@ def backtest(
             )
 
     summary = compute_event_trade_summary(result.trades, strategy=structure)
+    skipped_margin = sum(1 for w in result.warnings if "insufficient buying power" in w)
+    if skipped_margin:
+        summary["entries_skipped_margin"] = skipped_margin
     _print_options_summary(console, summary)
     if result.trades:
         _print_options_ledger(console, result.trades)
@@ -647,6 +650,7 @@ def _print_options_summary(console: Console, summary: dict) -> None:
     labels = {
         "total_events": "Trades Scanned",
         "trades_taken": "Trades Taken",
+        "entries_skipped_margin": "Entries Skipped (Margin)",
         "strategy": "Structure",
         "win_rate": "Win Rate (%)",
         "avg_return_pct": "Avg Return (%)",

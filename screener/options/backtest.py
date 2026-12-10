@@ -155,14 +155,39 @@ def _align_daily_field(
     target_index: pd.DatetimeIndex,
     *,
     max_ffill_days: int,
+    lag_eod: bool = False,
 ) -> pd.Series:
     target_dates = (
         target_index.tz_localize(None) if target_index.tz is not None else target_index
     ).normalize()
-    day_rows = symbol_rows.drop_duplicates("_as_of_date", keep="last")
-    series = pd.to_numeric(day_rows[field], errors="coerce")
-    series.index = pd.DatetimeIndex(day_rows["_as_of_date"])
-    series = series.sort_index()
+    if lag_eod:
+        session_dates = pd.DatetimeIndex(target_dates.unique()).sort_values()
+        eff_dates: list[pd.Timestamp] = []
+        raw_values = pd.to_numeric(symbol_rows[field], errors="coerce").to_numpy(
+            dtype=float
+        )
+        for as_of_date, is_date_only in zip(
+            symbol_rows["_as_of_date"].tolist(),
+            symbol_rows["_is_date_only"].tolist(),
+            strict=True,
+        ):
+            if is_date_only:
+                next_idx = int(session_dates.searchsorted(as_of_date, side="right"))
+                if next_idx < len(session_dates) and (
+                    session_dates[next_idx] - as_of_date
+                ) <= pd.Timedelta(days=_MAX_NEXT_SESSION_GAP_DAYS):
+                    eff_dates.append(pd.Timestamp(session_dates[next_idx]))
+                else:
+                    eff_dates.append(as_of_date + pd.Timedelta(days=1))
+            else:
+                eff_dates.append(as_of_date)
+        series = pd.Series(raw_values, index=pd.DatetimeIndex(eff_dates), dtype=float)
+        series = series[~series.index.duplicated(keep="last")].sort_index()
+    else:
+        day_rows = symbol_rows.drop_duplicates("_as_of_date", keep="last")
+        series = pd.to_numeric(day_rows[field], errors="coerce")
+        series.index = pd.DatetimeIndex(day_rows["_as_of_date"])
+        series = series.sort_index()
     if max_ffill_days == 0:
         return series.reindex(target_dates)
     return series.reindex(
@@ -219,7 +244,18 @@ def _align_intraday_field(
                     if pub_ts.tzinfo is not None
                     else pub_ts
                 )
-            eff_date = pd.Timestamp(eff_ts.year, eff_ts.month, eff_ts.day)
+            pub_date = pd.Timestamp(eff_ts.year, eff_ts.month, eff_ts.day)
+            first_bar_idx = int(target_index.searchsorted(eff_ts, side="left"))
+            if first_bar_idx < len(target_index):
+                first_bar_date = pd.Timestamp(target_dates[first_bar_idx])
+                if (first_bar_date - pub_date) <= pd.Timedelta(
+                    days=_MAX_NEXT_SESSION_GAP_DAYS
+                ):
+                    eff_date = first_bar_date
+                else:
+                    eff_date = pub_date
+            else:
+                eff_date = pub_date
         eff_ts_list.append(eff_ts)
         eff_date_list.append(eff_date)
 
@@ -266,6 +302,7 @@ def merge_options_into_bars(
     panel: pd.DataFrame | None = None,
     max_ffill_days: int = 0,
     intraday: bool | None = None,
+    lag_daily_eod: bool = False,
 ) -> OptionsJoinResult:
     if max_ffill_days < 0:
         raise ValueError("max_ffill_days must be >= 0")
@@ -315,6 +352,7 @@ def merge_options_into_bars(
                     field,
                     target_index,
                     max_ffill_days=max_ffill_days,
+                    lag_eod=lag_daily_eod,
                 )
             aligned.index = bars.index
             bars[field] = aligned.combine_first(existing)
@@ -339,6 +377,7 @@ def merge_referenced_options(
     warnings: list[str],
     max_ffill_days: int = 0,
     interval: str | None = None,
+    entry_order_type: str | None = None,
 ) -> dict[str, pd.DataFrame]:
     fields = referenced_options_fields(entry_ast, exit_ast)
     if not fields:
@@ -350,6 +389,7 @@ def merge_referenced_options(
         fields=fields,
         max_ffill_days=max_ffill_days,
         intraday=intraday,
+        lag_daily_eod=entry_order_type == "moc",
     )
     covered = len(result.covered_symbols)
     total = len(

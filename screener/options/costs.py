@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal, Protocol, runtime_checkable
+from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -8,7 +8,6 @@ OptionAction = Literal["buy", "sell"]
 OptionCostModelName = Literal["flat", "india_options"]
 
 
-@runtime_checkable
 class OptionCostModel(Protocol):
     def leg_cost_breakdown(
         self,
@@ -31,9 +30,41 @@ class OptionCostModel(Protocol):
     ) -> float: ...
 
 
-class FlatOptionCosts(BaseModel):
+class _BaseOptionCosts(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    def leg_cost_breakdown(
+        self,
+        *,
+        action: OptionAction,
+        premium_notional: float,
+        at_expiry: bool = False,
+        is_long_holder: bool = True,
+        intrinsic_notional: float | None = None,
+    ) -> dict[str, float]:
+        raise NotImplementedError
+
+    def leg_cost(
+        self,
+        *,
+        action: OptionAction,
+        premium_notional: float,
+        at_expiry: bool = False,
+        is_long_holder: bool = True,
+        intrinsic_notional: float | None = None,
+    ) -> float:
+        return sum(
+            self.leg_cost_breakdown(
+                action=action,
+                premium_notional=premium_notional,
+                at_expiry=at_expiry,
+                is_long_holder=is_long_holder,
+                intrinsic_notional=intrinsic_notional,
+            ).values()
+        )
+
+
+class FlatOptionCosts(_BaseOptionCosts):
     commission_per_order: float = Field(default=0.0, ge=0.0)
 
     def leg_cost_breakdown(
@@ -56,29 +87,8 @@ class FlatOptionCosts(BaseModel):
             return {"commission": 0.0}
         return {"commission": float(self.commission_per_order)}
 
-    def leg_cost(
-        self,
-        *,
-        action: OptionAction,
-        premium_notional: float,
-        at_expiry: bool = False,
-        is_long_holder: bool = True,
-        intrinsic_notional: float | None = None,
-    ) -> float:
-        return sum(
-            self.leg_cost_breakdown(
-                action=action,
-                premium_notional=premium_notional,
-                at_expiry=at_expiry,
-                is_long_holder=is_long_holder,
-                intrinsic_notional=intrinsic_notional,
-            ).values()
-        )
 
-
-class IndiaOptionCosts(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
+class IndiaOptionCosts(_BaseOptionCosts):
     brokerage_per_order: float = Field(default=0.0, ge=0.0)
     sell_stt_rate: float = Field(default=0.001, ge=0.0)
     exercise_stt_rate: float = Field(default=0.00125, ge=0.0)
@@ -138,25 +148,6 @@ class IndiaOptionCosts(BaseModel):
             "stamp_duty": stamp_duty,
             "gst": gst,
         }
-
-    def leg_cost(
-        self,
-        *,
-        action: OptionAction,
-        premium_notional: float,
-        at_expiry: bool = False,
-        is_long_holder: bool = True,
-        intrinsic_notional: float | None = None,
-    ) -> float:
-        return sum(
-            self.leg_cost_breakdown(
-                action=action,
-                premium_notional=premium_notional,
-                at_expiry=at_expiry,
-                is_long_holder=is_long_holder,
-                intrinsic_notional=intrinsic_notional,
-            ).values()
-        )
 
 
 def build_option_cost_model(

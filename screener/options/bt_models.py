@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from screener.options.costs import OptionCostModelName
+
 from screener.ledger import ExitReason, Trade
 from screener.options.models import OptionRight
 
@@ -78,7 +80,7 @@ class OptionsBacktestConfig(BaseModel):
     max_hold: int | None = None
     slippage_pct: float = 0.0
     commission_per_order: float = 0.0
-    cost_model: Literal["flat", "india_options"] = "flat"
+    cost_model: OptionCostModelName = "flat"
     short_margin_pct: float = Field(default=0.15, ge=0.0)
     min_oi: float = 0.0
     min_volume: float = 0.0

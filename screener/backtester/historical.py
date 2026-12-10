@@ -698,6 +698,8 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
         entry_ast=entry_ast,
         exit_ast=exit_ast,
         warnings=warnings,
+        interval=cfg.interval,
+        entry_order_type=cfg.entry_order_type,
     )
 
     signal_bar = _resolve_signal_bar(bars_by_tv, _session_cutoff(cfg.as_of))
