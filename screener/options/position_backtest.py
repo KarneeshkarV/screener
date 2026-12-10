@@ -424,9 +424,10 @@ def _expiry_settlement_marks(
     as_of: date,
     underlying_close: float | None,
     marks: list[float],
-) -> tuple[list[float], bool]:
+) -> tuple[list[float], bool, bool]:
     settled = list(marks)
     carried = False
+    used_underlying_close = False
     spot = chain.spot if chain is not None else None
     spot_ok = spot is not None and math.isfinite(spot) and spot > 0
     close_ok = (
@@ -451,10 +452,11 @@ def _expiry_settlement_marks(
             continue
         if close_ok and underlying_close is not None:
             settled[index] = _intrinsic(leg.right, leg.strike, underlying_close)
+            used_underlying_close = True
             continue
         if _mark_price(contract) is None:
             carried = True
-    return settled, carried
+    return settled, carried, used_underlying_close
 
 
 def _close_position(
@@ -724,6 +726,7 @@ def run_options_position_backtest(
             max(0.0, pos.entry_premium - pos.last_mark_premium)
             for pos in open_positions.values()
             if any(leg.side < 0 for leg in pos.legs)
+            and not _is_vertical_spread(pos.legs)
         )
         return cash - locked - short_mtm_loss
 
@@ -841,25 +844,16 @@ def run_options_position_backtest(
                 else:
                     carried_exit = False
                     if at_expiry:
-                        has_chain_spot = (
-                            chain is not None
-                            and chain.spot is not None
-                            and math.isfinite(chain.spot)
-                            and chain.spot > 0
+                        marks, carried_exit, used_underlying_close = (
+                            _expiry_settlement_marks(
+                                pos,
+                                chain,
+                                as_of=day,
+                                underlying_close=u_close,
+                                marks=marks,
+                            )
                         )
-                        marks, carried_exit = _expiry_settlement_marks(
-                            pos,
-                            chain,
-                            as_of=day,
-                            underlying_close=u_close,
-                            marks=marks,
-                        )
-                        if (
-                            not has_chain_spot
-                            and not carried_exit
-                            and u_close is not None
-                            and not is_unadjusted_source
-                        ):
+                        if used_underlying_close and not is_unadjusted_source:
                             warnings.append(
                                 f"{sym}: chain spot unavailable on expiry {day}; "
                                 "intrinsic fallback used potentially adjusted underlying close"

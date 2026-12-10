@@ -13,6 +13,33 @@ from screener.options.panels import read_options_panel
 from screener.symbols import tv_to_nse, tv_to_yf
 
 _MAX_NEXT_SESSION_GAP_DAYS = 5
+_MARKET_CLOSE_INFO: dict[str, tuple[str, tuple[int, int]]] = {
+    "india": ("Asia/Kolkata", (15, 30)),
+    "us": ("America/New_York", (16, 0)),
+}
+
+
+def _published_at_or_after_close(
+    pub_ts: pd.Timestamp, as_of_date: pd.Timestamp, market: str
+) -> bool:
+    tz_name, (close_hour, close_minute) = _MARKET_CLOSE_INFO.get(
+        market.lower(), ("UTC", (23, 59))
+    )
+    local_ts = (
+        pub_ts.tz_convert(tz_name)
+        if pub_ts.tzinfo is not None
+        else pub_ts.tz_localize(tz_name)
+    )
+    if local_ts.date() > as_of_date.date():
+        return True
+    if local_ts.date() < as_of_date.date():
+        return False
+    return (
+        local_ts.hour,
+        local_ts.minute,
+        local_ts.second,
+        local_ts.microsecond,
+    ) >= (close_hour, close_minute, 0, 0)
 
 
 def _numeric_metrics_fields() -> frozenset[str]:
@@ -154,6 +181,7 @@ def _align_daily_field(
     field: str,
     target_index: pd.DatetimeIndex,
     *,
+    market: str,
     max_ffill_days: int,
     lag_eod: bool = False,
 ) -> pd.Series:
@@ -166,12 +194,16 @@ def _align_daily_field(
         raw_values = pd.to_numeric(symbol_rows[field], errors="coerce").to_numpy(
             dtype=float
         )
-        for as_of_date, is_date_only in zip(
+        for as_of_date, pub_ts, is_date_only in zip(
             symbol_rows["_as_of_date"].tolist(),
+            symbol_rows["_pub_ts"].tolist(),
             symbol_rows["_is_date_only"].tolist(),
             strict=True,
         ):
-            if is_date_only:
+            needs_next_session = is_date_only or _published_at_or_after_close(
+                pub_ts, as_of_date, market
+            )
+            if needs_next_session:
                 next_idx = int(session_dates.searchsorted(as_of_date, side="right"))
                 if next_idx < len(session_dates) and (
                     session_dates[next_idx] - as_of_date
@@ -351,6 +383,7 @@ def merge_options_into_bars(
                     symbol_rows,
                     field,
                     target_index,
+                    market=market,
                     max_ffill_days=max_ffill_days,
                     lag_eod=lag_daily_eod,
                 )
