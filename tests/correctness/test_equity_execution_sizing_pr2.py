@@ -417,6 +417,23 @@ def test_max_volume_participation_caps_shares_and_validates() -> None:
         "volume participation cap allows 0 shares" in w for w in res_tiny.warnings
     )
 
+    # Known zero trailing ADV must enforce a zero-share cap, not disable it.
+    zero_adv_bars = _bars(22, price=100.0, volume=0.0)
+    zero_adv_bars.iloc[21, zero_adv_bars.columns.get_loc("volume")] = 1_000.0
+    for engine in ("historical", "rolling"):
+        res_zero_adv = _run_engine(
+            engine,
+            {"AAA": zero_adv_bars},
+            as_of=zero_adv_bars.index[20].date(),
+            initial_capital=10_000.0,
+            max_volume_participation=0.10,
+        )
+        assert res_zero_adv.trades == []
+        assert any(
+            "volume participation cap allows 0 shares" in w
+            for w in res_zero_adv.warnings
+        )
+
     no_vol = frame.drop(columns=["volume"])
     quote = FillModel(_cfg(max_volume_participation=0.10)).resolve_entry_quote(
         no_vol, 0, budget=10_000.0, adv_shares=40.0
@@ -686,6 +703,55 @@ def test_intraday_missing_tail_bars_in_final_session_are_not_marked_delisted() -
     assert sparse_trade.exit_reason == "eod"
     assert sparse_trade.exit_price == pytest.approx(100.0)
     assert res.metrics["delisted_exits"] == 0
+
+    # Partial session (Jan 2 11:30) plus two later missing sessions (Jan 3, Jan 4)
+    # is only 2 missing sessions (< 3), so both engines must close neutrally as eod.
+    idx_3d = pd.DatetimeIndex(
+        [
+            "2024-01-02 09:30",
+            "2024-01-02 10:30",
+            "2024-01-02 11:30",
+            "2024-01-02 12:30",
+            "2024-01-03 09:30",
+            "2024-01-04 09:30",
+        ]
+    )
+    alive_3d = pd.DataFrame(
+        {
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 10_000.0,
+        },
+        index=idx_3d,
+    )
+    sparse_3d = alive_3d.iloc[:3].copy()
+    sparse_3d["volume"] = 20_000.0
+    cfg_3d = _cfg(
+        as_of=idx_3d[0].to_pydatetime(),
+        interval="1h",
+        tickers=("SPARSE", "ALIVE"),
+        top=1,
+        hold=20,
+        delisting_haircut=0.5,
+    )
+    fetcher_3d = StubPriceFetcher(
+        {"SPARSE": sparse_3d, "ALIVE": alive_3d, "SPY": alive_3d}
+    )
+    for res_3d in (
+        run_backtest(cfg_3d, fetcher_3d),
+        run_rolling_backtest(
+            cfg_3d,
+            fetcher_3d,
+            start_date=idx_3d[0].date(),
+            end_date=idx_3d[-1].date(),
+        ),
+    ):
+        t = next(tr for tr in res_3d.trades if tr.ticker == "SPARSE")
+        assert t.exit_reason == "eod"
+        assert t.exit_price == pytest.approx(100.0)
+        assert res_3d.metrics["delisted_exits"] == 0
 
 
 def test_historical_reentry_runs_in_after_exits_with_causal_marks(

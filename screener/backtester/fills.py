@@ -137,8 +137,7 @@ def _causal_trailing_adv(
         valid = vol[np.isfinite(vol)]
         if not valid.size:
             return None
-        adv = float(valid.mean())
-        return adv if adv > 0.0 else None
+        return float(max(valid.mean(), 0.0))
     if "volume" not in bars.columns:
         return None
     vol_s = pd.to_numeric(
@@ -146,8 +145,7 @@ def _causal_trailing_adv(
     ).dropna()
     if vol_s.empty:
         return None
-    adv = float(vol_s.mean())
-    return adv if adv > 0.0 else None
+    return float(max(vol_s.mean(), 0.0))
 
 
 def is_limit_opening_fill(
@@ -475,8 +473,12 @@ class FillModel:
                 bar_vol = _bar_volume(bars, entry_idx, arrays)
                 vol_basis = (
                     bar_vol
-                    if bar_vol is not None and bar_vol > 0.0
-                    else (adv_shares if adv_shares > 0.0 else None)
+                    if bar_vol is not None
+                    else (
+                        adv_shares
+                        if adv_shares > 0.0
+                        else _causal_trailing_adv(bars, entry_idx, arrays)
+                    )
                 )
             else:
                 vol_basis = (

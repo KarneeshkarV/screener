@@ -32,6 +32,13 @@ _DELISTING_MIN_MISSING_SESSIONS = 3
 _DELISTING_MIN_CALENDAR_GAP = pd.Timedelta(days=5)
 
 
+def _session_day(ts: pd.Timestamp) -> pd.Timestamp:
+    stamp = pd.Timestamp(ts)
+    if stamp.tzinfo is not None:
+        stamp = stamp.tz_localize(None)
+    return stamp.normalize()
+
+
 def _close_slot_at_day(
     *,
     slot_id: int,
@@ -43,7 +50,7 @@ def _close_slot_at_day(
     slot_states: dict[int, _SlotState | None],
     fill_model: FillModel,
     warnings: list[str] | None = None,
-    remaining_sessions: int | None = None,
+    calendar_sessions: pd.DatetimeIndex | None = None,
 ) -> bool:
     frame_cache = state.frame_cache
     if frame_cache is not None and frame_cache.index_i8 is not None:
@@ -60,7 +67,7 @@ def _close_slot_at_day(
                 slot_states=slot_states,
                 fill_model=fill_model,
                 warnings=warnings,
-                remaining_sessions=remaining_sessions,
+                calendar_sessions=calendar_sessions,
             )
         if index_i8[pos] != day.value:
             return False
@@ -78,7 +85,7 @@ def _close_slot_at_day(
                     slot_states=slot_states,
                     fill_model=fill_model,
                     warnings=warnings,
-                    remaining_sessions=remaining_sessions,
+                    calendar_sessions=calendar_sessions,
                 )
             return False
         loc = bars.index.get_loc(day)
@@ -213,15 +220,18 @@ def _close_ended_slot(
     slot_states: dict[int, _SlotState | None],
     fill_model: FillModel,
     warnings: list[str] | None = None,
-    remaining_sessions: int | None = None,
+    calendar_sessions: pd.DatetimeIndex | None = None,
 ) -> bool:
     if state.entry_idx >= len(bars):
         return False
-    is_delisted = (
-        remaining_sessions >= _DELISTING_MIN_MISSING_SESSIONS
-        if remaining_sessions is not None
-        else (day - bars.index[-1]) >= _DELISTING_MIN_CALENDAR_GAP
-    )
+    if calendar_sessions is not None:
+        last_session = _session_day(bars.index[-1])
+        missing_sessions = len(calendar_sessions) - int(
+            calendar_sessions.searchsorted(last_session, side="right")
+        )
+        is_delisted = missing_sessions >= _DELISTING_MIN_MISSING_SESSIONS
+    else:
+        is_delisted = (day - bars.index[-1]) >= _DELISTING_MIN_CALENDAR_GAP
     if portfolio.get_position(state.ticker) is not None:
         _close_at_last_bar(
             state=state,
@@ -298,7 +308,10 @@ class DayLoop:
         self.warnings = warnings
 
     def process_exits_for_day(
-        self, day: pd.Timestamp, *, remaining_sessions: int | None = None
+        self,
+        day: pd.Timestamp,
+        *,
+        calendar_sessions: pd.DatetimeIndex | None = None,
     ) -> list[FreedSlot]:
         freed: list[FreedSlot] = []
         for slot_id, state in list(self.slot_states.items()):
@@ -315,7 +328,7 @@ class DayLoop:
                 slot_states=self.slot_states,
                 fill_model=self.fill_model,
                 warnings=self.warnings,
-                remaining_sessions=remaining_sessions,
+                calendar_sessions=calendar_sessions,
             ):
                 freed.append(FreedSlot(slot_id=slot_id, state=state))
         return freed
@@ -333,19 +346,8 @@ def run_day_loop(
     source: CandidateSource,
 ) -> None:
     day_list = list(days)
-    total_days = len(day_list)
-    if day_loop.cfg.interval == "1d" or total_days == 0:
-        remaining_by_idx = [total_days - idx for idx in range(total_days)]
-    else:
-        unique_dates = sorted({d.normalize() for d in day_list})
-        date_to_pos = {dt: pos for pos, dt in enumerate(unique_dates)}
-        total_sessions = len(unique_dates)
-        remaining_by_idx = [
-            total_sessions - date_to_pos[d.normalize()] for d in day_list
-        ]
-    for idx, day in enumerate(day_list):
+    calendar_sessions = pd.DatetimeIndex(sorted({_session_day(d) for d in day_list}))
+    for day in day_list:
         source.before_exits(day)
-        freed = day_loop.process_exits_for_day(
-            day, remaining_sessions=remaining_by_idx[idx]
-        )
+        freed = day_loop.process_exits_for_day(day, calendar_sessions=calendar_sessions)
         source.after_exits(day, freed)
