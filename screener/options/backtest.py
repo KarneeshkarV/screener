@@ -272,13 +272,9 @@ def _align_intraday_field(
         strict=True,
     ):
         if is_date_only:
-            next_idx = int(session_dates.searchsorted(as_of_date, side="right"))
-            if next_idx < len(session_dates) and (
-                session_dates[next_idx] - as_of_date
-            ) <= pd.Timedelta(days=_MAX_NEXT_SESSION_GAP_DAYS):
-                eff_date = pd.Timestamp(session_dates[next_idx])
-            else:
-                eff_date = as_of_date + pd.Timedelta(days=1)
+            pub_date = pd.Timestamp(pub_ts.year, pub_ts.month, pub_ts.day)
+            anchor = max(as_of_date, pub_date)
+            eff_date = _next_session_date(session_dates, anchor, strictly_after=True)
             eff_ts = eff_date.tz_localize(tz) if tz is not None else eff_date
         else:
             if tz is not None:

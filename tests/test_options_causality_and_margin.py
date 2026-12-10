@@ -833,6 +833,46 @@ def test_intraday_post_close_published_at_is_visible_on_next_session():
     assert joined.iloc[3] == pytest.approx(1.35)
     assert pd.isna(joined.iloc[4])
 
+    idx_delayed = pd.DatetimeIndex(
+        [
+            "2026-07-01 09:15:00+05:30",
+            "2026-07-02 09:15:00+05:30",
+            "2026-07-03 09:15:00+05:30",
+            "2026-07-06 09:15:00+05:30",
+        ]
+    )
+    bars_delayed = pd.DataFrame(
+        {
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 1000.0,
+        },
+        index=idx_delayed,
+    )
+    delayed_date_only = pd.DataFrame(
+        [
+            {
+                "as_of": "2026-07-01",
+                "published_at": "2026-07-03",
+                "SYMBOL": "RELIANCE",
+                "pcr": 1.55,
+            }
+        ]
+    )
+    res_delayed = merge_options_into_bars(
+        {"NSE:RELIANCE": bars_delayed},
+        market="india",
+        fields={"pcr"},
+        panel=delayed_date_only,
+        max_ffill_days=0,
+    ).bars_by_tv["NSE:RELIANCE"]["pcr"]
+    assert pd.isna(res_delayed.iloc[0])
+    assert pd.isna(res_delayed.iloc[1])
+    assert pd.isna(res_delayed.iloc[2])
+    assert res_delayed.iloc[3] == pytest.approx(1.55)
+
 
 def test_daily_moc_lags_date_only_options_snapshot_by_one_session():
     idx = pd.to_datetime(["2026-07-01", "2026-07-02", "2026-07-03"])
