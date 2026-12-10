@@ -312,7 +312,13 @@ def _opt_slippage_bps(mode: str) -> OptionDecorator:
 
 def _opt_commission_bps(mode: str) -> OptionDecorator:
     return click.option(
-        "--commission-bps", type=float, default=0.0, help="Commission per fill (bps)."
+        "--commission-bps",
+        type=float,
+        default=0.0,
+        help=(
+            "Commission per fill (bps). Under 'india' or 'india_intraday' "
+            "cost models, sets the brokerage rate in bps."
+        ),
     )
 
 

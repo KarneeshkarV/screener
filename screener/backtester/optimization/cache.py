@@ -190,12 +190,33 @@ def dumps_strict_json(value: Any, *, sort_keys: bool = True) -> str:
     )
 
 
+_INF_SENTINEL = "+Infinity"
+_NEG_INF_SENTINEL = "-Infinity"
+
+
+def dumps_metrics_json(metrics: dict[str, float]) -> str:
+    payload: dict[str, Any] = {}
+    for key, value in metrics.items():
+        num = float(value)
+        if math.isnan(num):
+            payload[str(key)] = None
+        elif math.isinf(num):
+            payload[str(key)] = _INF_SENTINEL if num > 0 else _NEG_INF_SENTINEL
+        else:
+            payload[str(key)] = num
+    return json.dumps(payload, sort_keys=True, allow_nan=False)
+
+
 def loads_metrics_json(raw: str) -> dict[str, float]:
     data = json.loads(raw)
     out: dict[str, float] = {}
     for key, value in data.items():
         if value is None:
             out[str(key)] = float("nan")
+        elif value == _INF_SENTINEL:
+            out[str(key)] = float("inf")
+        elif value == _NEG_INF_SENTINEL:
+            out[str(key)] = float("-inf")
         else:
             out[str(key)] = float(value)
     return out
@@ -358,7 +379,7 @@ class ResultCache:
                     CACHE_SCHEMA_VERSION,
                     dumps_strict_json(params),
                     score_value,
-                    dumps_strict_json(metrics),
+                    dumps_metrics_json(metrics),
                     None if moments is None else dumps_strict_json(moments),
                     int(trade_count),
                 ),

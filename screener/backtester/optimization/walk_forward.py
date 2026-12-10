@@ -167,22 +167,35 @@ def evidence_trade_floor(min_trades: int) -> int:
     return max(1, int(min_trades))
 
 
-def _finite_objective(value: Any) -> float | None:
+_POS_INF_ELIGIBLE_METRICS = frozenset({"calmar", "sortino"})
+
+
+def _valid_objective(value: Any, *, allow_pos_inf: bool = True) -> float | None:
     if value is None:
         return None
     try:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    return number if math.isfinite(number) else None
+    if math.isnan(number) or number == float("-inf"):
+        return None
+    if not allow_pos_inf and not math.isfinite(number):
+        return None
+    return number
 
 
-def train_result_eligible(result: GridSearchResult, *, min_trades: int = 1) -> bool:
+def _finite_objective(value: Any) -> float | None:
+    return _valid_objective(value, allow_pos_inf=False)
+
+
+def train_result_eligible(
+    result: GridSearchResult, *, min_trades: int = 1, allow_pos_inf: bool = False
+) -> bool:
     if result.error is not None:
         return False
     if int(result.trade_count) < evidence_trade_floor(min_trades):
         return False
-    return _finite_objective(result.score) is not None
+    return _valid_objective(result.score, allow_pos_inf=allow_pos_inf) is not None
 
 
 def oos_evidence_adequate(
@@ -193,6 +206,8 @@ def oos_evidence_adequate(
     missing_eligible_folds: int,
     generated_folds: int,
     oos_objective: float | None = None,
+    ruined: bool = False,
+    allow_pos_inf: bool = False,
 ) -> bool:
     if generated_folds <= 0:
         return False
@@ -200,7 +215,7 @@ def oos_evidence_adequate(
         return False
     if trade_count < evidence_trade_floor(min_trades):
         return False
-    if _finite_objective(oos_objective) is None:
+    if _valid_objective(oos_objective, allow_pos_inf=allow_pos_inf) is None:
         return False
     if equity is None or equity.empty:
         return False
@@ -209,7 +224,7 @@ def oos_evidence_adequate(
         return False
     if not np.isfinite(values).all():
         return False
-    if (values <= 0.0).any():
+    if not ruined and (values <= 0.0).any():
         return False
     return True
 
@@ -399,7 +414,7 @@ def _aggregate_trial_count(
             fold_counts.append(fallback_per_fold)
     if not any_multi:
         return 1
-    return max(sum(fold_counts), 1)
+    return max(max(fold_counts), 1)
 
 
 def _empirical_sr_trial_std(fold_sharpes: Sequence[Sequence[float]]) -> float | None:
@@ -609,11 +624,14 @@ def walk_forward_optimize(
         ]
         if fold_sharpes:
             fold_trial_sharpes.append(fold_sharpes)
+        allow_pos_inf = metric in _POS_INF_ELIGIBLE_METRICS
         best = next(
             (
                 row
                 for row in ranked
-                if train_result_eligible(row, min_trades=min_trades)
+                if train_result_eligible(
+                    row, min_trades=min_trades, allow_pos_inf=allow_pos_inf
+                )
             ),
             ranked[0] if ranked else None,
         )
@@ -645,7 +663,9 @@ def walk_forward_optimize(
                 capital=capital,
             )
 
-        if best is None or not train_result_eligible(best, min_trades=min_trades):
+        if best is None or not train_result_eligible(
+            best, min_trades=min_trades, allow_pos_inf=allow_pos_inf
+        ):
             missing_eligible_folds += 1
             skipped_score: float | None
             if best is None:
@@ -825,15 +845,25 @@ def walk_forward_optimize(
 
     params = [result.best_train.params for result in results]
     stability = _parameter_stability(params)
-    oos_objective = _finite_objective(aggregate.get(metric))
+    allow_pos_inf = metric in _POS_INF_ELIGIBLE_METRICS
+    oos_objective = _valid_objective(aggregate.get(metric), allow_pos_inf=allow_pos_inf)
     train_cmp, oos_cmp = matched_horizon_scores(
         results,
         aggregate,
         metric=metric,
         oos_equity=combined_equity if not combined_equity.empty else None,
     )
-    if train_cmp > 0 and oos_cmp is not None:
-        ratio = train_cmp / oos_cmp if abs(oos_cmp) >= 1e-9 else 1.0 / 1e-9
+    if math.isinf(train_cmp) and train_cmp > 0:
+        ratio = (
+            1.0
+            if (oos_cmp is not None and math.isinf(oos_cmp) and oos_cmp > 0)
+            else 1.0 / 1e-9
+        )
+    elif train_cmp > 0 and oos_cmp is not None:
+        if math.isinf(oos_cmp) and oos_cmp > 0:
+            ratio = 0.0
+        else:
+            ratio = train_cmp / oos_cmp if abs(oos_cmp) >= 1e-9 else 1.0 / 1e-9
     else:
         ratio = 0.0
     overfit = train_cmp > 0 and (
@@ -847,6 +877,8 @@ def walk_forward_optimize(
         missing_eligible_folds=missing_eligible_folds,
         generated_folds=len(windows),
         oos_objective=oos_objective,
+        ruined=ruined,
+        allow_pos_inf=allow_pos_inf,
     )
     selected_holds = [
         int(result.best_train.params["hold"])

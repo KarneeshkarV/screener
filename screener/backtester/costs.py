@@ -58,7 +58,8 @@ class IndiaDeliveryCosts(BaseModel):
         if side == "buy":
             total += self.stamp_duty_rate
         elif self.dp_charge_per_sell > 0.0 and abs(float(notional)) > 0.0:
-            total += float(self.dp_charge_per_sell) / abs(float(notional))
+            dp_frac = float(self.dp_charge_per_sell) / abs(float(notional))
+            total += dp_frac * (1.0 + self.gst_rate)
         return total
 
     def side_cost_breakdown(
@@ -66,8 +67,15 @@ class IndiaDeliveryCosts(BaseModel):
     ) -> dict[str, float]:
         notional = abs(float(notional))
         brokerage_frac = bps_fraction(self.brokerage_bps)
-        gst_frac = self.gst_rate * (
-            brokerage_frac + self.exchange_txn_rate + self.sebi_turnover_rate
+        dp_charge = (
+            float(self.dp_charge_per_sell)
+            if side == "sell" and notional > 0.0 and self.dp_charge_per_sell > 0.0
+            else 0.0
+        )
+        gst = self.gst_rate * (
+            notional
+            * (brokerage_frac + self.exchange_txn_rate + self.sebi_turnover_rate)
+            + dp_charge
         )
         out = {
             "brokerage": notional * brokerage_frac,
@@ -75,13 +83,9 @@ class IndiaDeliveryCosts(BaseModel):
             "stamp_duty": notional * self.stamp_duty_rate if side == "buy" else 0.0,
             "exchange_txn": notional * self.exchange_txn_rate,
             "sebi": notional * self.sebi_turnover_rate,
-            "gst": notional * gst_frac,
+            "gst": gst,
             "ipft": notional * self.ipft_rate,
-            "dp_charge": (
-                float(self.dp_charge_per_sell)
-                if side == "sell" and notional > 0.0 and self.dp_charge_per_sell > 0.0
-                else 0.0
-            ),
+            "dp_charge": dp_charge,
         }
         return out
 

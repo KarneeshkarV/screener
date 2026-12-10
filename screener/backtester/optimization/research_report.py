@@ -195,6 +195,12 @@ def _stage_done(console: Console, started: float) -> float:
 
 
 def _degradation_ratio(is_metric: float, oos_metric: float) -> float:
+    if math.isnan(is_metric) or math.isnan(oos_metric):
+        return 1.0
+    if math.isinf(oos_metric) and oos_metric > 0:
+        return 0.0
+    if math.isinf(is_metric) and is_metric > 0:
+        return 1.0
     if not math.isfinite(is_metric) or not math.isfinite(oos_metric):
         return 1.0
     if is_metric > 0:
@@ -211,10 +217,17 @@ def _verdict(
     degradation: float,
     mc_return_p05: float,
     oos_metric: float | None,
+    ruined: bool = False,
 ) -> str:
+    if ruined:
+        return "FAIL: walk-forward OOS equity ruined"
     if insufficient_data:
         return INSUFFICIENT_DATA_VERDICT
-    if oos_metric is None or not math.isfinite(float(oos_metric)):
+    if (
+        oos_metric is None
+        or math.isnan(float(oos_metric))
+        or float(oos_metric) == float("-inf")
+    ):
         return INSUFFICIENT_DATA_VERDICT
     if overfit_flag or degradation >= 0.75:
         return "FAIL: severe IS→OOS degradation / overfit risk"
@@ -231,11 +244,26 @@ def _descriptive_grid_best(
     results: Sequence[GridSearchResult],
     *,
     min_trades: int = 1,
+    allow_pos_inf: bool = False,
 ) -> GridSearchResult | None:
     for result in results:
-        if train_result_eligible(result, min_trades=min_trades):
+        if train_result_eligible(
+            result, min_trades=min_trades, allow_pos_inf=allow_pos_inf
+        ):
             return result
     return None
+
+
+def _valid_or_none(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(number) or number == float("-inf"):
+        return None
+    return number
 
 
 def _finite_or_none(value: Any) -> float | None:
@@ -371,7 +399,12 @@ def run_research_report(
         n_trials_effective=None,
         **fundamental_execution_kwargs(fundamental_fetcher),
     )
-    oos_metric = _finite_or_none(walk_forward.aggregate_metrics.get(metric))
+    allow_pos_inf = metric in ("calmar", "sortino")
+    oos_metric = (
+        _valid_or_none(walk_forward.aggregate_metrics.get(metric))
+        if allow_pos_inf
+        else _finite_or_none(walk_forward.aggregate_metrics.get(metric))
+    )
     if walk_forward.windows:
         is_from_wf = float(
             sum(w.best_train.score for w in walk_forward.windows)
@@ -388,16 +421,17 @@ def run_research_report(
         is_cmp, oos_cmp = float("nan"), oos_metric
     degradation = (
         _degradation_ratio(is_cmp, oos_cmp)
-        if math.isfinite(is_cmp) and oos_cmp is not None
+        if not math.isnan(is_cmp) and oos_cmp is not None
         else 1.0
     )
+    metric_label = f"{metric} (annualized)" if metric == "total_return" else metric
+    is_display = is_cmp if not math.isnan(is_cmp) else "n/a"
+    oos_display = oos_cmp if oos_cmp is not None else "n/a"
     console.print(
         f"Windows eligible: {len(walk_forward.windows)}  "
         f"insufficient_data: {walk_forward.insufficient_data}  "
-        f"IS {metric}: "
-        f"{is_from_wf if math.isfinite(is_from_wf) else 'n/a'}  "
-        f"OOS {metric}: "
-        f"{oos_metric if oos_metric is not None else 'n/a'}  "
+        f"IS {metric_label}: {is_display}  "
+        f"OOS {metric_label}: {oos_display}  "
         f"degradation: {degradation:.3f}  "
         f"overfit_flag: {walk_forward.overfit_flag}"
     )
@@ -464,12 +498,14 @@ def run_research_report(
     )
     timings["monte_carlo_seconds"] = _stage_done(console, started)
 
+    ruined = bool(walk_forward.evidence.get("ruined", False))
     verdict = _verdict(
         insufficient_data=insufficient_data,
         overfit_flag=walk_forward.overfit_flag,
         degradation=degradation,
         mc_return_p05=float(monte_carlo.return_p05),
         oos_metric=oos_metric,
+        ruined=ruined,
     )
 
     summary_best_params = (

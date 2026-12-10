@@ -722,25 +722,6 @@ def _load_trades(path: Path) -> list[Trade]:
     return trades
 
 
-def _infer_json_slot_count(path: Path) -> int | None:
-    if path.suffix.lower() != ".json":
-        return None
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    config = data.get("config")
-    if isinstance(config, dict) and config.get("top") is not None:
-        try:
-            top = _opt_int(config.get("top"), 0)
-            return top if top > 0 else None
-        except ValueError:
-            return None
-    return None
-
-
 _VALIDATE_FLAG_FOR_FIELD = {
     "iterations": "--iterations",
     "seed": "--seed",
@@ -775,7 +756,7 @@ def _validate_flag_message(error: ValueError) -> str:
     "slot_count",
     type=int,
     default=None,
-    help="Concurrent portfolio slots for return weighting; defaults to entry_cost / initial_capital.",
+    help="Concurrent portfolio slots for return weighting; defaults to peak concurrent open positions in the ledger.",
 )
 @click.option("--json", "json_path", type=click.Path(path_type=Path), default=None)
 def optimize_validate(
@@ -804,18 +785,13 @@ def optimize_validate(
 
     try:
         trades = _load_trades(trades_path)
-        resolved_slots = (
-            slot_count
-            if slot_count is not None
-            else _infer_json_slot_count(trades_path)
-        )
         result = simulate_monte_carlo(
             trades,
             iterations=iterations,
             seed=seed,
             initial_capital=initial_capital,
             ruin_threshold=ruin_threshold,
-            slot_count=resolved_slots,
+            slot_count=slot_count,
         )
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc

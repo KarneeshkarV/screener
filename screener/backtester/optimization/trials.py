@@ -311,6 +311,6 @@ def classify_trial_status(
 ) -> TrialStatus:
     if error:
         return "error"
-    if trade_count < min_trades or not math.isfinite(score):
+    if trade_count < min_trades or math.isnan(score) or score == float("-inf"):
         return "rejected"
     return "completed"

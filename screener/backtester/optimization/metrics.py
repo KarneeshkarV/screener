@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 from screener.backtester.metrics import deflated_sharpe, position_count
@@ -26,19 +28,13 @@ def optimization_metrics(
     values.setdefault("risk_adjusted_return", risk_adjusted_return(result))
     values.setdefault("trade_count", float(position_count(result.trades)))
     if n_trials > 1 and not result.equity_curve.empty:
+        dsr_kwargs: dict[str, Any] = {
+            "n_trials": n_trials,
+            "rf": float(result.config.risk_free_rate),
+        }
         if sr_trial_std_annual is not None:
-            values["dsr"] = deflated_sharpe(
-                result.equity_curve,
-                n_trials=n_trials,
-                sr_trial_std_annual=sr_trial_std_annual,
-                rf=float(result.config.risk_free_rate),
-            )
-        else:
-            values["dsr"] = deflated_sharpe(
-                result.equity_curve,
-                n_trials=n_trials,
-                rf=float(result.config.risk_free_rate),
-            )
+            dsr_kwargs["sr_trial_std_annual"] = sr_trial_std_annual
+        values["dsr"] = deflated_sharpe(result.equity_curve, **dsr_kwargs)
         values["dsr_trials"] = float(n_trials)
     return values
 

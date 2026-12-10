@@ -2,16 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Self
+from typing import Any, Self
 
 import numpy as np
+import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from screener.backtester.metrics import bar_returns, group_position_trades
 from screener.backtester.models import Trade
-
-if TYPE_CHECKING:
-    import pandas as pd
 
 
 class MonteCarloOutcome(BaseModel):
@@ -129,12 +127,38 @@ def _path_drawdowns(paths: np.ndarray, initial_capital: float) -> np.ndarray:
     return np.asarray(np.minimum(drawdown.min(axis=1), 0.0), dtype=float)
 
 
+def _max_concurrent_positions(groups: Sequence[Sequence[Trade]]) -> int:
+    events: list[tuple[pd.Timestamp, int]] = []
+    for group in groups:
+        starts = [pd.Timestamp(t.entry_date) for t in group]
+        ends = [pd.Timestamp(t.exit_date) for t in group]
+        if not starts or not ends:
+            continue
+        start = min(starts)
+        end = max(ends)
+        if end < start:
+            start, end = end, start
+        events.append((start, 1))
+        events.append((end, -1))
+    if not events:
+        return 1
+    events.sort(key=lambda item: (item[0], item[1]))
+    active = 0
+    peak = 0
+    for _, delta in events:
+        active += delta
+        if active > peak:
+            peak = active
+    return max(peak, 1)
+
+
 def _position_returns(
     trades: Sequence[Trade],
     *,
     initial_capital: float | None = None,
     slot_count: int | None = None,
 ) -> np.ndarray:
+    del initial_capital
     if not trades:
         return np.empty(0, dtype=float)
 
@@ -151,8 +175,14 @@ def _position_returns(
                 f"position entry_cost must be non-negative: {cost_val} at position {idx}"
             )
 
+    groups = list(group_position_trades(trades))
+    effective_slots = (
+        int(slot_count) if slot_count is not None else _max_concurrent_positions(groups)
+    )
+    weight = 1.0 / float(max(effective_slots, 1))
+
     computed: list[float] = []
-    for pos_idx, group in enumerate(group_position_trades(trades)):
+    for pos_idx, group in enumerate(groups):
         pnl = sum(float(trade.pnl) for trade in group)
         cost = sum(float(trade.entry_cost) for trade in group)
         if cost > 0.0:
@@ -181,12 +211,6 @@ def _position_returns(
                 else:
                     pos_return = sum(tranche_returns) / len(tranche_returns)
 
-        if slot_count is not None:
-            weight = 1.0 / float(slot_count)
-        elif initial_capital is not None and cost > 0.0:
-            weight = min(cost / initial_capital, 1.0)
-        else:
-            weight = 1.0
         computed.append(weight * pos_return)
 
     returns = np.array(computed, dtype=float)

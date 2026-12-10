@@ -110,18 +110,34 @@ def test_monte_carlo_slot_count_weights_compounding():
     assert ten_slots.median_return == pytest.approx(1.01**4 - 1.0)
 
 
-def test_monte_carlo_infers_position_weight_from_entry_cost_and_caps_at_one():
-    trades = [_trade(pnl=1_000.0, entry_cost=10_000.0)] * 3
+def test_monte_carlo_infers_slot_count_from_peak_concurrency():
+    concurrent = [
+        _trade(
+            pnl=1_000.0,
+            entry_cost=10_000.0,
+            entry_date=date(2024, 1, 2),
+            exit_date=date(2024, 1, 5),
+        ),
+        _trade(
+            pnl=1_000.0,
+            entry_cost=20_000.0,
+            entry_date=date(2024, 1, 3),
+            exit_date=date(2024, 1, 6),
+        ),
+    ]
+    concurrent = [
+        concurrent[0].model_copy(update={"ticker": "AAA"}),
+        concurrent[1].model_copy(update={"ticker": "BBB", "pnl": 2_000.0}),
+    ]
     inferred = simulate_monte_carlo(
-        trades, iterations=200, initial_capital=100_000.0, seed=7
+        concurrent, iterations=200, initial_capital=100_000.0, seed=7
     )
-    assert inferred.median_return == pytest.approx(1.01**3 - 1.0)
+    assert inferred.median_return == pytest.approx(1.05**2 - 1.0)
 
-    oversized = [_trade(pnl=20_000.0, entry_cost=200_000.0)]
-    capped = simulate_monte_carlo(
-        oversized, iterations=100, initial_capital=100_000.0, seed=7
+    large_cap_ledger = simulate_monte_carlo(
+        concurrent, iterations=200, initial_capital=1_000_000.0, seed=7
     )
-    assert capped.median_return == pytest.approx(0.10)
+    assert large_cap_ledger.median_return == pytest.approx(inferred.median_return)
 
 
 @pytest.mark.parametrize("bad_slots", [0, -2, True])
@@ -134,12 +150,11 @@ def test_monte_carlo_rejects_invalid_slot_count(bad_slots):
         )
 
 
-def test_optimize_validate_cli_slot_count_and_json_config_top(tmp_path):
+def test_optimize_validate_cli_slot_count_and_inferred_concurrency(tmp_path):
     ledger = tmp_path / "report.json"
     ledger.write_text(
         json.dumps(
             {
-                "config": {"top": 5},
                 "trades": [
                     {
                         "ticker": "AAA",
@@ -155,7 +170,22 @@ def test_optimize_validate_cli_slot_count_and_json_config_top(tmp_path):
                         "exit_value": 11_000.0,
                         "pnl": 1_000.0,
                         "return_pct": 0.10,
-                    }
+                    },
+                    {
+                        "ticker": "BBB",
+                        "rank": 2,
+                        "signal_date": "2024-01-01",
+                        "entry_date": "2024-01-02",
+                        "entry_price": 100.0,
+                        "exit_date": "2024-01-05",
+                        "exit_price": 110.0,
+                        "exit_reason": "time",
+                        "shares": 100.0,
+                        "entry_cost": 10_000.0,
+                        "exit_value": 11_000.0,
+                        "pnl": 1_000.0,
+                        "return_pct": 0.10,
+                    },
                 ],
             }
         )
@@ -177,7 +207,9 @@ def test_optimize_validate_cli_slot_count_and_json_config_top(tmp_path):
         ],
     )
     assert res.exit_code == 0, res.output
-    assert json.loads(out_auto.read_text())["median_return"] == pytest.approx(0.02)
+    assert json.loads(out_auto.read_text())["median_return"] == pytest.approx(
+        1.05**2 - 1.0
+    )
 
     out_override = tmp_path / "override.json"
     res2 = CliRunner().invoke(
@@ -192,13 +224,15 @@ def test_optimize_validate_cli_slot_count_and_json_config_top(tmp_path):
             "--initial-capital",
             "100000",
             "--slots",
-            "2",
+            "5",
             "--json",
             str(out_override),
         ],
     )
     assert res2.exit_code == 0, res2.output
-    assert json.loads(out_override.read_text())["median_return"] == pytest.approx(0.05)
+    assert json.loads(out_override.read_text())["median_return"] == pytest.approx(
+        1.02**2 - 1.0
+    )
 
     bad = CliRunner().invoke(
         cli,
@@ -297,8 +331,8 @@ def test_walk_forward_dsr_uses_empirical_dispersion_and_sums_fold_trials(
     )
 
     assert len(summary.windows) == 2
-    assert summary.aggregate_metrics["dsr_trials"] == pytest.approx(10.0)
-    assert summary.evidence["aggregate_dsr_trials"] == 10
+    assert summary.aggregate_metrics["dsr_trials"] == pytest.approx(6.0)
+    assert summary.evidence["aggregate_dsr_trials"] == 6
 
     expected_std = math.sqrt(((3.0 - 1.5) ** 2 * 2 + (2.5 - 1.0) ** 2 * 2) / 2)
     assert summary.evidence["aggregate_sr_trial_std_annual"] == pytest.approx(
@@ -307,12 +341,12 @@ def test_walk_forward_dsr_uses_empirical_dispersion_and_sums_fold_trials(
     assert summary.oos_equity is not None
     expected_dsr = deflated_sharpe(
         summary.oos_equity,
-        n_trials=10,
+        n_trials=6,
         sr_trial_std_annual=expected_std,
     )
     default_dsr = deflated_sharpe(
         summary.oos_equity,
-        n_trials=10,
+        n_trials=6,
         sr_trial_std_annual=0.5,
     )
     assert summary.aggregate_metrics["dsr"] == pytest.approx(expected_dsr)
@@ -475,7 +509,16 @@ def test_walk_forward_fold_ruin_stops_cleanly_at_zero_equity(monkeypatch):
     assert summary.oos_equity is not None
     assert float(summary.oos_equity.iloc[-1]) == 0.0
     assert summary.aggregate_metrics["total_return"] == pytest.approx(-1.0)
-    assert summary.insufficient_data is True
+    assert summary.insufficient_data is False
+    verdict = rr_module._verdict(
+        insufficient_data=False,
+        overfit_flag=False,
+        degradation=0.0,
+        mc_return_p05=0.0,
+        oos_metric=-1.0,
+        ruined=True,
+    )
+    assert verdict.startswith("FAIL:")
 
 
 def test_walk_forward_embargo_days_creates_gap_and_rejects_negative():
@@ -640,7 +683,8 @@ def test_india_cost_model_forwards_commission_dp_charge_and_intraday():
     assert buy_bd["dp_charge"] == 0.0
     assert sell_bd["dp_charge"] == pytest.approx(15.93)
     assert with_dp.side_cost_fraction("sell", 10_000.0) == pytest.approx(
-        IndiaDeliveryCosts().side_cost_fraction("sell", 10_000.0) + 15.93 / 10_000.0
+        IndiaDeliveryCosts().side_cost_fraction("sell", 10_000.0)
+        + (15.93 * 1.18) / 10_000.0
     )
 
     pf = Portfolio(100_000.0, 1, cost_model=with_dp)
@@ -668,6 +712,60 @@ def test_india_cost_model_forwards_commission_dp_charge_and_intraday():
     auto_intraday = cost_model_from_config(cfg_intraday)
     assert isinstance(auto_intraday, IndiaIntradayCosts)
     assert auto_intraday.brokerage_bps == pytest.approx(2.0)
+
+
+def test_earnings_cli_zeroes_default_commission_bps_for_india_cost_model(monkeypatch):
+    from screener.earnings_backtest import cli as ecli
+
+    seen: list[tuple[str, float]] = []
+    monkeypatch.setattr(
+        ecli,
+        "run_earnings_backtest",
+        lambda **kw: seen.append((kw["cost_model"], kw["commission_bps"])) or [],
+    )
+    runner = CliRunner()
+    res_default = runner.invoke(
+        ecli.earnings_backtest, ["-m", "india", "--cost-model", "india"]
+    )
+    assert res_default.exit_code == 0, res_default.output
+    res_explicit = runner.invoke(
+        ecli.earnings_backtest,
+        ["-m", "india", "--cost-model", "india", "--commission-bps", "5"],
+    )
+    assert res_explicit.exit_code == 0, res_explicit.output
+    assert seen == [("india", 0.0), ("india", 5.0)]
+
+
+def test_monotonic_calmar_pos_inf_eligible_and_cached():
+    from screener.backtester.optimization.cache import (
+        dumps_metrics_json,
+        loads_metrics_json,
+    )
+
+    row = GridSearchResult(
+        params={"hold": 5},
+        score=float("inf"),
+        metrics={"calmar": float("inf"), "sortino": float("inf"), "sharpe": 5.0},
+        trade_count=3,
+    )
+    assert wf_module.train_result_eligible(row, min_trades=1, allow_pos_inf=True)
+    assert not wf_module.train_result_eligible(row, min_trades=1, allow_pos_inf=False)
+    verdict = rr_module._verdict(
+        insufficient_data=False,
+        overfit_flag=False,
+        degradation=0.0,
+        mc_return_p05=0.05,
+        oos_metric=float("inf"),
+    )
+    assert verdict == rr_module.PASS_VERDICT
+
+    raw = dumps_metrics_json(
+        {"calmar": float("inf"), "dsr": float("nan"), "sharpe": 2.0}
+    )
+    loaded = loads_metrics_json(raw)
+    assert math.isinf(loaded["calmar"]) and loaded["calmar"] > 0
+    assert math.isnan(loaded["dsr"])
+    assert loaded["sharpe"] == pytest.approx(2.0)
 
 
 def test_rolling_cli_exposes_us_vested_and_india_intraday_cost_models():

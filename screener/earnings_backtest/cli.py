@@ -157,7 +157,10 @@ def _render_trade_table(
     type=float,
     default=10.0,
     show_default=True,
-    help="Commission per fill in basis points when --cost-model=flat.",
+    help=(
+        "Commission/brokerage per fill in basis points (defaults to 10.0 for "
+        "--cost-model=flat; 0.0 for india/india_intraday unless explicitly passed)."
+    ),
 )
 @click.option(
     "--cost-model",
@@ -193,6 +196,15 @@ def earnings_backtest(
             f"[bold green]Running earnings-backtest ({market}, {strategy}, {years}y)…"
         )
     )
+    ctx = click.get_current_context(silent=True)
+    effective_commission_bps = commission_bps
+    if (
+        cost_model != "flat"
+        and ctx is not None
+        and ctx.get_parameter_source("commission_bps")
+        is click.core.ParameterSource.DEFAULT
+    ):
+        effective_commission_bps = 0.0
     with status:
         trades = run_earnings_backtest(
             market=market,
@@ -200,7 +212,7 @@ def earnings_backtest(
             strategy=strategy,
             days_before=days_before,
             min_score=min_score,
-            commission_bps=commission_bps,
+            commission_bps=effective_commission_bps,
             cost_model=cost_model,
             slippage_bps=slippage_bps,
             batch_size=batch_size,
@@ -356,7 +368,10 @@ def _print_csv(trades: list[EarningsTrade]) -> None:
     type=float,
     default=10.0,
     show_default=True,
-    help="Commission per fill in basis points when --cost-model=flat.",
+    help=(
+        "Commission/brokerage per fill in basis points (defaults to 10.0 for "
+        "--cost-model=flat; 0.0 for india/india_intraday unless explicitly passed)."
+    ),
 )
 @click.option(
     "--cost-model",
@@ -382,6 +397,15 @@ def earnings_pead(
     ticker_list = _parse_tickers(tickers)
 
     hold_label = "dynamic hold" if exit_mode == "dynamic" else f"{hold_days}d hold"
+    ctx = click.get_current_context(silent=True)
+    effective_commission_bps = commission_bps
+    if (
+        cost_model != "flat"
+        and ctx is not None
+        and ctx.get_parameter_source("commission_bps")
+        is click.core.ParameterSource.DEFAULT
+    ):
+        effective_commission_bps = 0.0
     with console.status(
         f"[bold green]Running PEAD backtest ({market}, surprise≥{min_surprise}%, "
         f"{hold_label}, {years}y)…"
@@ -391,7 +415,7 @@ def earnings_pead(
             years=years,
             min_surprise=min_surprise,
             hold_days=hold_days,
-            commission_bps=commission_bps,
+            commission_bps=effective_commission_bps,
             cost_model=cost_model,
             slippage_bps=slippage_bps,
             batch_size=batch_size,
