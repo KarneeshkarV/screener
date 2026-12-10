@@ -903,3 +903,245 @@ def test_merge_fundamentals_skips_empty_or_none_bars():
 def test_invalid_accepted_date_uses_valid_filing_date_without_period_fallback():
     row = {"acceptedDate": "invalid", "filingDate": "2024-05-10", "date": "2024-03-31"}
     assert fundamentals._effective_date(row, 1) == pd.Timestamp("2024-05-11")
+
+
+def test_fmp_prefers_ttm_ratios_over_single_quarter_fields():
+    payload = {
+        "ratios": [
+            {
+                "date": "2024-03-31",
+                "acceptedDate": "2024-05-05",
+                "priceEarningsRatio": 30.0,
+                "priceEarningsRatioTTM": 12.0,
+                "returnOnEquity": 0.05,
+                "returnOnEquityTTM": 0.22,
+                "priceToBookRatio": 5.0,
+                "priceToBookRatioTTM": 2.5,
+            }
+        ],
+        "key_metrics": [
+            {
+                "date": "2024-03-31",
+                "acceptedDate": "2024-05-05",
+                "peRatio": 30.0,
+                "pbRatio": 5.0,
+            }
+        ],
+    }
+    frame = fundamentals._normalize_fmp_payload(
+        payload,
+        fields=("pe_ttm", "pb_ttm", "roe_ttm"),
+        lag_days=1,
+    )
+    row = frame.loc[pd.Timestamp("2024-05-06")]
+    assert row["pe_ttm"] == pytest.approx(12.0)
+    assert row["pb_ttm"] == pytest.approx(2.5)
+    assert row["roe_ttm"] == pytest.approx(22.0)
+
+
+def test_fmp_reconstructs_ttm_statements_and_recomputes_daily_valuations():
+    payload = {
+        "income": [
+            {
+                "date": "2024-03-31",
+                "acceptedDate": "2024-05-02",
+                "revenue": 400.0,
+                "netIncome": 40.0,
+                "epsdiluted": 2.0,
+                "weightedAverageShsOutDil": 20.0,
+            },
+            {
+                "date": "2023-12-31",
+                "acceptedDate": "2024-05-06",
+                "revenue": 350.0,
+                "netIncome": 30.0,
+                "epsdiluted": 1.5,
+                "weightedAverageShsOutDil": 20.0,
+            },
+            {
+                "date": "2023-09-30",
+                "acceptedDate": "2023-11-02",
+                "revenue": 300.0,
+                "netIncome": 20.0,
+                "epsdiluted": 1.0,
+                "weightedAverageShsOutDil": 20.0,
+            },
+            {
+                "date": "2023-06-30",
+                "acceptedDate": "2023-08-02",
+                "revenue": 250.0,
+                "netIncome": 10.0,
+                "epsdiluted": 0.5,
+                "weightedAverageShsOutDil": 20.0,
+            },
+        ],
+        "balance": [
+            {
+                "date": "2024-03-31",
+                "acceptedDate": "2024-05-04",
+                "totalStockholdersEquity": 500.0,
+            }
+        ],
+        "ratios": [
+            {
+                "date": "2024-03-31",
+                "acceptedDate": "2024-05-02",
+                "priceEarningsRatio": 99.0,
+                "priceToBookRatio": 99.0,
+                "returnOnEquity": 0.08,
+            }
+        ],
+        "enterprise_values": [
+            {
+                "date": "2024-03-31",
+                "acceptedDate": "2024-05-02",
+                "marketCapitalization": 999.0,
+            }
+        ],
+    }
+
+    frame = fundamentals._normalize_fmp_payload(
+        payload,
+        fields=("pe_ttm", "pb_ttm", "roe_ttm", "market_cap"),
+        lag_days=1,
+    )
+
+    assert pd.isna(frame.loc[pd.Timestamp("2024-05-03"), "eps_ttm"])
+    assert frame.loc[pd.Timestamp("2024-05-07"), "eps_ttm"] == pytest.approx(5.0)
+    assert frame.loc[pd.Timestamp("2024-05-07"), "net_income_ttm"] == pytest.approx(
+        100.0
+    )
+    assert frame.loc[pd.Timestamp("2024-05-07"), "roe_ttm"] == pytest.approx(20.0)
+    assert frame.loc[
+        pd.Timestamp("2024-05-05"), "book_value_per_share"
+    ] == pytest.approx(25.0)
+    assert frame.loc[pd.Timestamp("2024-05-03"), "diluted_shares"] == pytest.approx(
+        20.0
+    )
+
+    idx = pd.bdate_range("2024-05-01", "2024-05-10")
+    closes = [100.0 + 10.0 * i for i in range(len(idx))]
+    bars = pd.DataFrame(
+        {
+            "open": closes,
+            "high": closes,
+            "low": closes,
+            "close": closes,
+            "volume": [1000.0] * len(idx),
+        },
+        index=idx,
+    )
+    merged = fundamentals.merge_fundamentals_into_bars(
+        {"AAA": bars},
+        {"AAA": frame},
+        {"AAA": "AAA"},
+        filing_lag_days=1,
+        effective_date_kind=fundamentals.EFFECTIVE_DATE_KIND_FILING_TIMESTAMP,
+    )["AAA"]
+
+    assert pd.isna(merged.loc[pd.Timestamp("2024-05-02"), "pe_ttm"])
+    assert merged.loc[pd.Timestamp("2024-05-03"), "pe_ttm"] == pytest.approx(99.0)
+    day_a = pd.Timestamp("2024-05-07")
+    day_b = pd.Timestamp("2024-05-09")
+    assert merged.loc[day_a, "pe_ttm"] == pytest.approx(bars.loc[day_a, "close"] / 5.0)
+    assert merged.loc[day_b, "pe_ttm"] == pytest.approx(bars.loc[day_b, "close"] / 5.0)
+    assert merged.loc[day_a, "pb_ttm"] == pytest.approx(bars.loc[day_a, "close"] / 25.0)
+    assert merged.loc[day_b, "pb_ttm"] == pytest.approx(bars.loc[day_b, "close"] / 25.0)
+    assert merged.loc[day_a, "market_cap"] == pytest.approx(
+        bars.loc[day_a, "close"] * 20.0
+    )
+    assert merged.loc[day_b, "market_cap"] == pytest.approx(
+        bars.loc[day_b, "close"] * 20.0
+    )
+
+
+@pytest.mark.parametrize(
+    ("current_date", "prior_year_date"),
+    [
+        ("2024-09-28", "2023-09-30"),
+        ("2024-10-05", "2023-09-30"),
+    ],
+)
+def test_fmp_yoy_growth_matches_52_and_53_week_fiscal_calendars(
+    current_date: str, prior_year_date: str
+):
+    payload = {
+        "income": [
+            {
+                "date": current_date,
+                "acceptedDate": "2024-11-01",
+                "revenue": 125.0,
+                "eps": 1.5,
+            },
+            {
+                "date": "2024-06-29",
+                "acceptedDate": "2024-08-01",
+                "revenue": 115.0,
+                "eps": 1.3,
+            },
+            {
+                "date": "2024-03-30",
+                "acceptedDate": "2024-05-01",
+                "revenue": 110.0,
+                "eps": 1.2,
+            },
+            {
+                "date": "2023-12-30",
+                "acceptedDate": "2024-02-01",
+                "revenue": 105.0,
+                "eps": 1.1,
+            },
+            {
+                "date": prior_year_date,
+                "acceptedDate": "2023-11-01",
+                "revenue": 100.0,
+                "eps": 1.0,
+            },
+        ]
+    }
+    frame = fundamentals._normalize_fmp_payload(
+        payload,
+        fields=("revenue_growth_yoy", "eps_growth_yoy"),
+        lag_days=1,
+    )
+    row = frame.loc[pd.Timestamp("2024-11-02")]
+    assert row["revenue_growth_yoy"] == pytest.approx(25.0)
+    assert row["eps_growth_yoy"] == pytest.approx(50.0)
+
+
+def test_merge_fundamentals_daily_valuation_uses_raw_close_and_masks_nonpositive_eps():
+    idx = pd.bdate_range("2024-05-01", periods=5)
+    bars = pd.DataFrame(
+        {
+            "open": [90.0, 90.0, 99.0, 99.0, 99.0],
+            "high": [90.0, 90.0, 99.0, 99.0, 99.0],
+            "low": [90.0, 90.0, 99.0, 99.0, 99.0],
+            "close": [90.0, 90.0, 99.0, 99.0, 99.0],
+            "raw_close": [100.0, 100.0, 110.0, 110.0, 110.0],
+            "volume": [1000.0] * 5,
+        },
+        index=idx,
+    )
+    f_frame = pd.DataFrame(
+        {
+            "pe_ttm": [99.0, 88.0],
+            "eps_ttm": [5.0, -2.0],
+            "book_value_per_share": [25.0, 25.0],
+            "diluted_shares": [10.0, 10.0],
+        },
+        index=pd.DatetimeIndex([idx[1], idx[3]]),
+    )
+    merged = fundamentals.merge_fundamentals_into_bars(
+        {"AAA": bars},
+        {"AAA": f_frame},
+        {"AAA": "AAA"},
+        filing_lag_days=1,
+        effective_date_kind=fundamentals.EFFECTIVE_DATE_KIND_FILING_TIMESTAMP,
+    )["AAA"]
+
+    assert pd.isna(merged.loc[idx[0], "pe_ttm"])
+    assert merged.loc[idx[1], "pe_ttm"] == pytest.approx(20.0)
+    assert merged.loc[idx[2], "pe_ttm"] == pytest.approx(22.0)
+    assert pd.isna(merged.loc[idx[3], "pe_ttm"])
+    assert merged.loc[idx[2], "pb_ttm"] == pytest.approx(110.0 / 25.0)
+    assert merged.loc[idx[2], "market_cap"] == pytest.approx(1100.0)

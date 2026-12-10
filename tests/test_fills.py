@@ -250,3 +250,104 @@ def test_resolve_helpers_round_trip():
     assert _resolve_stop_fill(98.0, 95.0, True) == 95.0
     assert _resolve_target_fill(110.0, 105.0, True) == 110.0
     assert _resolve_target_fill(100.0, 105.0, True) == 105.0
+
+
+def test_india_whole_share_affordability_uses_raw_close_and_keeps_pnl_invariant():
+    from screener.backtester.portfolio import Portfolio
+    from screener.backtester.rolling_simulation import run_rolling_backtest
+    from tests.conftest import StubPriceFetcher
+
+    idx = pd.bdate_range("2024-03-01", periods=5)
+    unadjusted = pd.DataFrame(
+        {
+            "open": [1000.0, 1000.0, 1050.0, 1100.0, 1100.0],
+            "high": [1010.0, 1010.0, 1060.0, 1110.0, 1110.0],
+            "low": [990.0, 990.0, 1040.0, 1090.0, 1090.0],
+            "close": [1000.0, 1000.0, 1050.0, 1100.0, 1100.0],
+            "raw_close": [1000.0, 1000.0, 1050.0, 1100.0, 1100.0],
+            "volume": [1000.0] * 5,
+        },
+        index=idx,
+    )
+    adjusted = unadjusted.copy()
+    for col in ("open", "high", "low", "close"):
+        adjusted[col] = adjusted[col] * 0.8
+
+    fm = FillModel(_cfg(market="india", top=1, slippage_bps=0.0, commission_bps=0.0))
+
+    unaffordable = fm.resolve_entry_quote(adjusted, signal_idx=0, budget=900.0)
+    assert unaffordable.shares == 0.0
+
+    quote_unadj = fm.resolve_entry_quote(unadjusted, signal_idx=0, budget=2500.0)
+    quote_adj = fm.resolve_entry_quote(adjusted, signal_idx=0, budget=2500.0)
+    assert quote_unadj.shares == pytest.approx(2.0)
+    assert quote_adj.shares == pytest.approx(2.5)
+    assert quote_adj.entry_fill == pytest.approx(800.0)
+    assert quote_adj.shares * quote_adj.entry_fill == pytest.approx(
+        quote_unadj.shares * quote_unadj.entry_fill
+    )
+
+    p_unadj = Portfolio(2500.0, 1, whole_shares=False)
+    p_adj = Portfolio(2500.0, 1, whole_shares=False)
+    p_unadj.open(
+        "AAA",
+        idx[1].date(),
+        quote_unadj.entry_fill,
+        budget=2500.0,
+        shares=quote_unadj.shares,
+    )
+    p_adj.open(
+        "AAA",
+        idx[1].date(),
+        quote_adj.entry_fill,
+        budget=2500.0,
+        shares=quote_adj.shares,
+    )
+    t_unadj = p_unadj.close("AAA", idx[3].date(), 1100.0, "time")
+    t_adj = p_adj.close("AAA", idx[3].date(), 880.0, "time")
+    assert t_adj.entry_cost == pytest.approx(t_unadj.entry_cost)
+    assert t_adj.exit_value == pytest.approx(t_unadj.exit_value)
+    assert t_adj.pnl == pytest.approx(t_unadj.pnl)
+    assert p_adj.cash() == pytest.approx(p_unadj.cash())
+
+    spy = unadjusted.copy()
+    result_unaffordable = run_rolling_backtest(
+        _cfg(
+            market="india",
+            top=1,
+            hold=2,
+            entry_expr="close > 0",
+            initial_capital=900.0,
+            tickers=("AAA",),
+            min_price=None,
+            min_avg_dollar_volume=None,
+        ),
+        StubPriceFetcher({"AAA.NS": adjusted, "SPY": spy}),
+        start_date=idx[0].date(),
+        end_date=idx[-1].date(),
+    )
+    assert result_unaffordable.trades == []
+    assert result_unaffordable.equity_curve.iloc[-1] == pytest.approx(900.0)
+
+    result_affordable = run_rolling_backtest(
+        _cfg(
+            market="india",
+            top=1,
+            hold=2,
+            entry_expr="close > 0",
+            initial_capital=2500.0,
+            tickers=("AAA",),
+            min_price=None,
+            min_avg_dollar_volume=None,
+        ),
+        StubPriceFetcher({"AAA.NS": adjusted, "SPY": spy}),
+        start_date=idx[0].date(),
+        end_date=idx[-1].date(),
+    )
+    assert result_affordable.trades
+    for trade in result_affordable.trades:
+        assert trade.entry_cost == pytest.approx(trade.shares * trade.entry_price)
+        assert trade.pnl == pytest.approx(trade.exit_value - trade.entry_cost)
+    assert result_affordable.equity_curve.iloc[-1] == pytest.approx(
+        2500.0 + sum(t.pnl for t in result_affordable.trades)
+    )

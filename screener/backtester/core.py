@@ -124,6 +124,7 @@ class _FrameCache:
     session_last: np.ndarray | None = None
     session_labels: np.ndarray | None = None
     sizing_series: dict[tuple[str, int], np.ndarray] = field(default_factory=dict)
+    raw_close_arr: np.ndarray | None = None
 
 
 def _build_frame_cache(bars: pd.DataFrame) -> _FrameCache:
@@ -158,6 +159,11 @@ def _build_frame_cache(bars: pd.DataFrame) -> _FrameCache:
         index_i8=index_i8,
         volume_arr=bars["volume"].to_numpy(dtype=float),
         rets_arr=rets,
+        raw_close_arr=(
+            bars["raw_close"].to_numpy(dtype=float)
+            if "raw_close" in bars.columns
+            else None
+        ),
     )
 
 
@@ -346,11 +352,21 @@ def _passes_entry_filters(
     if cfg.min_price is None and cfg.min_avg_dollar_volume is None:
         return True, None
     if cfg.min_price is not None:
+        if frame_cache is not None and frame_cache.raw_close_arr is not None:
+            filter_price = float(frame_cache.raw_close_arr[pos - 1])
+        elif "raw_close" in bars.columns:
+            filter_price = float(bars["raw_close"].iloc[pos - 1])
+        else:
+            filter_price = close
         min_price = float(cfg.min_price)
-        if not np.isfinite(min_price) or close < min_price:
+        if (
+            not np.isfinite(filter_price)
+            or not np.isfinite(min_price)
+            or filter_price < min_price
+        ):
             return False, (
                 "price filter requires finite close and min_price "
-                f"(close={close:.4f}, min_price={min_price})"
+                f"(close={filter_price:.4f}, min_price={min_price})"
             )
     if cfg.min_avg_dollar_volume is not None:
         window = max(int(cfg.avg_dollar_volume_window), 1)
@@ -1079,11 +1095,19 @@ def _filter_signals_for_group(
 
     passes = np.isfinite(close_block)
     if cfg.min_price is not None:
+        price_block = np.empty((n_bars, n_tickers), dtype=float)
+        for position, frame in enumerate(frames):
+            if "raw_close" in frame.columns:
+                price_block[:, position] = frame["raw_close"].to_numpy(
+                    dtype=float, copy=False
+                )
+            else:
+                price_block[:, position] = close_block[:, position]
         min_price = float(cfg.min_price)
         passes &= (
-            np.isfinite(close_block)
+            np.isfinite(price_block)
             & np.isfinite(min_price)
-            & (close_block >= min_price)
+            & (price_block >= min_price)
         )
     if cfg.min_avg_dollar_volume is not None:
         dollar_vol = np.empty((n_bars, n_tickers), dtype=float)

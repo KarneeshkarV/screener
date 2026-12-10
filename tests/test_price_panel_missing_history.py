@@ -123,3 +123,50 @@ def test_build_price_panel_forwards_fetcher_effective_date_kind() -> None:
         features.fundamental_effective_date_kind
         == EFFECTIVE_DATE_KIND_ESTIMATED_PERIOD_END_LAG
     )
+
+
+def test_build_price_panel_emits_restated_vintage_warning_for_fmp_filing_timestamps() -> (
+    None
+):
+    from screener.factors.fundamentals import EFFECTIVE_DATE_KIND_FILING_TIMESTAMP
+
+    aaa = make_bars(start="2024-01-02", n=10)
+
+    class _FmpStubFetcher:
+        markets = frozenset({"us"})
+        lag_days = 1
+        effective_date_kind = EFFECTIVE_DATE_KIND_FILING_TIMESTAMP
+
+        def fetch(self, tickers, start, end):
+            return {
+                "AAA": pd.DataFrame(
+                    {"roe_ttm": [15.0]}, index=pd.DatetimeIndex(["2024-01-03"])
+                )
+            }
+
+    inputs = PricePanelInputs(
+        market="us",
+        benchmark="SPY",
+        tickers=("AAA",),
+        universe_file=None,
+        membership_windows=(),
+        dynamic_universe_size=None,
+        max_universe=0,
+        interval="1d",
+        price_adjustment="full",
+        strategy_name=None,
+        fundamentals_provider="fmp",
+    )
+    warnings: list[str] = []
+    build_price_panel(
+        inputs,
+        StubPriceFetcher({"AAA": aaa, "SPY": aaa}),
+        entry_ast=parse("close > 0"),
+        exit_ast=None,
+        lookback=2,
+        start_ts=pd.Timestamp("2024-01-03"),
+        end_ts=pd.Timestamp("2024-01-12"),
+        warnings=warnings,
+        fundamental_fetcher=_FmpStubFetcher(),
+    )
+    assert any("restated" in warning and "vintages" in warning for warning in warnings)

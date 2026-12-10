@@ -117,4 +117,97 @@ def test_normalize_price_frame_defaults_to_split_adjusted_source():
     index = pd.date_range("2024-01-01", periods=3, freq="B")
     raw = yahoo_frame(index, 100.0)
     raw["Stock Splits"] = [0.0, 4.0, 0.0]
-    assert (price_frames.normalize_price_frame(raw)["split_factor"] == 1.0).all()
+    normalized = price_frames.normalize_price_frame(raw)
+    assert (normalized["split_factor"] == 1.0).all()
+    assert normalized["raw_close"].tolist() == [400.0, 100.0, 100.0]
+
+
+def test_full_adjustment_preserves_raw_close_and_min_price_eligibility():
+    from types import SimpleNamespace
+
+    from screener.backtester.core import (
+        _passes_entry_filters,
+        _precompute_filter_signals,
+    )
+    from screener.backtester.models import BacktestConfig
+
+    index = pd.bdate_range("2024-01-02", periods=5)
+    raw_unscaled = pd.DataFrame(
+        {
+            "Open": [10.0] * 5,
+            "High": [10.5] * 5,
+            "Low": [9.5] * 5,
+            "Close": [10.0] * 5,
+            "Volume": [10_000.0] * 5,
+            "Adj Close": [10.0] * 5,
+        },
+        index=index,
+    )
+    raw_dividend_scaled = raw_unscaled.copy()
+    raw_dividend_scaled["Adj Close"] = 9.0
+
+    frame_10 = price_frames.apply_full_price_adjustment(
+        price_frames.normalize_price_frame(raw_unscaled)
+    )
+    frame_09 = price_frames.apply_full_price_adjustment(
+        price_frames.normalize_price_frame(raw_dividend_scaled)
+    )
+
+    assert frame_10["close"].tolist() == [10.0] * 5
+    assert frame_09["close"].tolist() == [9.0] * 5
+    assert frame_10["raw_close"].tolist() == [10.0] * 5
+    assert frame_09["raw_close"].tolist() == [10.0] * 5
+
+    gates = SimpleNamespace(
+        min_price=9.5,
+        min_avg_dollar_volume=None,
+        avg_dollar_volume_window=20,
+    )
+    sig_10 = _precompute_filter_signals({"AAA": frame_10}, gates)["AAA"]
+    sig_09 = _precompute_filter_signals({"AAA": frame_09}, gates)["AAA"]
+    pd.testing.assert_series_equal(sig_10, sig_09)
+    assert sig_09.all()
+
+    cfg = BacktestConfig(
+        market="us",
+        as_of=date(2024, 1, 8),
+        hold=3,
+        top=1,
+        entry_expr="close > 0",
+        exit_expr=None,
+        stop_loss=None,
+        take_profit=None,
+        trailing_stop=None,
+        slippage_bps=0.0,
+        commission_bps=0.0,
+        initial_capital=10_000.0,
+        benchmark="SPY",
+        tickers=("AAA",),
+        min_price=9.5,
+    )
+    assert _passes_entry_filters(frame_10, index[-1], cfg) == (True, None)
+    assert _passes_entry_filters(frame_09, index[-1], cfg) == (True, None)
+
+    no_raw = frame_09.drop(columns=["raw_close"])
+    assert not _precompute_filter_signals({"AAA": no_raw}, gates)["AAA"].any()
+    passes, _ = _passes_entry_filters(no_raw, index[-1], cfg)
+    assert not passes
+
+
+def test_apply_full_price_adjustment_reconstructs_split_unadjusted_raw_close():
+    index = pd.bdate_range("2024-01-02", periods=3)
+    raw = pd.DataFrame(
+        {
+            "open": [50.0, 50.0, 50.0],
+            "high": [50.0, 50.0, 50.0],
+            "low": [50.0, 50.0, 50.0],
+            "close": [50.0, 50.0, 50.0],
+            "volume": [1000.0, 1000.0, 1000.0],
+            "adj_close": [45.0, 45.0, 45.0],
+            "stock_splits": [0.0, 2.0, 0.0],
+        },
+        index=index,
+    )
+    adjusted = price_frames.apply_full_price_adjustment(raw)
+    assert adjusted["close"].tolist() == [45.0, 45.0, 45.0]
+    assert adjusted["raw_close"].tolist() == [100.0, 50.0, 50.0]
