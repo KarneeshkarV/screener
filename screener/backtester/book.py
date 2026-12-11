@@ -113,6 +113,7 @@ def fill_pending_entries(
             budget=budget,
             shares=state.entry_shares,
             allow_slot_growth=grows_slots,
+            share_scale=state.nominal_ratio,
         )
         if position.shares <= 0:
             raise RuntimeError("Pending entry fill created an empty position")

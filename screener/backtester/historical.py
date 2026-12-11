@@ -173,6 +173,15 @@ def _rank_candidates(df: pd.DataFrame, min_score: float | None) -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
+def _signal_nominal_close(bars: pd.DataFrame, signal_idx: int) -> float:
+    close = float(bars["close"].iloc[signal_idx])
+    if "raw_close" in bars.columns:
+        raw = float(bars["raw_close"].iloc[signal_idx])
+        if np.isfinite(raw) and raw > 0.0:
+            return raw
+    return close
+
+
 class _ReserveRotationSource:
     def __init__(
         self,
@@ -388,7 +397,7 @@ class _ReserveRotationSource:
                     and affordable_buy_shares(
                         portfolio.cost_model,
                         signal_reference_price(
-                            float(reserve_bars["close"].iloc[reserve_signal_idx]),
+                            _signal_nominal_close(reserve_bars, reserve_signal_idx),
                             cfg,
                         ),
                         entry_budget,
@@ -515,7 +524,9 @@ def _run_event_driven_sim(
                 cfg.market.lower() == "india"
                 and affordable_buy_shares(
                     portfolio.cost_model,
-                    signal_reference_price(float(bars["close"].iloc[signal_idx]), cfg),
+                    signal_reference_price(
+                        _signal_nominal_close(bars, signal_idx), cfg
+                    ),
                     entry_budget,
                     whole_shares=True,
                 )

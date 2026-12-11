@@ -16,6 +16,7 @@ class PriceArrays(Protocol):
     open_arr: np.ndarray
     low_arr: np.ndarray
     close_arr: np.ndarray
+    raw_close_arr: np.ndarray | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +26,7 @@ class EntryQuote:
     entry_fill: float | None
     shares: float
     warning: str | None
+    nominal_ratio: float = 1.0
 
 
 def _limit_price_from_close(signal_close: float, cfg: BacktestConfig) -> float:
@@ -108,6 +110,54 @@ def _resolve_entry_fill(
                 return i, ref, None
         return None, None, "limit order never filled in available window"
     return None, None, f"unknown entry_order_type: {order}"
+
+
+def _nominal_price_ratio(
+    bars: pd.DataFrame,
+    bar_idx: int,
+    arrays: PriceArrays | None = None,
+) -> float:
+    if arrays is not None:
+        raw_arr = arrays.raw_close_arr
+        if raw_arr is None:
+            return 1.0
+        raw_close = float(raw_arr[bar_idx])
+        adj_close = float(arrays.close_arr[bar_idx])
+    elif "raw_close" in bars.columns:
+        raw_close = float(bars["raw_close"].iloc[bar_idx])
+        adj_close = float(bars["close"].iloc[bar_idx])
+    else:
+        return 1.0
+    if (
+        not np.isfinite(raw_close)
+        or raw_close <= 0.0
+        or not np.isfinite(adj_close)
+        or adj_close <= 0.0
+    ):
+        return 1.0
+    return raw_close / adj_close
+
+
+def _volume_price_ratio(
+    bars: pd.DataFrame,
+    bar_idx: int,
+    arrays: PriceArrays | None = None,
+) -> float:
+    adj_close = (
+        float(arrays.close_arr[bar_idx])
+        if arrays is not None
+        else float(bars["close"].iloc[bar_idx])
+    )
+    if not np.isfinite(adj_close) or adj_close <= 0.0:
+        return 1.0
+    if "dollar_volume" in bars.columns and "volume" in bars.columns:
+        dv = float(bars["dollar_volume"].iloc[bar_idx])
+        vol = float(bars["volume"].iloc[bar_idx])
+        if np.isfinite(dv) and dv > 0.0 and np.isfinite(vol) and vol > 0.0:
+            return (dv / vol) / adj_close
+    if "stock_splits" not in bars.columns:
+        return _nominal_price_ratio(bars, bar_idx, arrays)
+    return 1.0
 
 
 def _resolve_stop_fill(bar_open: float, stop_ref: float, gap_fills: bool) -> float:
@@ -207,16 +257,62 @@ class FillModel:
             return EntryQuote(None, None, None, 0.0, warn)
         if budget is None:
             budget = self.cfg.initial_capital / max(self.cfg.top, 1)
+        whole_shares = self.cfg.market.lower() == "india"
+        nominal_ratio = _nominal_price_ratio(bars, entry_idx, arrays)
+        volume_ratio = (
+            _volume_price_ratio(bars, entry_idx, arrays)
+            if self.needs_liquidity_inputs
+            else 1.0
+        )
+        if whole_shares and nominal_ratio != 1.0:
+            nominal_shares = affordable_buy_shares(
+                self.cost_model,
+                entry_ref * nominal_ratio,
+                budget,
+                whole_shares=True,
+            )
+            slip_shares = (nominal_shares * nominal_ratio) / volume_ratio
+            fill = self._apply_slip(
+                entry_ref,
+                "buy",
+                shares=slip_shares,
+                adv_shares=adv_shares,
+                sigma_daily=sigma_daily,
+                half_spread=half_spread,
+            )
+            if self.cfg.entry_order_type == "limit":
+                fill = min(fill, _limit_price(bars, signal_idx, self.cfg, arrays))
+            nominal_shares = affordable_buy_shares(
+                self.cost_model,
+                fill * nominal_ratio,
+                budget,
+                maximum_shares=nominal_shares,
+                whole_shares=True,
+            )
+            shares = nominal_shares * nominal_ratio
+            if shares > 0.0:
+                shares = affordable_buy_shares(
+                    self.cost_model,
+                    fill,
+                    budget,
+                    maximum_shares=shares,
+                    whole_shares=False,
+                )
+            if nominal_shares < 1.0:
+                shares = 0.0
+            return EntryQuote(
+                entry_idx, entry_ref, fill, shares, None, nominal_ratio=nominal_ratio
+            )
         shares = affordable_buy_shares(
             self.cost_model,
             entry_ref,
             budget,
-            whole_shares=self.cfg.market.lower() == "india",
+            whole_shares=whole_shares,
         )
         fill = self._apply_slip(
             entry_ref,
             "buy",
-            shares=shares,
+            shares=shares / volume_ratio,
             adv_shares=adv_shares,
             sigma_daily=sigma_daily,
             half_spread=half_spread,
@@ -228,7 +324,7 @@ class FillModel:
             fill,
             budget,
             maximum_shares=shares,
-            whole_shares=self.cfg.market.lower() == "india",
+            whole_shares=whole_shares,
         )
         return EntryQuote(entry_idx, entry_ref, fill, shares, None)
 

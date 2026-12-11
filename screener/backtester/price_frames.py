@@ -44,6 +44,18 @@ def empty_ohlcv_frame() -> pd.DataFrame:
     )
 
 
+def _cumulative_split_multiplier(splits: pd.Series) -> pd.Series:
+    return (
+        splits.fillna(0.0)
+        .astype(float)
+        .replace(0.0, 1.0)[::-1]
+        .cumprod()[::-1]
+        .shift(-1)
+        .fillna(1.0)
+        .astype(float)
+    )
+
+
 def normalize_price_frame(
     df: pd.DataFrame,
     interval: str = "1d",
@@ -57,6 +69,8 @@ def normalize_price_frame(
     rename = {column: column.lower().replace(" ", "_") for column in df.columns}
     df = df.rename(columns=rename)
     out = df[[column for column in OHLCV_COLUMNS if column in df.columns]].copy()
+    if "raw_close" in df.columns:
+        out["raw_close"] = pd.to_numeric(df["raw_close"], errors="coerce").astype(float)
     if "adj_close" in df.columns and "close" in out.columns and "volume" in out.columns:
         out["dollar_volume"] = out["close"] * out["volume"]
     if "adj_close" in df.columns:
@@ -67,11 +81,24 @@ def normalize_price_frame(
         out["dividend"] = df["dividend"].fillna(0.0).astype(float)
     if "stock_splits" in df.columns:
         splits = df["stock_splits"].fillna(0.0).astype(float)
-        factor = splits.replace(0.0, 1.0)[::-1].cumprod()[::-1].shift(-1).fillna(1.0)
-        out["split_factor"] = (
-            factor.astype(float) if source_adjustment == "unadjusted" else 1.0
-        )
+        factor = _cumulative_split_multiplier(splits)
+        split_factor = factor if source_adjustment == "unadjusted" else 1.0
+        out["split_factor"] = split_factor
+        out["raw_split_factor"] = split_factor
         out["stock_splits"] = splits
+        if (
+            "close" in out.columns
+            and "raw_close" not in out.columns
+            and source_adjustment != "full"
+        ):
+            out["raw_close"] = out["close"].astype(float)
+    elif (
+        "adj_close" in df.columns
+        and "close" in out.columns
+        and "raw_close" not in out.columns
+        and source_adjustment != "full"
+    ):
+        out["raw_close"] = out["close"].astype(float)
     out.index = naive_normalized_index(out.index, interval)
     out = out[~out.index.duplicated(keep="last")].sort_index()
     return drop_incomplete_bars(out)
@@ -103,6 +130,8 @@ def apply_full_price_adjustment(frame: pd.DataFrame) -> pd.DataFrame:
     raw_close = frame["close"].replace(0.0, float("nan"))
     factor = (frame["adj_close"] / raw_close).astype(float)
     adjusted = frame.copy()
+    if "raw_close" not in adjusted.columns:
+        adjusted["raw_close"] = frame["close"].astype(float)
     for column in ("open", "high", "low", "close"):
         adjusted[column] = adjusted[column] * factor
     return adjusted[factor.notna().to_numpy()]
@@ -121,6 +150,10 @@ def apply_splits_only_adjustment(
             adjusted_by_ticker[ticker] = frame
             continue
         adjusted = frame.copy()
+        if "raw_close" not in adjusted.columns and "close" in adjusted.columns:
+            adjusted["raw_close"] = adjusted["close"].astype(float)
+        if "raw_split_factor" not in adjusted.columns:
+            adjusted["raw_split_factor"] = factor
         for column in ("open", "high", "low", "close", "dividend"):
             if column in adjusted.columns:
                 adjusted[column] = adjusted[column].astype(float) / factor

@@ -352,9 +352,9 @@ class YFinancePriceFetcher:
     def _cache_key(self, ticker: str) -> str:
         base = ticker if self.interval == "1d" else f"{ticker}__{self.interval}"
         return (
-            f"{base}__full_turnover_v3"
+            f"{base}__full_turnover_v4"
             if self.auto_adjust
-            else f"{base}__raw_split_contract_v3"
+            else f"{base}__raw_split_contract_v4"
         )
 
     _INTRADAY_CAP_DAYS = {

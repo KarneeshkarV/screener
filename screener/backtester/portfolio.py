@@ -185,18 +185,43 @@ class Portfolio:
         budget: float | None = None,
         shares: float | None = None,
         allow_slot_growth: bool = False,
+        share_scale: float = 1.0,
     ) -> Position:
         if raise_if_exists and self._active_keys(ticker):
             raise ValueError(f"Position already open for {ticker}")
         cap = max(self._cash, 0.0) if allow_slot_growth else self.entry_budget()
         budget = cap if budget is None else min(max(float(budget), 0.0), cap)
-        shares = affordable_buy_shares(
-            self.cost_model,
-            entry_price,
-            budget,
-            maximum_shares=shares,
-            whole_shares=self.whole_shares,
+        scale = (
+            float(share_scale) if np.isfinite(share_scale) and share_scale > 0 else 1.0
         )
+        if self.whole_shares and scale != 1.0:
+            max_nominal = (
+                None if shares is None else float(floor(shares / scale + 1e-9))
+            )
+            nominal_shares = affordable_buy_shares(
+                self.cost_model,
+                entry_price * scale,
+                budget,
+                maximum_shares=max_nominal,
+                whole_shares=True,
+            )
+            shares = affordable_buy_shares(
+                self.cost_model,
+                entry_price,
+                budget,
+                maximum_shares=nominal_shares * scale,
+                whole_shares=False,
+            )
+            if nominal_shares < 1.0:
+                shares = 0.0
+        else:
+            shares = affordable_buy_shares(
+                self.cost_model,
+                entry_price,
+                budget,
+                maximum_shares=shares,
+                whole_shares=self.whole_shares,
+            )
         notional = shares * entry_price
         commission = self._charge_fees("buy", notional, shares)
         entry_cost = notional + commission
@@ -208,6 +233,7 @@ class Portfolio:
             shares=shares,
             slot_capital=entry_cost,
             peak_price=entry_price,
+            share_scale=scale,
         )
         self._basis += notional
         seq = self._open_seq.get(ticker, 0) + 1
@@ -284,9 +310,18 @@ class Portfolio:
         self._closed.append(trade)
         return trade
 
-    def partial_exit_shares(self, shares: float, fraction: float) -> float:
+    def partial_exit_shares(
+        self, shares: float, fraction: float, *, share_scale: float = 1.0
+    ) -> float:
         quantity = shares * fraction
-        return float(floor(quantity)) if self.whole_shares else quantity
+        if not self.whole_shares:
+            return quantity
+        scale = (
+            float(share_scale) if np.isfinite(share_scale) and share_scale > 0 else 1.0
+        )
+        if scale != 1.0:
+            return float(floor((shares / scale) * fraction + 1e-9)) * scale
+        return float(floor(quantity))
 
     def partial_close(
         self,
@@ -309,7 +344,9 @@ class Portfolio:
         if key is None:
             raise KeyError(f"No open position for {ticker}")
         position = self._open[key]
-        close_shares = self.partial_exit_shares(position.shares, fraction)
+        close_shares = self.partial_exit_shares(
+            position.shares, fraction, share_scale=position.share_scale
+        )
         if close_shares <= 0:
             raise ValueError("partial exit is smaller than one whole share")
         fraction = close_shares / position.shares

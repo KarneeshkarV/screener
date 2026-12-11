@@ -117,4 +117,174 @@ def test_normalize_price_frame_defaults_to_split_adjusted_source():
     index = pd.date_range("2024-01-01", periods=3, freq="B")
     raw = yahoo_frame(index, 100.0)
     raw["Stock Splits"] = [0.0, 4.0, 0.0]
-    assert (price_frames.normalize_price_frame(raw)["split_factor"] == 1.0).all()
+    normalized = price_frames.normalize_price_frame(raw)
+    assert (normalized["split_factor"] == 1.0).all()
+    assert normalized["raw_close"].tolist() == [100.0, 100.0, 100.0]
+
+
+def test_full_adjustment_preserves_raw_close_and_min_price_eligibility():
+    from types import SimpleNamespace
+
+    from screener.backtester.core import (
+        _passes_entry_filters,
+        _precompute_filter_signals,
+    )
+    from screener.backtester.models import BacktestConfig
+
+    index = pd.bdate_range("2024-01-02", periods=5)
+    raw_unscaled = pd.DataFrame(
+        {
+            "Open": [10.0] * 5,
+            "High": [10.5] * 5,
+            "Low": [9.5] * 5,
+            "Close": [10.0] * 5,
+            "Volume": [10_000.0] * 5,
+            "Adj Close": [10.0] * 5,
+        },
+        index=index,
+    )
+    raw_dividend_scaled = raw_unscaled.copy()
+    raw_dividend_scaled["Adj Close"] = 9.0
+
+    frame_10 = price_frames.apply_full_price_adjustment(
+        price_frames.normalize_price_frame(raw_unscaled)
+    )
+    frame_09 = price_frames.apply_full_price_adjustment(
+        price_frames.normalize_price_frame(raw_dividend_scaled)
+    )
+
+    assert frame_10["close"].tolist() == [10.0] * 5
+    assert frame_09["close"].tolist() == [9.0] * 5
+    assert frame_10["raw_close"].tolist() == [10.0] * 5
+    assert frame_09["raw_close"].tolist() == [10.0] * 5
+
+    gates = SimpleNamespace(
+        min_price=9.5,
+        min_avg_dollar_volume=None,
+        avg_dollar_volume_window=20,
+    )
+    sig_10 = _precompute_filter_signals({"AAA": frame_10}, gates)["AAA"]
+    sig_09 = _precompute_filter_signals({"AAA": frame_09}, gates)["AAA"]
+    pd.testing.assert_series_equal(sig_10, sig_09)
+    assert sig_09.all()
+
+    cfg = BacktestConfig(
+        market="us",
+        as_of=date(2024, 1, 8),
+        hold=3,
+        top=1,
+        entry_expr="close > 0",
+        exit_expr=None,
+        stop_loss=None,
+        take_profit=None,
+        trailing_stop=None,
+        slippage_bps=0.0,
+        commission_bps=0.0,
+        initial_capital=10_000.0,
+        benchmark="SPY",
+        tickers=("AAA",),
+        min_price=9.5,
+    )
+    assert _passes_entry_filters(frame_10, index[-1], cfg) == (True, None)
+    assert _passes_entry_filters(frame_09, index[-1], cfg) == (True, None)
+
+    no_raw = frame_09.drop(columns=["raw_close"])
+    assert not _precompute_filter_signals({"AAA": no_raw}, gates)["AAA"].any()
+    passes, _ = _passes_entry_filters(no_raw, index[-1], cfg)
+    assert not passes
+
+
+def test_apply_full_price_adjustment_preserves_pre_dividend_raw_close():
+    index = pd.bdate_range("2024-01-02", periods=3)
+    raw = pd.DataFrame(
+        {
+            "open": [50.0, 50.0, 50.0],
+            "high": [50.0, 50.0, 50.0],
+            "low": [50.0, 50.0, 50.0],
+            "close": [50.0, 50.0, 50.0],
+            "volume": [1000.0, 1000.0, 1000.0],
+            "adj_close": [45.0, 45.0, 45.0],
+            "stock_splits": [0.0, 2.0, 0.0],
+        },
+        index=index,
+    )
+    adjusted = price_frames.apply_full_price_adjustment(raw)
+    assert adjusted["close"].tolist() == [45.0, 45.0, 45.0]
+    assert adjusted["raw_close"].tolist() == [50.0, 50.0, 50.0]
+
+    nan_raw = adjusted.copy()
+    nan_raw["raw_close"] = float("nan")
+    from types import SimpleNamespace
+    from screener.backtester.core import (
+        _passes_entry_filters,
+        _precompute_filter_signals,
+    )
+    from screener.backtester.models import BacktestConfig
+
+    gates = SimpleNamespace(
+        min_price=40.0, min_avg_dollar_volume=None, avg_dollar_volume_window=20
+    )
+    assert _precompute_filter_signals({"AAA": nan_raw}, gates)["AAA"].all()
+    cfg = BacktestConfig(
+        market="us",
+        as_of=date(2024, 1, 4),
+        hold=2,
+        top=1,
+        entry_expr="close > 0",
+        exit_expr=None,
+        stop_loss=None,
+        take_profit=None,
+        trailing_stop=None,
+        slippage_bps=0.0,
+        commission_bps=0.0,
+        initial_capital=10_000.0,
+        benchmark="SPY",
+        tickers=("AAA",),
+        min_price=40.0,
+    )
+    assert _passes_entry_filters(nan_raw, index[-1], cfg) == (True, None)
+
+
+def test_yfinance_raw_close_is_identical_across_cold_and_warm_cache(
+    monkeypatch, tmp_path
+):
+    import yfinance as yf
+    from screener.backtester import data as data_mod
+
+    full_idx = pd.DatetimeIndex(
+        ["2020-01-02", "2020-01-03", "2022-06-06", str(date.today())]
+    )
+    full_yahoo = pd.DataFrame(
+        {
+            "Open": [25.0, 25.0, 100.0, 110.0],
+            "High": [25.0, 25.0, 100.0, 110.0],
+            "Low": [25.0, 25.0, 100.0, 110.0],
+            "Close": [25.0, 25.0, 100.0, 110.0],
+            "Adj Close": [20.0, 20.0, 90.0, 110.0],
+            "Volume": [1000.0, 1000.0, 1000.0, 1000.0],
+            "Stock Splits": [0.0, 0.0, 4.0, 0.0],
+        },
+        index=full_idx,
+    )
+
+    def fake_download(_target, **kwargs):
+        start = pd.Timestamp(kwargs["start"])
+        end = pd.Timestamp(kwargs["end"])
+        return full_yahoo.loc[(full_yahoo.index >= start) & (full_yahoo.index < end)]
+
+    monkeypatch.setattr(yf, "download", fake_download)
+
+    cold_fetcher = data_mod.YFinancePriceFetcher(
+        cache_dir=tmp_path / "cold", auto_adjust=True
+    )
+    cold = cold_fetcher.fetch(["AAA"], date(2020, 1, 2), date(2020, 1, 3))["AAA"]
+
+    warm_fetcher = data_mod.YFinancePriceFetcher(
+        cache_dir=tmp_path / "warm", auto_adjust=True
+    )
+    warm_fetcher.fetch(["AAA"], date(2020, 1, 2), date.today())
+    warm = warm_fetcher.fetch(["AAA"], date(2020, 1, 2), date(2020, 1, 3))["AAA"]
+
+    assert cold["raw_close"].tolist() == [25.0, 25.0]
+    assert warm["raw_close"].tolist() == [25.0, 25.0]
+    pd.testing.assert_series_equal(cold["raw_close"], warm["raw_close"])

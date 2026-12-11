@@ -48,7 +48,28 @@ _FMP_STATEMENT_DATED_FIELDS: tuple[str, ...] = (
     "roe_ttm",
     "debt_to_equity",
     "market_cap",
+    "book_value_per_share",
 )
+
+_STATEMENT_AUX_FIELDS: tuple[str, ...] = (
+    "eps_ttm",
+    "net_income_ttm",
+    "book_value_per_share",
+    "diluted_shares",
+)
+
+_FIELD_AUX_DEPS: dict[str, tuple[str, ...]] = {
+    "pe_ttm": ("eps_ttm",),
+    "pb_ttm": ("book_value_per_share",),
+    "market_cap": ("diluted_shares",),
+    "roe_ttm": ("net_income_ttm",),
+}
+
+_YOY_MIN_DAYS = 330
+_YOY_MAX_DAYS = 400
+_YOY_TARGET_DAYS = 365
+_TTM_SPAN_MIN_DAYS = 230
+_TTM_SPAN_MAX_DAYS = 320
 
 _FMP_PROVIDER = CachedProvider(
     ProviderSpec(
@@ -156,12 +177,43 @@ def _filing_timestamp(raw: Any) -> pd.Timestamp | None:
     return ts.tz_localize(None).normalize()
 
 
-@lru_cache(maxsize=1024)
-def _prior_year_key(row_date: str) -> str | None:
-    ts = _filing_timestamp(row_date)
-    if ts is None:
-        return None
-    return (ts - pd.DateOffset(years=1)).date().isoformat()
+def _find_prior_year_row(
+    rows: list[dict[str, Any]],
+    period_dates: list[pd.Timestamp | None],
+    current_pos: int,
+) -> dict[str, Any]:
+    current_ts = period_dates[current_pos]
+    if current_ts is None:
+        return {}
+    best_row: dict[str, Any] = {}
+    best_key: tuple[int, int] | None = None
+    for idx in range(current_pos + 1, len(rows)):
+        cand_ts = period_dates[idx]
+        if cand_ts is None:
+            continue
+        delta = (current_ts - cand_ts).days
+        if delta < _YOY_MIN_DAYS or delta > _YOY_MAX_DAYS:
+            continue
+        key = (abs(delta - _YOY_TARGET_DAYS), abs((idx - current_pos) - 4))
+        if best_key is None or key < best_key:
+            best_key = key
+            best_row = rows[idx]
+    return best_row
+
+
+def _valid_ttm_window(
+    period_dates: list[pd.Timestamp | None], current_pos: int
+) -> bool:
+    if current_pos + 4 > len(period_dates):
+        return False
+    window = period_dates[current_pos : current_pos + 4]
+    if any(stamp is None for stamp in window):
+        return False
+    stamps = cast(list[pd.Timestamp], window)
+    if not all(a > b for a, b in zip(stamps, stamps[1:])):
+        return False
+    span = (stamps[0] - stamps[-1]).days
+    return _TTM_SPAN_MIN_DAYS <= span <= _TTM_SPAN_MAX_DAYS
 
 
 def _filing_publication_raw(row: Mapping[str, Any]) -> Any:
@@ -282,7 +334,11 @@ def _normalize_fmp_payload(
     income_rows = sorted(
         _rows(payload, "income"), key=lambda row: str(row.get("date", "")), reverse=True
     )
+    income_period_dates = [_filing_timestamp(row.get("date")) for row in income_rows]
     income_by_date = _row_by_date(income_rows)
+    allowed_fields = set(fields)
+    for field in fields:
+        allowed_fields.update(_FIELD_AUX_DEPS.get(field, ()))
     records: list[dict[str, Any]] = []
     excluded_no_filing = 0
     effective_by_row: dict[int, pd.Timestamp | None] = {}
@@ -313,8 +369,9 @@ def _normalize_fmp_payload(
         sources: list[dict[str, Any]],
         *,
         effective: pd.Timestamp | None = None,
+        priority: int = 0,
     ) -> None:
-        if field not in fields or value is None:
+        if field not in allowed_fields or value is None:
             return
         if effective is None:
             dates = [effective_date(source) for source in sources]
@@ -325,28 +382,48 @@ def _normalize_fmp_payload(
             {
                 "effective_date": effective,
                 "fiscal_period": str(sources[0].get("date", "")),
+                "_priority": priority,
                 field: value,
             }
         )
 
-    section_fields: dict[str, dict[str, tuple[str, ...]]] = {
-        "balance": {"debt_to_equity": ("totalDebtToEquity",)},
+    section_fields: dict[str, dict[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
+        "balance": {"debt_to_equity": ((), ("totalDebtToEquity",))},
         "ratios": {
-            "pe_ttm": ("priceEarningsRatio", "priceEarningsRatioTTM"),
-            "pb_ttm": ("priceToBookRatio", "priceBookValueRatio"),
-            "roe_ttm": ("returnOnEquity", "returnOnEquityTTM"),
-            "debt_to_equity": ("debtEquityRatio", "debtToEquity", "debtToEquityRatio"),
+            "pe_ttm": (
+                ("priceEarningsRatioTTM", "peRatioTTM"),
+                ("priceEarningsRatio", "peRatio"),
+            ),
+            "pb_ttm": (
+                ("priceToBookRatioTTM", "pbRatioTTM", "priceBookValueRatioTTM"),
+                ("priceToBookRatio", "priceBookValueRatio", "pbRatio"),
+            ),
+            "roe_ttm": (
+                ("returnOnEquityTTM", "roeTTM"),
+                ("returnOnEquity", "roe"),
+            ),
+            "debt_to_equity": (
+                (),
+                ("debtEquityRatio", "debtToEquity", "debtToEquityRatio"),
+            ),
         },
         "key_metrics": {
             "pe_ttm": (
-                "peRatioTTM",
-                "peRatio",
-                "priceEarningsRatioTTM",
-                "priceEarningsRatio",
+                ("peRatioTTM", "priceEarningsRatioTTM"),
+                ("peRatio", "priceEarningsRatio"),
             ),
-            "pb_ttm": ("pbRatioTTM", "pbRatio", "priceToBookRatio"),
+            "pb_ttm": (
+                ("pbRatioTTM", "priceToBookRatioTTM"),
+                ("pbRatio", "priceToBookRatio"),
+            ),
+            "roe_ttm": (
+                ("returnOnEquityTTM", "roeTTM"),
+                ("returnOnEquity", "roe"),
+            ),
         },
-        "enterprise_values": {"market_cap": ("marketCapitalization", "marketCap")},
+        "enterprise_values": {
+            "market_cap": ((), ("marketCapitalization", "marketCap"))
+        },
     }
     for section, field_keys in section_fields.items():
         for row in _rows(payload, section):
@@ -356,11 +433,15 @@ def _normalize_fmp_payload(
             if row_effective is None:
                 excluded_no_filing += 1
                 continue
-            for field, keys in field_keys.items():
-                value = first_number(row, *keys)
+            for field, (ttm_keys, fallback_keys) in field_keys.items():
+                value = first_number(row, *ttm_keys) if ttm_keys else None
+                priority = 1
+                if value is None:
+                    value = first_number(row, *fallback_keys)
+                    priority = 0
                 if field == "roe_ttm" and value is not None:
                     value = value * 100.0
-                publish(field, value, [row], effective=row_effective)
+                publish(field, value, [row], effective=row_effective, priority=priority)
     for current_pos, row in enumerate(income_rows):
         row_date = row.get("date")
         if not isinstance(row_date, str) or not row_date:
@@ -369,17 +450,20 @@ def _normalize_fmp_payload(
         if effective is None:
             excluded_no_filing += 1
             continue
-        records.append({"effective_date": effective, "fiscal_period": row_date})
+        records.append(
+            {"effective_date": effective, "fiscal_period": row_date, "_priority": 0}
+        )
 
-        prior_target = _prior_year_key(row_date)
-        prior_income = income_by_date.get(prior_target, {}) if prior_target else {}
+        prior_income = _find_prior_year_row(
+            income_rows, income_period_dates, current_pos
+        )
         revenue_growth = pct_change(
             first_number(row, "revenue"),
             first_number(prior_income, "revenue"),
         )
         eps_growth = pct_change(
-            first_number(row, "eps", "epsdiluted"),
-            first_number(prior_income, "eps", "epsdiluted"),
+            first_number(row, "epsdiluted", "epsDiluted", "eps"),
+            first_number(prior_income, "epsdiluted", "epsDiluted", "eps"),
         )
 
         publish("revenue_growth_yoy", revenue_growth, [row, prior_income])
@@ -389,6 +473,65 @@ def _normalize_fmp_payload(
             _increased_last_n_quarters(income_rows, current_pos, "revenue", 3),
             income_rows[current_pos : current_pos + 3],
         )
+
+        balance_row = balance_by_date.get(row_date, {})
+        balance_dated = bool(balance_row) and effective_date(balance_row) is not None
+        diluted_shares = (
+            first_number(balance_row, "commonStockSharesOutstanding")
+            if balance_dated
+            else None
+        )
+        shares_sources: list[dict[str, Any]] = [balance_row]
+        if diluted_shares is None:
+            diluted_shares = first_number(
+                row, "weightedAverageShsOutDil", "weightedAverageShsOut"
+            )
+            shares_sources = [row]
+        if diluted_shares is not None and diluted_shares > 0.0:
+            publish("diluted_shares", diluted_shares, shares_sources, priority=2)
+        else:
+            diluted_shares = None
+
+        equity = (
+            first_number(balance_row, "totalStockholdersEquity", "totalEquity")
+            if balance_row
+            else None
+        )
+        if balance_row and equity is not None and diluted_shares is not None:
+            bvps_sources = (
+                [row, balance_row] if shares_sources[0] is row else [balance_row]
+            )
+            publish(
+                "book_value_per_share",
+                equity / diluted_shares,
+                bvps_sources,
+                priority=2,
+            )
+
+        if _valid_ttm_window(income_period_dates, current_pos):
+            q4 = income_rows[current_pos : current_pos + 4]
+            q4_eps = [
+                first_number(quarter, "epsdiluted", "epsDiluted", "eps")
+                for quarter in q4
+            ]
+            if all(val is not None for val in q4_eps):
+                publish(
+                    "eps_ttm",
+                    float(sum(cast(list[float], q4_eps))),
+                    q4,
+                    priority=2,
+                )
+            q4_net_income = [first_number(quarter, "netIncome") for quarter in q4]
+            if all(val is not None for val in q4_net_income):
+                net_income_ttm = float(sum(cast(list[float], q4_net_income)))
+                publish("net_income_ttm", net_income_ttm, q4, priority=2)
+                if balance_row and equity is not None and equity > 0.0:
+                    publish(
+                        "roe_ttm",
+                        (net_income_ttm / equity) * 100.0,
+                        [*q4, balance_row],
+                        priority=2,
+                    )
 
     if excluded_no_filing:
         LOG.warning(
@@ -402,16 +545,40 @@ def _normalize_fmp_payload(
     if not records:
         return pd.DataFrame(columns=list(fields), index=pd.DatetimeIndex([]))
 
-    frame = pd.DataFrame(records).sort_values("fiscal_period", kind="stable")
-    frame = frame.drop(columns="fiscal_period")
+    has_eps_ttm = any("eps_ttm" in rec for rec in records)
+    has_bvps = any("book_value_per_share" in rec for rec in records)
+    has_reconstructed_roe = any(
+        "roe_ttm" in rec and rec.get("_priority", 0) >= 2 for rec in records
+    )
+    filtered_records: list[dict[str, Any]] = []
+    for rec in records:
+        if rec.get("_priority", 0) == 0:
+            if has_eps_ttm and "pe_ttm" in rec:
+                continue
+            if has_bvps and "pb_ttm" in rec:
+                continue
+            if has_reconstructed_roe and "roe_ttm" in rec:
+                continue
+        filtered_records.append(rec)
+
+    frame = pd.DataFrame(filtered_records).sort_values(
+        ["fiscal_period", "_priority"], kind="stable"
+    )
+    frame = frame.drop(columns=["fiscal_period", "_priority"])
     frame.index = pd.to_datetime(frame.pop("effective_date"), errors="coerce")
     frame = frame[frame.index.notna()]
     frame.index = cast(pd.DatetimeIndex, frame.index).tz_localize(None).normalize()
+    output_columns = list(fields)
+    for aux in _STATEMENT_AUX_FIELDS:
+        if aux in frame.columns and aux not in output_columns:
+            frame[aux] = pd.to_numeric(frame[aux], errors="coerce")
+            if frame[aux].notna().any():
+                output_columns.append(aux)
     for col in fields:
         if col in frame.columns:
             frame[col] = pd.to_numeric(frame[col], errors="coerce")
     frame = frame.groupby(level=0, sort=True).last()
-    return frame.reindex(columns=list(fields))
+    return frame.reindex(columns=output_columns)
 
 
 def _fundamental_window_with_prior(
@@ -949,6 +1116,73 @@ def _expire_stale_fundamentals(
     return out
 
 
+def _fundamental_valuation_price(bars: pd.DataFrame) -> pd.Series:
+    close = pd.to_numeric(bars["close"], errors="coerce").astype(float)
+    fallback = close
+    if "raw_close" in bars.columns:
+        raw = pd.to_numeric(bars["raw_close"], errors="coerce").astype(float)
+        factor_col = (
+            "raw_split_factor"
+            if "raw_split_factor" in bars.columns
+            else ("split_factor" if "split_factor" in bars.columns else None)
+        )
+        if factor_col is not None:
+            split_factor = pd.to_numeric(bars[factor_col], errors="coerce").astype(
+                float
+            )
+            valid_factor = split_factor.notna() & (split_factor > 0)
+            raw = raw.where(~valid_factor, raw / split_factor.where(valid_factor, 1.0))
+        fallback = raw.where(raw.notna() & (raw > 0), close)
+    if "dollar_volume" in bars.columns and "volume" in bars.columns:
+        volume = pd.to_numeric(bars["volume"], errors="coerce").astype(float)
+        dollar_volume = pd.to_numeric(bars["dollar_volume"], errors="coerce").astype(
+            float
+        )
+        split_adj = dollar_volume / volume.where(volume > 0)
+        return split_adj.where(split_adj.notna() & (split_adj > 0), fallback)
+    return fallback
+
+
+def _recompute_daily_valuations(
+    aligned: pd.DataFrame, bars: pd.DataFrame
+) -> pd.DataFrame:
+    if aligned.empty or "close" not in bars.columns:
+        return aligned
+    if not any(
+        col in aligned.columns
+        for col in ("eps_ttm", "book_value_per_share", "diluted_shares")
+    ):
+        return aligned
+    price = _fundamental_valuation_price(bars).reindex(aligned.index)
+    valid_price = price.notna() & (price > 0)
+    out = aligned.copy()
+    if "eps_ttm" in out.columns:
+        eps = pd.to_numeric(out["eps_ttm"], errors="coerce").astype(float)
+        has_eps = eps.notna()
+        computed_pe = (price / eps).where(valid_price & (eps > 0))
+        if "pe_ttm" in out.columns:
+            out["pe_ttm"] = out["pe_ttm"].where(~has_eps, computed_pe)
+        else:
+            out["pe_ttm"] = computed_pe
+    if "book_value_per_share" in out.columns:
+        bvps = pd.to_numeric(out["book_value_per_share"], errors="coerce").astype(float)
+        has_bvps = bvps.notna()
+        computed_pb = (price / bvps).where(valid_price & (bvps > 0))
+        if "pb_ttm" in out.columns:
+            out["pb_ttm"] = out["pb_ttm"].where(~has_bvps, computed_pb)
+        else:
+            out["pb_ttm"] = computed_pb
+    if "diluted_shares" in out.columns:
+        shares = pd.to_numeric(out["diluted_shares"], errors="coerce").astype(float)
+        has_shares = shares.notna()
+        computed_mcap = (price * shares).where(valid_price & (shares > 0))
+        if "market_cap" in out.columns:
+            out["market_cap"] = out["market_cap"].where(~has_shares, computed_mcap)
+        else:
+            out["market_cap"] = computed_mcap
+    return out
+
+
 def merge_fundamentals_into_bars(
     bars_by_tv: dict[str, pd.DataFrame],
     fundamentals_by_yf: Mapping[str, pd.DataFrame],
@@ -969,6 +1203,7 @@ def merge_fundamentals_into_bars(
         events = fundamentals.sort_index()
         aligned = events.ffill().reindex(bars.index, method="ffill")
         aligned = _expire_stale_fundamentals(aligned, events)
+        aligned = _recompute_daily_valuations(aligned, bars)
         merged = bars.join(aligned, how="left")
         out[tv_symbol] = stamp_fundamentals(
             merged,

@@ -124,6 +124,7 @@ class _FrameCache:
     session_last: np.ndarray | None = None
     session_labels: np.ndarray | None = None
     sizing_series: dict[tuple[str, int], np.ndarray] = field(default_factory=dict)
+    raw_close_arr: np.ndarray | None = None
 
 
 def _build_frame_cache(bars: pd.DataFrame) -> _FrameCache:
@@ -158,6 +159,11 @@ def _build_frame_cache(bars: pd.DataFrame) -> _FrameCache:
         index_i8=index_i8,
         volume_arr=bars["volume"].to_numpy(dtype=float),
         rets_arr=rets,
+        raw_close_arr=(
+            bars["raw_close"].to_numpy(dtype=float)
+            if "raw_close" in bars.columns
+            else None
+        ),
     )
 
 
@@ -346,11 +352,23 @@ def _passes_entry_filters(
     if cfg.min_price is None and cfg.min_avg_dollar_volume is None:
         return True, None
     if cfg.min_price is not None:
+        if frame_cache is not None and frame_cache.raw_close_arr is not None:
+            raw_val = float(frame_cache.raw_close_arr[pos - 1])
+            filter_price = raw_val if np.isfinite(raw_val) else close
+        elif "raw_close" in bars.columns:
+            raw_val = float(bars["raw_close"].iloc[pos - 1])
+            filter_price = raw_val if np.isfinite(raw_val) else close
+        else:
+            filter_price = close
         min_price = float(cfg.min_price)
-        if not np.isfinite(min_price) or close < min_price:
+        if (
+            not np.isfinite(filter_price)
+            or not np.isfinite(min_price)
+            or filter_price < min_price
+        ):
             return False, (
                 "price filter requires finite close and min_price "
-                f"(close={close:.4f}, min_price={min_price})"
+                f"(close={filter_price:.4f}, min_price={min_price})"
             )
     if cfg.min_avg_dollar_volume is not None:
         window = max(int(cfg.avg_dollar_volume_window), 1)
@@ -394,6 +412,7 @@ class _SlotState:
     session_last: np.ndarray | None = None
     session_labels: np.ndarray | None = None
     entry_shares: float | None = None
+    nominal_ratio: float = 1.0
     rank_exit: bool = False
     entry_at_open: bool = True
 
@@ -569,6 +588,7 @@ def _make_slot_state(
                 if fills.needs_liquidity_inputs or cfg.market.lower() == "india"
                 else None
             ),
+            nominal_ratio=quote.nominal_ratio,
             entry_at_open=(
                 cfg.entry_order_type == "moo"
                 or (
@@ -704,7 +724,9 @@ def _fire_partial_exits_at_bar(
             portfolio.close(state.ticker, bar_date, fill, "target")
             break
         close_shares = portfolio.partial_exit_shares(
-            pos.shares, state.partial_fractions[tier_idx]
+            pos.shares,
+            state.partial_fractions[tier_idx],
+            share_scale=pos.share_scale,
         )
         if close_shares <= 0:
             continue
@@ -1127,11 +1149,20 @@ def _filter_signals_for_group(
 
     passes = np.isfinite(close_block)
     if cfg.min_price is not None:
+        price_block = np.empty((n_bars, n_tickers), dtype=float)
+        for position, frame in enumerate(frames):
+            if "raw_close" in frame.columns:
+                raw_col = frame["raw_close"].to_numpy(dtype=float, copy=False)
+                price_block[:, position] = np.where(
+                    np.isfinite(raw_col), raw_col, close_block[:, position]
+                )
+            else:
+                price_block[:, position] = close_block[:, position]
         min_price = float(cfg.min_price)
         passes &= (
-            np.isfinite(close_block)
+            np.isfinite(price_block)
             & np.isfinite(min_price)
-            & (close_block >= min_price)
+            & (price_block >= min_price)
         )
     if cfg.min_avg_dollar_volume is not None:
         dollar_vol = np.empty((n_bars, n_tickers), dtype=float)

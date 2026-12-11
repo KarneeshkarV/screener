@@ -233,6 +233,7 @@ class Position(BaseModel):
     slot_capital: float
     peak_price: float
     dividend_income: float = 0.0
+    share_scale: float = 1.0
 
 
 class EquityLedgerTrade(LifecycleTrade):
