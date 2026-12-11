@@ -91,23 +91,29 @@ def test_exposure_difference_array_matches_inclusive_trade_masks():
         trade("2023-12-01", "2024-01-01"),
         trade("2024-01-08", "2024-02-01"),
     ]
-    legacy_counts = pd.Series(0, index=index, dtype=int)
+    expected_counts = pd.Series(0, index=index, dtype=int)
     for item in trades:
-        mask = (index >= pd.Timestamp(item.entry_date)) & (
-            index <= pd.Timestamp(item.exit_date)
-        )
-        legacy_counts.loc[mask] += 1
-    expected = float(legacy_counts.mean() / 2)
-    assert legacy_counts.to_list() == [1, 1, 1, 0, 2]
+        entry_ts = pd.Timestamp(item.entry_date)
+        exit_ts = pd.Timestamp(item.exit_date)
+        if entry_ts == exit_ts:
+            mask = index == entry_ts
+        else:
+            mask = (index >= entry_ts) & (index < exit_ts)
+        expected_counts.loc[mask] += 1
+    expected = float(expected_counts.mean() / 2)
+    assert expected_counts.to_list() == [1, 1, 0, 0, 2]
     assert _exposure(index, trades, slot_count=2) == expected
 
 
 def _exposure_sessions(index: pd.DatetimeIndex, trades) -> pd.Series:
     counts = pd.Series(0, index=index, dtype=int)
     for item in trades:
-        mask = (index >= pd.Timestamp(item.entry_date)) & (
-            index <= pd.Timestamp(item.exit_date)
-        )
+        entry_ts = pd.Timestamp(item.entry_date)
+        exit_ts = pd.Timestamp(item.exit_date)
+        if entry_ts == exit_ts:
+            mask = index == entry_ts
+        else:
+            mask = (index >= entry_ts) & (index < exit_ts)
         counts.loc[mask] += 1
     return counts
 
@@ -127,7 +133,7 @@ def test_exposure_collapses_partial_exit_tranches_into_one_position():
     assert _exposure_sessions(index, trades).max() == 3
 
     exposure = _exposure(index, trades, slot_count=1)
-    assert exposure == pytest.approx(0.7)
+    assert exposure == pytest.approx(0.6)
     assert exposure <= 1.0
     assert exposure == _exposure(index, [runner], slot_count=1)
 
@@ -146,8 +152,8 @@ def test_exposure_keeps_reentry_and_pyramided_lots_separate():
 
     assert len(trades) == 4
     assert sorted(t.open_seq for t in trades) == [1, 1, 2, 2]
-    assert _exposure(index, trades, slot_count=2) == pytest.approx((4 + 8) / 10 / 2)
-    assert _exposure(index, trades, slot_count=2) != pytest.approx(9 / 10 / 2)
+    assert _exposure(index, trades, slot_count=2) == pytest.approx((3 + 7) / 10 / 2)
+    assert _exposure(index, trades, slot_count=2) != pytest.approx(8 / 10 / 2)
 
 
 def test_exposure_without_partial_exits_matches_the_legacy_per_trade_mask():

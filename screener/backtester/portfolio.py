@@ -263,7 +263,7 @@ class Portfolio:
         self._cash += exit_value
         entry_cost = position.slot_capital
         pnl = exit_value - entry_cost + position.dividend_income
-        return_pct = (exit_value - entry_cost) / entry_cost if entry_cost else 0.0
+        return_pct = pnl / entry_cost if entry_cost else 0.0
         trade = Trade(
             ticker=ticker,
             rank=self._ranks.get(ticker, 0),
@@ -323,9 +323,7 @@ class Portfolio:
         exit_value = proceeds - commission
         self._cash += exit_value
         pnl = exit_value - pro_rata_cost + pro_rata_div
-        return_pct = (
-            (exit_value - pro_rata_cost) / pro_rata_cost if pro_rata_cost else 0.0
-        )
+        return_pct = pnl / pro_rata_cost if pro_rata_cost else 0.0
         trade = Trade(
             ticker=ticker,
             rank=self._ranks.get(ticker, 0),

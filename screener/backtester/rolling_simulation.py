@@ -16,6 +16,7 @@ from screener.backtester.core import (
     _RunCaches,
     _SlotState,
     PendingEntryOrder,
+    zero_cost_warning,
 )
 from screener.backtester.data import PriceFetcher
 from screener.backtester.day_loop import (
@@ -527,6 +528,9 @@ def run_prepared_rolling_backtest(
             "PreparedRollingBacktest"
         )
     warnings = list(prepared.warnings)
+    cost_warning = zero_cost_warning(cfg)
+    if cost_warning is not None and cost_warning not in warnings:
+        warnings.append(cost_warning)
     if prepared.early_result is not None:
         return no_trades_result(
             cfg,

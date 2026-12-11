@@ -20,6 +20,7 @@ from screener.backtester.core import (
     PendingEntryOrder,
     prepare_strategy_bars,
     strategy_required_lookback,
+    zero_cost_warning,
 )
 from screener.backtester.costs import cost_model_from_config
 from screener.backtester.data import PriceFetcher
@@ -638,6 +639,9 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
     warnings: list[str] = []
     as_of_ts = pd.Timestamp(cfg.as_of)
     warnings.extend(_rolling_only_gate_warnings(cfg))
+    cost_warning = zero_cost_warning(cfg)
+    if cost_warning is not None:
+        warnings.append(cost_warning)
 
     entry_ast = parse(cfg.entry_expr)
     exit_ast = parse(cfg.exit_expr) if cfg.exit_expr else None

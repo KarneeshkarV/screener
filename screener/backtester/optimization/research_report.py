@@ -35,11 +35,13 @@ from screener.backtester.optimization.reporting import (
     write_research_html_report,
 )
 from screener.backtester.optimization.walk_forward import (
+    _POS_INF_ELIGIBLE_METRICS,
     CAPITAL_POLICY,
     FOLD_BOUNDARY_POLICY,
     OOS_EVIDENCE_CRITERIA,
     WINDOW_LENGTH_UNIT,
     holding_period_fold_warnings,
+    matched_horizon_scores,
     require_daily_walk_forward_scope,
     train_result_eligible,
     walk_forward_optimize,
@@ -194,6 +196,12 @@ def _stage_done(console: Console, started: float) -> float:
 
 
 def _degradation_ratio(is_metric: float, oos_metric: float) -> float:
+    if math.isnan(is_metric) or math.isnan(oos_metric):
+        return 1.0
+    if math.isinf(oos_metric) and oos_metric > 0:
+        return 0.0
+    if math.isinf(is_metric) and is_metric > 0:
+        return 1.0
     if not math.isfinite(is_metric) or not math.isfinite(oos_metric):
         return 1.0
     if is_metric > 0:
@@ -210,10 +218,17 @@ def _verdict(
     degradation: float,
     mc_return_p05: float,
     oos_metric: float | None,
+    ruined: bool = False,
 ) -> str:
+    if ruined:
+        return "FAIL: walk-forward OOS equity ruined"
     if insufficient_data:
         return INSUFFICIENT_DATA_VERDICT
-    if oos_metric is None or not math.isfinite(float(oos_metric)):
+    if (
+        oos_metric is None
+        or math.isnan(float(oos_metric))
+        or float(oos_metric) == float("-inf")
+    ):
         return INSUFFICIENT_DATA_VERDICT
     if overfit_flag or degradation >= 0.75:
         return "FAIL: severe IS→OOS degradation / overfit risk"
@@ -230,11 +245,26 @@ def _descriptive_grid_best(
     results: Sequence[GridSearchResult],
     *,
     min_trades: int = 1,
+    allow_pos_inf: bool = False,
 ) -> GridSearchResult | None:
     for result in results:
-        if train_result_eligible(result, min_trades=min_trades):
+        if train_result_eligible(
+            result, min_trades=min_trades, allow_pos_inf=allow_pos_inf
+        ):
             return result
     return None
+
+
+def _valid_or_none(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(number) or number == float("-inf"):
+        return None
+    return number
 
 
 def _finite_or_none(value: Any) -> float | None:
@@ -257,6 +287,7 @@ def run_research_report(
     train_days: int = 252,
     test_days: int = 63,
     step_days: int | None = 63,
+    embargo_days: int = 0,
     metric: str = "sharpe",
     min_trades: int = 1,
     max_workers: int | None = 1,
@@ -324,7 +355,11 @@ def run_research_report(
         **fundamental_execution_kwargs(fundamental_fetcher),
     )
     stability = compute_parameter_stability(grid_results, parameter_grid, metric=metric)
-    best = _descriptive_grid_best(grid_results, min_trades=min_trades)
+    best = _descriptive_grid_best(
+        grid_results,
+        min_trades=min_trades,
+        allow_pos_inf=metric in _POS_INF_ELIGIBLE_METRICS,
+    )
     best_params: dict[str, Any] = dict(best.params) if best is not None else {}
     descriptive_score = _finite_or_none(best.score) if best is not None else None
     console.print(
@@ -359,6 +394,7 @@ def run_research_report(
         train_days=train_days,
         test_days=test_days,
         step_days=step_days,
+        embargo_days=embargo_days,
         metric=metric,
         min_trades=min_trades,
         max_workers=max_workers,
@@ -368,26 +404,39 @@ def run_research_report(
         n_trials_effective=None,
         **fundamental_execution_kwargs(fundamental_fetcher),
     )
-    oos_metric = _finite_or_none(walk_forward.aggregate_metrics.get(metric))
+    allow_pos_inf = metric in _POS_INF_ELIGIBLE_METRICS
+    oos_metric = (
+        _valid_or_none(walk_forward.aggregate_metrics.get(metric))
+        if allow_pos_inf
+        else _finite_or_none(walk_forward.aggregate_metrics.get(metric))
+    )
     if walk_forward.windows:
         is_from_wf = float(
             sum(w.best_train.score for w in walk_forward.windows)
             / len(walk_forward.windows)
         )
+        is_cmp, oos_cmp = matched_horizon_scores(
+            walk_forward.windows,
+            walk_forward.aggregate_metrics,
+            metric=metric,
+            oos_equity=walk_forward.oos_equity,
+        )
     else:
         is_from_wf = float("nan")
+        is_cmp, oos_cmp = float("nan"), oos_metric
     degradation = (
-        _degradation_ratio(is_from_wf, oos_metric)
-        if math.isfinite(is_from_wf) and oos_metric is not None
+        _degradation_ratio(is_cmp, oos_cmp)
+        if not math.isnan(is_cmp) and oos_cmp is not None
         else 1.0
     )
+    metric_label = f"{metric} (annualized)" if metric == "total_return" else metric
+    is_display = is_cmp if not math.isnan(is_cmp) else "n/a"
+    oos_display = oos_cmp if oos_cmp is not None else "n/a"
     console.print(
         f"Windows eligible: {len(walk_forward.windows)}  "
         f"insufficient_data: {walk_forward.insufficient_data}  "
-        f"IS {metric}: "
-        f"{is_from_wf if math.isfinite(is_from_wf) else 'n/a'}  "
-        f"OOS {metric}: "
-        f"{oos_metric if oos_metric is not None else 'n/a'}  "
+        f"IS {metric_label}: {is_display}  "
+        f"OOS {metric_label}: {oos_display}  "
         f"degradation: {degradation:.3f}  "
         f"overfit_flag: {walk_forward.overfit_flag}"
     )
@@ -401,14 +450,20 @@ def run_research_report(
     n_returns = max(equity_bars - 1, 0)
     mc_method = "equity_block_bootstrap"
     mc_reasons: list[str] = []
+    ruined = bool(walk_forward.evidence.get("ruined", False))
+    if not ruined and oos_equity is not None and not oos_equity.empty:
+        ruined = bool((oos_equity <= 0.0).any())
     insufficient_data = bool(walk_forward.insufficient_data)
     if oos_metric is None:
         insufficient_data = True
         mc_reasons.append("selected OOS objective missing or non-finite")
+    if ruined:
+        mc_reasons.append("OOS equity ruined (hit <= 0); bootstrap skipped")
 
     can_run_mc = (
         oos_equity is not None
         and not oos_equity.empty
+        and not ruined
         and not insufficient_data
         and n_returns >= 2
     )
@@ -460,6 +515,7 @@ def run_research_report(
         degradation=degradation,
         mc_return_p05=float(monte_carlo.return_p05),
         oos_metric=oos_metric,
+        ruined=ruined,
     )
 
     summary_best_params = (
@@ -505,6 +561,7 @@ def run_research_report(
             "train_days": train_days,
             "test_days": test_days,
             "step_days": step_days if step_days is not None else test_days,
+            "embargo_days": embargo_days,
             "window_length_unit": WINDOW_LENGTH_UNIT,
             "fold_boundary_policy": FOLD_BOUNDARY_POLICY,
             "capital_policy": CAPITAL_POLICY,

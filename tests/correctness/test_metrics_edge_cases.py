@@ -107,9 +107,9 @@ def test_psr_all_zero_long():
     assert abs(result - 0.5) < 1e-9
 
 
-def test_sortino_all_positive_returns_zero():
+def test_sortino_all_positive_returns_inf():
     all_pos = pd.Series([0.005, 0.01, 0.015, 0.02, 0.025])
-    assert _sortino(all_pos) == 0.0
+    assert _sortino(all_pos) == float("inf")
 
 
 def test_sortino_single_negative_computes_correctly():

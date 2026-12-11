@@ -856,7 +856,7 @@ def test_short_run_cache_preserves_missing_sharpe_moments(tmp_path):
         assert math.isnan(cached.metrics["dsr"])
         assert cached.metrics.keys() == fresh.metrics.keys()
         for name, value in fresh.metrics.items():
-            if not math.isfinite(value):
+            if math.isnan(value):
                 assert math.isnan(cached.metrics[name])
             else:
                 assert cached.metrics[name] == pytest.approx(value)

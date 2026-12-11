@@ -45,7 +45,7 @@ def test_exposure_separates_cross_fold_lot_collisions():
 
     exposure = _exposure(_INDEX, trades, slot_count=1)
 
-    assert exposure == pytest.approx(8 / len(_INDEX))
+    assert exposure == pytest.approx(6 / len(_INDEX))
     assert exposure < 0.05
     assert exposure != pytest.approx((len(_INDEX) - 8) / len(_INDEX), abs=0.05)
 
@@ -60,7 +60,7 @@ def test_exposure_still_merges_partial_exit_tranches_of_one_lot():
     merged = _exposure(_INDEX, tranches, slot_count=1)
 
     assert merged == _exposure(_INDEX, [whole_position], slot_count=1)
-    assert merged == pytest.approx(7 / len(_INDEX))
+    assert merged == pytest.approx(6 / len(_INDEX))
 
 
 @pytest.mark.parametrize("oos_metric", [-0.2, 0.0])

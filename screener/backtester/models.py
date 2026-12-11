@@ -67,7 +67,7 @@ class BacktestConfig(BaseModel):
     slippage_bps: float = Field(ge=0.0, lt=10_000.0)
     commission_bps: float = Field(ge=0.0)
     slippage_model: SlippageModel | None = None
-    cost_model: Literal["flat", "india", "us_vested"] = "flat"
+    cost_model: Literal["flat", "india", "india_intraday", "us_vested"] = "flat"
     spread_proxy: bool = False
     gap_fills: bool = True
     entry_order_type: Literal["moo", "moc", "limit"] = "moo"

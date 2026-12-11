@@ -2,16 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Self
+from typing import Any, Self
 
 import numpy as np
+import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from screener.backtester.metrics import bar_returns, group_position_trades
 from screener.backtester.models import Trade
-
-if TYPE_CHECKING:
-    import pandas as pd
 
 
 class MonteCarloOutcome(BaseModel):
@@ -60,6 +58,7 @@ def validate_trade_monte_carlo_flags(
     seed: int,
     initial_capital: float,
     ruin_threshold: float,
+    slot_count: int | None = None,
 ) -> None:
     if iterations <= 0:
         raise ValueError("iterations must be positive")
@@ -67,6 +66,12 @@ def validate_trade_monte_carlo_flags(
         raise ValueError("seed must not be negative")
     if not np.isfinite(initial_capital) or initial_capital <= 0:
         raise ValueError("initial_capital must be positive and finite")
+    if slot_count is not None and (
+        isinstance(slot_count, bool)
+        or not isinstance(slot_count, int)
+        or slot_count <= 0
+    ):
+        raise ValueError("slot_count must be positive")
     validate_ruin_threshold(ruin_threshold)
 
 
@@ -122,7 +127,38 @@ def _path_drawdowns(paths: np.ndarray, initial_capital: float) -> np.ndarray:
     return np.asarray(np.minimum(drawdown.min(axis=1), 0.0), dtype=float)
 
 
-def _position_returns(trades: Sequence[Trade]) -> np.ndarray:
+def _max_concurrent_positions(groups: Sequence[Sequence[Trade]]) -> int:
+    events: list[tuple[pd.Timestamp, int, int]] = []
+    for group in groups:
+        starts = [pd.Timestamp(t.entry_date) for t in group]
+        ends = [pd.Timestamp(t.exit_date) for t in group]
+        if not starts or not ends:
+            continue
+        start = min(starts)
+        end = max(ends)
+        if end < start:
+            start, end = end, start
+        events.append((start, 1, 1))
+        events.append((end, 2 if end == start else 0, -1))
+    if not events:
+        return 1
+    events.sort(key=lambda item: (item[0], item[1]))
+    active = 0
+    peak = 0
+    for _, _, delta in events:
+        active += delta
+        if active > peak:
+            peak = active
+    return max(peak, 1)
+
+
+def _position_returns(
+    trades: Sequence[Trade],
+    *,
+    initial_capital: float | None = None,
+    slot_count: int | None = None,
+) -> np.ndarray:
+    del initial_capital
     if not trades:
         return np.empty(0, dtype=float)
 
@@ -139,12 +175,18 @@ def _position_returns(trades: Sequence[Trade]) -> np.ndarray:
                 f"position entry_cost must be non-negative: {cost_val} at position {idx}"
             )
 
+    groups = list(group_position_trades(trades))
+    effective_slots = (
+        int(slot_count) if slot_count is not None else _max_concurrent_positions(groups)
+    )
+    weight = 1.0 / float(max(effective_slots, 1))
+
     computed: list[float] = []
-    for pos_idx, group in enumerate(group_position_trades(trades)):
+    for pos_idx, group in enumerate(groups):
         pnl = sum(float(trade.pnl) for trade in group)
         cost = sum(float(trade.entry_cost) for trade in group)
         if cost > 0.0:
-            computed.append(pnl / cost)
+            pos_return = pnl / cost
         else:
             tranche_returns = [float(trade.return_pct) for trade in group]
             for val in tranche_returns:
@@ -153,7 +195,7 @@ def _position_returns(trades: Sequence[Trade]) -> np.ndarray:
                         f"trade returns must be finite: return_pct={val} at position {pos_idx}"
                     )
             if len(group) == 1:
-                computed.append(tranche_returns[0])
+                pos_return = tranche_returns[0]
             else:
                 shares = [float(trade.shares) for trade in group]
                 total_shares = sum(shares)
@@ -162,12 +204,14 @@ def _position_returns(trades: Sequence[Trade]) -> np.ndarray:
                     and np.isfinite(total_shares)
                     and total_shares > 0.0
                 ):
-                    computed.append(
+                    pos_return = (
                         sum(s * r for s, r in zip(shares, tranche_returns, strict=True))
                         / total_shares
                     )
                 else:
-                    computed.append(sum(tranche_returns) / len(tranche_returns))
+                    pos_return = sum(tranche_returns) / len(tranche_returns)
+
+        computed.append(weight * pos_return)
 
     returns = np.array(computed, dtype=float)
     non_finite = np.flatnonzero(~np.isfinite(returns))
@@ -186,15 +230,21 @@ def simulate_monte_carlo(
     initial_capital: float = 100_000.0,
     seed: int = 42,
     ruin_threshold: float = 0.5,
+    slot_count: int | None = None,
 ) -> MonteCarloResult:
     validate_trade_monte_carlo_flags(
         iterations=iterations,
         seed=seed,
         initial_capital=initial_capital,
         ruin_threshold=ruin_threshold,
+        slot_count=slot_count,
     )
     rng = np.random.default_rng(seed)
-    returns = _position_returns(trades)
+    returns = _position_returns(
+        trades,
+        initial_capital=initial_capital,
+        slot_count=slot_count,
+    )
     if returns.size == 0:
         return MonteCarloResult.zeroed(
             iterations=iterations,

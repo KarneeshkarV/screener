@@ -154,7 +154,9 @@ def test_monte_carlo_chunked_draw_matches_per_iteration_draw(monkeypatch, chunk_
     returns = [0.10, -0.05, 0.03, -0.02, -0.30]
     trades = [_trade(100.0 * r, r) for r in returns]
 
-    result = simulate_monte_carlo(trades, iterations=23, seed=4, ruin_threshold=0.8)
+    result = simulate_monte_carlo(
+        trades, iterations=23, seed=4, ruin_threshold=0.8, slot_count=1
+    )
 
     rng = np.random.default_rng(4)
     terminal, drawdowns, ruined = [], [], 0
@@ -253,7 +255,9 @@ def test_monte_carlo_groups_partial_exit_tranches_into_single_position():
         open_seq=1,
     )
 
-    result = simulate_monte_carlo([tranche_1, tranche_2], iterations=200, seed=7)
+    result = simulate_monte_carlo(
+        [tranche_1, tranche_2], iterations=200, seed=7, slot_count=1
+    )
     assert result.median_return == pytest.approx(0.04)
     assert result.return_p05 == pytest.approx(0.04)
     assert result.return_p95 == pytest.approx(0.04)
@@ -277,7 +281,7 @@ def test_monte_carlo_groups_partial_exit_tranches_into_single_position():
         open_seq=2,
     )
     two_pos = simulate_monte_carlo(
-        [tranche_1, tranche_2, second_lot], iterations=500, seed=7
+        [tranche_1, tranche_2, second_lot], iterations=500, seed=7, slot_count=1
     )
     assert two_pos.return_p95 == pytest.approx(1.04**2 - 1.0)
     assert two_pos.return_p05 == pytest.approx(0.90**2 - 1.0)
@@ -303,7 +307,7 @@ def test_monte_carlo_includes_dividend_income_from_total_pnl():
         open_seq=1,
     )
 
-    result = simulate_monte_carlo([div_winner], iterations=100, seed=3)
+    result = simulate_monte_carlo([div_winner], iterations=100, seed=3, slot_count=1)
     assert result.median_return == pytest.approx(0.04)
     assert result.return_p05 == pytest.approx(0.04)
     assert result.return_p95 == pytest.approx(0.04)
@@ -427,7 +431,9 @@ def test_monte_carlo_separates_walk_forward_folds_reusing_open_seq():
         return_pct=-0.05,
         open_seq=1,
     )
-    result = simulate_monte_carlo([fold_1, fold_2], iterations=500, seed=7)
+    result = simulate_monte_carlo(
+        [fold_1, fold_2], iterations=500, seed=7, slot_count=1
+    )
     assert result.return_p95 == pytest.approx(1.10**2 - 1.0)
     assert result.return_p05 == pytest.approx(0.95**2 - 1.0)
     assert result.return_p05 < result.return_p95
@@ -435,7 +441,7 @@ def test_monte_carlo_separates_walk_forward_folds_reusing_open_seq():
 
 def test_monte_carlo_absorbs_bankruptcy_on_returns_below_negative_one():
     wipeouts = [_trade(-150.0, -1.5), _trade(-150.0, -1.5)]
-    result = simulate_monte_carlo(wipeouts, iterations=200, seed=11)
+    result = simulate_monte_carlo(wipeouts, iterations=200, seed=11, slot_count=1)
 
     assert result.median_return == pytest.approx(-1.0)
     assert result.return_p05 == pytest.approx(-1.0)
@@ -520,6 +526,8 @@ def test_load_trades_preserves_dividend_income_and_open_seq(tmp_path):
             str(ledger),
             "--iterations",
             "50",
+            "--slot-count",
+            "1",
             "--json",
             str(out_json),
         ],

@@ -912,10 +912,58 @@ def _benchmark_series_from_panel(
     return close_series_from_panel(price_panel, symbol)
 
 
+def _slippage_model_is_zero(
+    model: object, slippage_bps: float, spread_proxy: bool
+) -> bool:
+    from screener.backtester.slippage import (
+        CompositeSlippage,
+        EstimatedHalfSpreadSlippage,
+        FixedBpsSlippage,
+        HalfSpreadSlippage,
+        VolumeImpactSlippage,
+    )
+
+    if spread_proxy:
+        return False
+    if model is None:
+        return float(slippage_bps) == 0.0
+    if isinstance(model, HalfSpreadSlippage):
+        return float(model.half_spread_bps) == 0.0
+    if type(model) is FixedBpsSlippage:
+        return float(model.bps) == 0.0
+    if isinstance(model, VolumeImpactSlippage):
+        return float(model.k) == 0.0
+    if isinstance(model, EstimatedHalfSpreadSlippage):
+        return False
+    if isinstance(model, CompositeSlippage):
+        return all(_slippage_model_is_zero(item, 0.0, False) for item in model.models)
+    return False
+
+
+def zero_cost_warning(cfg: BacktestConfig) -> str | None:
+    if cfg.cost_model != "flat" or float(cfg.commission_bps) != 0.0:
+        return None
+    if not _slippage_model_is_zero(
+        cfg.slippage_model, cfg.slippage_bps, cfg.spread_proxy
+    ):
+        return None
+    return (
+        "zero modeled execution costs (slippage=0, commission=0, cost_model='flat'); "
+        "reported returns are gross of trading friction"
+    )
+
+
 def _benchmark_dividend_warning(
     price_panel: dict[str, pd.DataFrame], symbol: str, price_adjustment: str
 ) -> str | None:
     if price_adjustment == "full":
+        if symbol.startswith("^"):
+            return (
+                f"benchmark {symbol} is a price-only index under price_adjustment="
+                f"'full' while equities are total-return adjusted; "
+                "benchmark_return is understated and alpha overstated by the "
+                "index's dividend yield"
+            )
         return None
     frame = price_panel.get(symbol)
     if frame is None or "dividend" not in frame.columns:
