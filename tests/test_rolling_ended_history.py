@@ -67,9 +67,11 @@ def test_a_holding_whose_history_ends_frees_its_slot_at_its_last_close():
     result = _run(_config(), data)
 
     first, second = result.trades
-    assert (first.ticker, first.exit_reason) == ("AAA", "eod")
-    assert first.exit_date == DATES[39].date()
+    assert (first.ticker, first.exit_reason) == ("AAA", "delisted")
+    assert first.exit_date == DATES[40].date()
     assert first.exit_price == data["AAA"]["close"].iloc[-1]
+    assert result.metrics["delisted_exits"] == 1
+    assert any("AAA: history ended" in w and "delisted" in w for w in result.warnings)
     assert second.ticker == "BBB"
     assert second.signal_date == DATES[40].date()
     assert second.entry_date == DATES[41].date()

@@ -16,6 +16,7 @@ ExitReason = Literal[
     "time",
     "exit_expr",
     "eod",
+    "delisted",
     "rank",
     "session",
     "expiry",

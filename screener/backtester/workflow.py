@@ -122,6 +122,12 @@ class BacktestRequest:
     min_score: float | None = None
     refresh: bool = False
     candidates: bool = False
+    entry_limit_ttl_bars: int | None = 1
+    limit_fill_mode: str = "trade_through"
+    max_volume_participation: float | None = None
+    block_circuit_lock_buys: bool = False
+    delisting_haircut: float = 0.0
+    max_position_pct: float | None = None
 
 
 @dataclass(frozen=True)
@@ -181,6 +187,17 @@ def _build_config(
             gap_fills=not request.no_gap_fills,
             entry_order_type=cast(Literal["moo", "moc", "limit"], request.entry_order),
             entry_limit_bps=request.entry_limit_bps,
+            entry_limit_ttl_bars=(
+                None
+                if request.entry_limit_ttl_bars in (None, 0)
+                else int(request.entry_limit_ttl_bars)
+            ),
+            limit_fill_mode=cast(
+                Literal["touch", "trade_through"], request.limit_fill_mode
+            ),
+            max_volume_participation=request.max_volume_participation,
+            block_circuit_lock_buys=bool(request.block_circuit_lock_buys),
+            delisting_haircut=float(request.delisting_haircut),
             partial_exits=partial_exits,
             top=int(request.top),
             initial_capital=float(request.initial_capital),
@@ -195,6 +212,7 @@ def _build_config(
             compounding=bool(request.compounding),
             sizing_risk_pct=float(request.sizing_risk_pct),
             sizing_position_pct=float(request.sizing_position_pct),
+            max_position_pct=request.max_position_pct,
             sizing_atr_window=int(request.sizing_atr_window),
             sizing_atr_multiple=float(request.sizing_atr_multiple),
             sizing_vol_window=int(request.sizing_vol_window),
@@ -288,6 +306,7 @@ def _resolve_rolling(request: BacktestRequest) -> BacktestRun:
             market=request.market,
             fields=fields or None,
             lag_days=max(resolved_lag, 0),
+            refresh=request.refresh,
         )
     except ValueError as exc:
         raise click.UsageError(str(exc)) from exc
@@ -565,6 +584,7 @@ def _resolve_historical(request: BacktestRequest) -> BacktestRun:
             request.context_obj,
             price_adjustment=request.price_adjustment,
             interval=request.interval,
+            refresh=request.refresh,
         ),
         fundamental_fetcher=None,
         start_date=as_of_date,

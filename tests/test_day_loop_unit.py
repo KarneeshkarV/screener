@@ -135,8 +135,8 @@ def test_slot_past_the_last_bar_is_closed_at_that_bars_close():
     assert freed == [FreedSlot(slot_id=0, state=state)]
     assert loop.slot_states[0] is None
     [trade] = portfolio.closed_trades()
-    assert trade.exit_reason == "eod"
-    assert trade.exit_date == date(2024, 1, 2)
+    assert trade.exit_reason == "delisted"
+    assert trade.exit_date == date(2024, 6, 3)
     assert trade.exit_price == pytest.approx(103.0)
 
 

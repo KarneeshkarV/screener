@@ -107,11 +107,15 @@ def test_fixed_fraction_sizes_by_equity():
     assert entry_budget_for(cfg, portfolio, bars, 20) == pytest.approx(10_000.0)
 
 
-def test_fixed_fraction_clamps_at_slot_ceiling():
+def test_fixed_fraction_honors_weight_and_optional_max_position_pct():
     portfolio = Portfolio(100_000.0, 4)
-    cfg = _sizing_cfg("fixed_fraction", top=4, sizing_position_pct=0.50)
     bars = _constant_bars(100.0)
-    assert entry_budget_for(cfg, portfolio, bars, 20) == pytest.approx(25_000.0)
+    uncapped = _sizing_cfg("fixed_fraction", top=4, sizing_position_pct=0.50)
+    assert entry_budget_for(uncapped, portfolio, bars, 20) == pytest.approx(50_000.0)
+    capped = _sizing_cfg(
+        "fixed_fraction", top=4, sizing_position_pct=0.50, max_position_pct=0.25
+    )
+    assert entry_budget_for(capped, portfolio, bars, 20) == pytest.approx(25_000.0)
 
 
 def test_fixed_risk_math():
@@ -134,19 +138,30 @@ def test_atr_risk_with_constant_true_range():
     assert entry_budget_for(cfg, portfolio, bars, 20) == pytest.approx(25_000.0)
 
 
-def test_atr_risk_warmup_falls_back_to_base():
+def test_atr_risk_warmup_skips_with_warning():
     portfolio = Portfolio(100_000.0, 1)
     cfg = _sizing_cfg("atr_risk", top=1)
     bars = _constant_bars(100.0)
-    assert entry_budget_for(cfg, portfolio, bars, 0) == portfolio.entry_budget()
-    assert entry_budget_for(cfg, portfolio, bars, 0) == pytest.approx(100_000.0)
+    warnings: list[str] = []
+    assert (
+        entry_budget_for(cfg, portfolio, bars, 0, warnings=warnings, ticker="AAA")
+        == 0.0
+    )
+    assert len(warnings) == 1
+    assert "atr_risk" in warnings[0]
 
 
-def test_inverse_vol_zero_volatility_falls_back_to_base():
+def test_inverse_vol_zero_volatility_skips_with_warning():
     portfolio = Portfolio(100_000.0, 1)
     cfg = _sizing_cfg("inverse_vol", top=1, sizing_vol_window=20)
     bars = _constant_bars(100.0)
-    assert entry_budget_for(cfg, portfolio, bars, 25) == portfolio.entry_budget()
+    warnings: list[str] = []
+    assert (
+        entry_budget_for(cfg, portfolio, bars, 25, warnings=warnings, ticker="AAA")
+        == 0.0
+    )
+    assert len(warnings) == 1
+    assert "inverse_vol" in warnings[0]
 
 
 def test_open_clamps_oversized_budget_to_entry_budget():

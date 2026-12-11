@@ -16,6 +16,12 @@ The same realized equity is the equity the risk rules (`fixed_fraction`, `fixed_
 
 `--no-compounding` restores the previous ceiling, a `initial_capital / slot_count` constant held for the life of the run, and restores `initial_capital` as the risk rules' equity.
 
+## Amendment (2026-12)
+
+When compounding is enabled, the risk and fraction rules (`fixed_fraction`, `fixed_risk`, `atr_risk`, `inverse_vol`) now size against `min(realized_equity, marked_equity)` instead of `realized_equity` alone.
+This keeps the rule against sizing up on unrealized paper gains while shrinking new risk budgets during large unrealized drawdowns.
+Their budgets are capped by `max_position_pct * sizing_equity` when configured (otherwise `sizing_equity`) and always bounded by available cash, rather than silently clamped to `realized_equity / slot_count`.
+
 ## Context
 
 The previous default froze the per-slot ceiling at day one.

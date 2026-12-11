@@ -24,6 +24,7 @@ Entry budgets are calculated at execution time.
 Open and limit fills use marks strictly before the current bar timestamp.
 Close fills can use the current completed close.
 The marked equal-slot sizing rule divides available cash among orders fillable in the current batch, excluding untouched limits and market orders awaiting a later bar.
+For open-session execution, `fill_pending_entries` splits fillable orders into two causal phases: opening fills (MOO orders and limit orders fillable at the open) execute first and share available cash only among themselves; intraday limit fills (`bar_open >= limit_price` under `trade_through`, or `bar_open > limit_price` under `touch`, triggered intrabar) execute afterward using remaining cash so one ticker's intraday low never retroactively alters another ticker's opening fill size.
 
 A pre-impact share quote remains the upper bound used to calculate size-dependent slippage.
 The fill price is then fixed.

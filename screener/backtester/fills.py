@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 import numpy as np
 import pandas as pd
@@ -52,6 +53,136 @@ def _limit_price(
     return _limit_price_from_close(signal_close, cfg)
 
 
+def _bar_volume(
+    bars: pd.DataFrame,
+    idx: int,
+    arrays: PriceArrays | None = None,
+) -> float | None:
+    vol_arr = getattr(arrays, "volume_arr", None) if arrays is not None else None
+    if vol_arr is not None:
+        vol = float(vol_arr[idx])
+    elif "volume" in bars.columns:
+        vol = float(bars.iloc[idx]["volume"])
+    else:
+        return None
+    return vol if np.isfinite(vol) else None
+
+
+def is_zero_volume_bar(
+    bars: pd.DataFrame,
+    idx: int,
+    arrays: PriceArrays | None = None,
+) -> bool:
+    vol = _bar_volume(bars, idx, arrays)
+    return vol is not None and vol <= 0.0
+
+
+def is_upper_circuit_lock(
+    bars: pd.DataFrame,
+    idx: int,
+    arrays: PriceArrays | None = None,
+    *,
+    market: str = "india",
+    min_gain: float | None = None,
+) -> bool:
+    if market.lower() != "india":
+        return False
+    if idx <= 0 or idx >= len(bars):
+        return False
+    high_arr = getattr(arrays, "high_arr", None) if arrays is not None else None
+    if arrays is not None and high_arr is not None:
+        bar_open = float(arrays.open_arr[idx])
+        high = float(high_arr[idx])
+        low = float(arrays.low_arr[idx])
+        close = float(arrays.close_arr[idx])
+        prev_close = float(arrays.close_arr[idx - 1])
+    else:
+        bar = bars.iloc[idx]
+        bar_open = float(bar["open"])
+        high = float(bar["high"])
+        low = float(bar["low"])
+        close = float(bar["close"])
+        prev_close = float(bars.iloc[idx - 1]["close"])
+    if not (
+        np.isfinite(bar_open)
+        and np.isfinite(high)
+        and np.isfinite(low)
+        and np.isfinite(close)
+        and np.isfinite(prev_close)
+        and prev_close > 0.0
+    ):
+        return False
+    tol = 1e-9 * max(abs(close), 1.0)
+    flat = (
+        abs(high - low) <= tol
+        and abs(bar_open - close) <= tol
+        and abs(high - close) <= tol
+    )
+    threshold = 0.0195 if min_gain is None else float(min_gain)
+    return flat and (close / prev_close - 1.0) >= threshold
+
+
+def _causal_trailing_adv(
+    bars: pd.DataFrame,
+    entry_idx: int,
+    arrays: PriceArrays | None = None,
+    window: int = 20,
+) -> float | None:
+    if entry_idx <= 0:
+        return None
+    start = max(0, entry_idx - window)
+    vol_arr = getattr(arrays, "volume_arr", None) if arrays is not None else None
+    if vol_arr is not None:
+        vol = vol_arr[start:entry_idx]
+        valid = vol[np.isfinite(vol)]
+        if not valid.size:
+            return None
+        return float(max(valid.mean(), 0.0))
+    if "volume" not in bars.columns:
+        return None
+    vol_s = pd.to_numeric(
+        bars["volume"].iloc[start:entry_idx], errors="coerce"
+    ).dropna()
+    if vol_s.empty:
+        return None
+    return float(max(vol_s.mean(), 0.0))
+
+
+def is_limit_opening_fill(
+    bars: pd.DataFrame,
+    signal_idx: int,
+    entry_idx: int,
+    cfg: BacktestConfig,
+    arrays: PriceArrays | None = None,
+) -> bool:
+    limit_price = _limit_price(bars, signal_idx, cfg, arrays)
+    bar_open = (
+        float(arrays.open_arr[entry_idx])
+        if arrays is not None
+        else float(bars.iloc[entry_idx]["open"])
+    )
+    if not np.isfinite(bar_open):
+        return False
+    if cfg.limit_fill_mode == "trade_through":
+        return bar_open < limit_price
+    return bar_open <= limit_price
+
+
+def _limit_bar_triggers(
+    bar_open: float,
+    low: float,
+    limit_price: float,
+    mode: Literal["touch", "trade_through"],
+) -> bool:
+    if not np.isfinite(low):
+        return False
+    if mode == "trade_through":
+        return bool(
+            (np.isfinite(bar_open) and bar_open < limit_price) or low < limit_price
+        )
+    return bool(low <= limit_price)
+
+
 def _resolve_entry_fill(
     bars: pd.DataFrame,
     signal_idx: int,
@@ -66,6 +197,12 @@ def _resolve_entry_fill(
         entry_idx = signal_idx + 1 if limit_bar_idx is None else limit_bar_idx
         if entry_idx <= signal_idx or entry_idx >= len(bars):
             return None, None, "market order has no current execution bar"
+        if is_zero_volume_bar(bars, entry_idx, arrays):
+            return None, None, "zero-volume entry bar"
+        if cfg.block_circuit_lock_buys and is_upper_circuit_lock(
+            bars, entry_idx, arrays, market=cfg.market
+        ):
+            return None, None, "upper-circuit locked entry bar"
         if arrays is not None:
             return entry_idx, float(arrays.open_arr[entry_idx]), None
         return entry_idx, float(bars.iloc[entry_idx]["open"]), None
@@ -73,6 +210,12 @@ def _resolve_entry_fill(
         entry_idx = signal_idx + 1 if limit_bar_idx is None else limit_bar_idx
         if entry_idx <= signal_idx or entry_idx >= len(bars):
             return None, None, "market order has no current execution bar"
+        if is_zero_volume_bar(bars, entry_idx, arrays):
+            return None, None, "zero-volume entry bar"
+        if cfg.block_circuit_lock_buys and is_upper_circuit_lock(
+            bars, entry_idx, arrays, market=cfg.market
+        ):
+            return None, None, "upper-circuit locked entry bar"
         if arrays is not None:
             return entry_idx, float(arrays.close_arr[entry_idx]), None
         return entry_idx, float(bars.iloc[entry_idx]["close"]), None
@@ -83,31 +226,46 @@ def _resolve_entry_fill(
         if limit_bar_idx is not None:
             if limit_bar_idx <= signal_idx or limit_bar_idx >= len(bars):
                 return None, None, "limit order has no current bar"
+            if is_zero_volume_bar(bars, limit_bar_idx, arrays):
+                return None, None, "zero-volume entry bar"
+            if cfg.block_circuit_lock_buys and is_upper_circuit_lock(
+                bars, limit_bar_idx, arrays, market=cfg.market
+            ):
+                return None, None, "upper-circuit locked entry bar"
             low = (
                 float(arrays.low_arr[limit_bar_idx])
                 if arrays is not None
                 else float(bars.iloc[limit_bar_idx]["low"])
             )
-            if not np.isfinite(low) or low > limit_price:
-                return None, None, "limit order not touched on current bar"
             bar_open = (
                 float(arrays.open_arr[limit_bar_idx])
                 if arrays is not None
                 else float(bars.iloc[limit_bar_idx]["open"])
             )
+            if not _limit_bar_triggers(bar_open, low, limit_price, cfg.limit_fill_mode):
+                return None, None, "limit order not touched on current bar"
             return limit_bar_idx, min(bar_open, limit_price), None
-        if arrays is not None:
-            for i in range(signal_idx + 1, len(bars)):
-                if float(arrays.low_arr[i]) <= limit_price:
-                    ref = min(float(arrays.open_arr[i]), limit_price)
-                    return i, ref, None
-            return None, None, "limit order never filled in available window"
-        for i in range(signal_idx + 1, len(bars)):
-            bar = bars.iloc[i]
-            low = float(bar["low"])
-            if low <= limit_price:
-                ref = min(float(bar["open"]), limit_price)
-                return i, ref, None
+        end_idx = (
+            len(bars)
+            if cfg.entry_limit_ttl_bars is None
+            else min(len(bars), signal_idx + 1 + cfg.entry_limit_ttl_bars)
+        )
+        for i in range(signal_idx + 1, end_idx):
+            if is_zero_volume_bar(bars, i, arrays):
+                continue
+            if cfg.block_circuit_lock_buys and is_upper_circuit_lock(
+                bars, i, arrays, market=cfg.market
+            ):
+                continue
+            if arrays is not None:
+                bar_open = float(arrays.open_arr[i])
+                low = float(arrays.low_arr[i])
+            else:
+                bar = bars.iloc[i]
+                bar_open = float(bar["open"])
+                low = float(bar["low"])
+            if _limit_bar_triggers(bar_open, low, limit_price, cfg.limit_fill_mode):
+                return i, min(bar_open, limit_price), None
         return None, None, "limit order never filled in available window"
     return None, None, f"unknown entry_order_type: {order}"
 
@@ -264,12 +422,48 @@ class FillModel:
             if self.needs_liquidity_inputs
             else 1.0
         )
+
+        def _cap_participation(
+            qty: float, *, floor_whole: bool
+        ) -> tuple[float, str | None]:
+            if self.cfg.max_volume_participation is None:
+                return qty, None
+            if self.cfg.entry_order_type == "moc":
+                bar_vol = _bar_volume(bars, entry_idx, arrays)
+                vol_basis = (
+                    bar_vol
+                    if bar_vol is not None
+                    else (
+                        adv_shares
+                        if adv_shares > 0.0
+                        else _causal_trailing_adv(bars, entry_idx, arrays)
+                    )
+                )
+            else:
+                vol_basis = (
+                    adv_shares
+                    if adv_shares > 0.0
+                    else _causal_trailing_adv(bars, entry_idx, arrays)
+                )
+            if vol_basis is None:
+                return qty, None
+            cap = self.cfg.max_volume_participation * vol_basis
+            if floor_whole:
+                cap = float(math.floor(cap))
+            capped = min(qty, max(cap, 0.0))
+            if qty > 0.0 and capped <= 0.0:
+                return capped, "volume participation cap allows 0 shares"
+            return capped, None
+
         if whole_shares and nominal_ratio != 1.0:
             nominal_shares = affordable_buy_shares(
                 self.cost_model,
                 entry_ref * nominal_ratio,
                 budget,
                 whole_shares=True,
+            )
+            nominal_shares, participation_warning = _cap_participation(
+                nominal_shares, floor_whole=True
             )
             slip_shares = (nominal_shares * nominal_ratio) / volume_ratio
             fill = self._apply_slip(
@@ -300,6 +494,15 @@ class FillModel:
                 )
             if nominal_shares < 1.0:
                 shares = 0.0
+            if shares <= 0.0 and participation_warning is not None:
+                return EntryQuote(
+                    entry_idx,
+                    entry_ref,
+                    fill,
+                    0.0,
+                    participation_warning,
+                    nominal_ratio=nominal_ratio,
+                )
             return EntryQuote(
                 entry_idx, entry_ref, fill, shares, None, nominal_ratio=nominal_ratio
             )
@@ -308,6 +511,9 @@ class FillModel:
             entry_ref,
             budget,
             whole_shares=whole_shares,
+        )
+        shares, participation_warning = _cap_participation(
+            shares, floor_whole=whole_shares
         )
         fill = self._apply_slip(
             entry_ref,
@@ -326,6 +532,8 @@ class FillModel:
             maximum_shares=shares,
             whole_shares=whole_shares,
         )
+        if shares <= 0.0 and participation_warning is not None:
+            return EntryQuote(entry_idx, entry_ref, fill, 0.0, participation_warning)
         return EntryQuote(entry_idx, entry_ref, fill, shares, None)
 
     def entry_quote(

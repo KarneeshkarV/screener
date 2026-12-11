@@ -180,6 +180,7 @@ def test_fillable_pending_orders_share_cash(engine, unit):
         hold=20,
         entry_order_type="limit",
         entry_limit_bps=0,
+        entry_limit_ttl_bars=None,
         sizing_rule="reinvested_equal_slot",
     )
     trades = first_lot(result)
@@ -206,6 +207,7 @@ def test_untouched_limit_does_not_reduce_fillable_cash_share(engine):
         hold=20,
         entry_order_type="limit",
         entry_limit_bps=0,
+        entry_limit_ttl_bars=None,
         sizing_rule="reinvested_equal_slot",
     )
     assert {t.ticker: t.entry_cost for t in first_lot(result)} == pytest.approx(
@@ -434,7 +436,7 @@ def test_historical_single_post_signal_bar_skips_final_bar_moc():
     assert result.metrics["final_equity"] == pytest.approx(10_000.0)
 
 
-def test_delisted_ticker_skips_moc_fill_on_its_own_final_bar_and_frees_slot(engine):
+def test_delisted_ticker_fills_moc_causally_then_exits_delisted_and_frees_slot(engine):
     frames = {
         "DELIST": bars(2, volume=20_000),
         "ALIVE": bars(5, volume=10_000),
@@ -450,16 +452,19 @@ def test_delisted_ticker_skips_moc_fill_on_its_own_final_bar_and_frees_slot(engi
         slippage_bps=50.0,
         commission_bps=50.0,
     )
-    assert [t.ticker for t in result.trades] == ["ALIVE"]
-    trade = result.trades[0]
-    assert trade.exit_date == date(2024, 1, 5)
-    assert trade.entry_date < trade.exit_date
-    if engine == "historical":
-        assert trade.signal_date == date(2024, 1, 2)
-        assert trade.entry_date == date(2024, 1, 3)
+    assert [(t.ticker, t.exit_reason) for t in result.trades] == [
+        ("DELIST", "delisted"),
+        ("ALIVE", "eod"),
+    ]
+    delist_trade, alive_trade = result.trades
+    assert delist_trade.entry_date == date(2024, 1, 2)
+    assert delist_trade.exit_date == date(2024, 1, 3)
+    assert alive_trade.signal_date == date(2024, 1, 3)
+    assert alive_trade.entry_date == date(2024, 1, 4)
+    assert alive_trade.exit_date == date(2024, 1, 5)
 
 
-def test_rolling_delisted_ticker_frees_moc_slot_on_its_final_bar():
+def test_rolling_delisted_ticker_frees_moc_slot_after_disappearance():
     delist = bars(2, volume=20_000)
     delist["sig"] = [1.0, 0.0]
     alive = bars(5, volume=10_000)
@@ -474,10 +479,15 @@ def test_rolling_delisted_ticker_frees_moc_slot_on_its_final_bar():
         slippage_bps=50.0,
         commission_bps=50.0,
     )
-    assert [t.ticker for t in result.trades] == ["ALIVE"]
-    assert result.trades[0].signal_date == date(2024, 1, 2)
-    assert result.trades[0].entry_date == date(2024, 1, 3)
-    assert result.trades[0].exit_date == date(2024, 1, 5)
+    assert [(t.ticker, t.exit_reason) for t in result.trades] == [
+        ("DELIST", "delisted"),
+        ("ALIVE", "eod"),
+    ]
+    assert result.trades[0].entry_date == date(2024, 1, 2)
+    assert result.trades[0].exit_date == date(2024, 1, 3)
+    assert result.trades[1].signal_date == date(2024, 1, 3)
+    assert result.trades[1].entry_date == date(2024, 1, 4)
+    assert result.trades[1].exit_date == date(2024, 1, 5)
 
 
 def test_rolling_reinvested_equal_slot_queueing_uses_constant_cash_ceiling():

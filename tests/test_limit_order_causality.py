@@ -83,6 +83,7 @@ def test_historical_limit_order_fills_only_when_later_bar_touches() -> None:
         initial_capital=1000,
         entry_order_type="limit",
         entry_limit_bps=1200,
+        entry_limit_ttl_bars=None,
         min_price=0,
         min_avg_dollar_volume=0,
     )

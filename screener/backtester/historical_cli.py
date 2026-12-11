@@ -91,6 +91,11 @@ from screener.markets import as_of_option, market_option
     "no-gap-fills",
     "entry-order",
     "entry-limit-bps",
+    "entry-limit-ttl",
+    "limit-fill-mode",
+    "max-volume-participation",
+    "block-circuit-lock-buys",
+    "delisting-haircut",
 )
 @click.option(
     "--allow-reentry",

@@ -135,6 +135,8 @@ def entry_budget_for(
     current_equity: float | None = None,
     free_slots: int = 1,
     series_cache: dict[tuple[str, int], np.ndarray] | None = None,
+    warnings: list[str] | None = None,
+    ticker: str | None = None,
 ) -> float:
     base = portfolio.entry_budget()
     rule = cfg.sizing_rule
@@ -150,7 +152,11 @@ def entry_budget_for(
     if compounds_slots and current_equity is not None:
         sizing_equity = float(current_equity)
     elif portfolio.compounding:
-        sizing_equity = portfolio.realized_equity()
+        realized = portfolio.realized_equity()
+        if current_equity is not None and math.isfinite(float(current_equity)):
+            sizing_equity = max(min(realized, float(current_equity)), 0.0)
+        else:
+            sizing_equity = max(realized, 0.0)
     else:
         sizing_equity = portfolio.initial_capital
     ctx = SizingContext(
@@ -164,11 +170,24 @@ def entry_budget_for(
     )
     raw = func(ctx)
     if not math.isfinite(raw):
-        return base
+        if warnings is not None:
+            prefix = f"{ticker}: " if ticker else ""
+            msg = (
+                f"{prefix}entry skipped: sizing rule {rule!r} has missing or "
+                "non-positive risk input"
+            )
+            if msg not in warnings:
+                warnings.append(msg)
+        return 0.0
     if compounds_slots:
         ceiling = max(portfolio.cash(), 0.0) / max(int(free_slots), 1)
     else:
-        ceiling = base
+        position_cap = (
+            sizing_equity * cfg.max_position_pct
+            if cfg.max_position_pct is not None
+            else sizing_equity
+        )
+        ceiling = min(max(position_cap, 0.0), max(portfolio.cash(), 0.0))
     return min(max(raw, 0.0), ceiling)
 
 
@@ -200,6 +219,12 @@ def sizing_allows_slot_growth(sizing_rule: str) -> bool:
     return sizing_rule == "reinvested_equal_slot"
 
 
+def sizing_needs_marked_equity(sizing_rule: str, compounding: bool = True) -> bool:
+    return sizing_rule == "reinvested_equal_slot" or (
+        sizing_rule != "equal_slot" and compounding
+    )
+
+
 __all__ = [
     "SizingContext",
     "entry_opens_no_shares",
@@ -208,4 +233,5 @@ __all__ = [
     "marked_portfolio_equity",
     "sizer",
     "sizing_allows_slot_growth",
+    "sizing_needs_marked_equity",
 ]
