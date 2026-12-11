@@ -141,6 +141,19 @@ def test_load_nifty500_delegates_to_universes(monkeypatch):
     assert ebd.load_nifty500() == ["AAA.NS", "BBB.NS"]
 
 
+def test_load_sp500_membership_dates_handles_success_and_failure(monkeypatch):
+    universes = types.ModuleType("screener.universes")
+    universes.load_sp500_membership = lambda: {"AAA": date(2020, 1, 1)}
+    monkeypatch.setitem(sys.modules, "screener.universes", universes)
+    assert ebd.load_sp500_membership_dates() == {"AAA": date(2020, 1, 1)}
+
+    def boom():
+        raise RuntimeError("offline")
+
+    universes.load_sp500_membership = boom
+    assert ebd.load_sp500_membership_dates() is None
+
+
 def test_fetch_earnings_dates_yf_cache_hit(monkeypatch):
     recs = earnings_dates._earnings_to_records(_earnings_df(["2024-01-15"]))
     monkeypatch.setattr(earnings_dates, "cached_json_call", lambda *a, **kw: recs)

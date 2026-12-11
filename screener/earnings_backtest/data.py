@@ -1,24 +1,35 @@
 from __future__ import annotations
 
+import logging
 from datetime import date
 
 import pandas as pd
 
 from screener.backtester.data import PriceFetcher, YFinancePriceFetcher
 
+logger = logging.getLogger(__name__)
+
 
 def load_sp500() -> list[str]:
     from screener.universes import load_current_universe
 
-    univ = load_current_universe("sp500")
-    return list(univ.symbols)
+    return list(load_current_universe("sp500").symbols)
 
 
 def load_nifty500() -> list[str]:
     from screener.universes import load_current_universe
 
-    univ = load_current_universe("nifty500")
-    return list(univ.symbols)
+    return list(load_current_universe("nifty500").symbols)
+
+
+def load_sp500_membership_dates() -> dict[str, date | None] | None:
+    from screener.universes import load_sp500_membership
+
+    try:
+        return load_sp500_membership()
+    except Exception as exc:
+        logger.debug("sp500_membership_unavailable", extra={"error": str(exc)})
+        return None
 
 
 def load_universe(market: str) -> list[str]:
@@ -54,5 +65,6 @@ __all__ = [
     "fetch_price_data",
     "load_nifty500",
     "load_sp500",
+    "load_sp500_membership_dates",
     "load_universe",
 ]

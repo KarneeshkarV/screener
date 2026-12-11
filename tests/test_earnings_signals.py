@@ -207,8 +207,14 @@ def test_find_entry_exit_exit_idx_below_days_before():
 def test_find_entry_exit_happy_path():
     bars = _bars()
     entry, exit_ = _find_entry_exit(bars, bars.index[30], 2)
-    assert entry == bars.index[28].date()
-    assert exit_ == bars.index[30].date()
+    assert entry == bars.index[27].date()
+    assert exit_ == bars.index[29].date()
+
+    amc_entry, amc_exit = _find_entry_exit(
+        bars, bars.index[30], 2, released_before_close=False
+    )
+    assert amc_entry == bars.index[28].date()
+    assert amc_exit == bars.index[30].date()
 
 
 def test_run_backtest_no_events_at_all(monkeypatch):

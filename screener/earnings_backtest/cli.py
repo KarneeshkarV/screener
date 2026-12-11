@@ -21,6 +21,7 @@ from screener.earnings_backtest.pead import (
     compute_pead_summary,
     run_pead_backtest,
 )
+from screener.earnings_backtest.prepare import DEFAULT_POSITION_NOTIONAL
 from screener.markets import market_option
 
 STRATEGY_CHOICES = [
@@ -143,7 +144,10 @@ def _render_trade_table(
     type=int,
     default=1,
     show_default=True,
-    help="Days before earnings to enter (1=E-1, 2=E-2).",
+    help=(
+        "Trading sessions before exit session to enter at open "
+        "(1=prior session open; unknown release time exits E-1 close)."
+    ),
 )
 @click.option(
     "--min-score",
@@ -173,6 +177,19 @@ def _render_trade_table(
         "Vested/DriveWealth US equity fee stack."
     ),
 )
+@click.option(
+    "--include-estimated",
+    is_flag=True,
+    default=False,
+    help="Include synthetic period_end + 60d estimated earnings dates.",
+)
+@click.option(
+    "--position-size",
+    type=float,
+    default=DEFAULT_POSITION_NOTIONAL,
+    show_default=True,
+    help="Position notional used to compute share counts for fee models.",
+)
 def earnings_backtest(
     market: str,
     years: int,
@@ -181,6 +198,8 @@ def earnings_backtest(
     min_score: float,
     commission_bps: float,
     cost_model: str,
+    include_estimated: bool,
+    position_size: float,
     slippage_bps: float,
     batch_size: int,
     tickers: str | None,
@@ -217,6 +236,8 @@ def earnings_backtest(
             slippage_bps=slippage_bps,
             batch_size=batch_size,
             tickers=ticker_list,
+            include_estimated=include_estimated,
+            position_size=position_size,
         )
     if not trades:
         console.print(
@@ -282,6 +303,9 @@ _EARNINGS_SUMMARY_LABELS = {
     "profit_factor": "Profit Factor",
     "avg_holding_days": "Avg Hold (days)",
     "sharpe_approx": "Sharpe (approx)",
+    "portfolio_total_return_pct": "Portfolio Return (%)",
+    "portfolio_sharpe": "Portfolio Sharpe",
+    "portfolio_max_drawdown_pct": "Portfolio Max DD (%)",
 }
 
 
@@ -380,6 +404,19 @@ def _print_csv(trades: list[EarningsTrade]) -> None:
     show_default=True,
     help="Statutory fee model shared with the equity and earnings backtests.",
 )
+@click.option(
+    "--include-estimated",
+    is_flag=True,
+    default=False,
+    help="Include synthetic period_end + 60d estimated earnings dates.",
+)
+@click.option(
+    "--position-size",
+    type=float,
+    default=DEFAULT_POSITION_NOTIONAL,
+    show_default=True,
+    help="Position notional used to compute share counts for fee models.",
+)
 def earnings_pead(
     market: str,
     years: int,
@@ -388,6 +425,8 @@ def earnings_pead(
     exit_mode: str,
     commission_bps: float,
     cost_model: str,
+    include_estimated: bool,
+    position_size: float,
     slippage_bps: float,
     batch_size: int,
     tickers: str | None,
@@ -421,6 +460,8 @@ def earnings_pead(
             batch_size=batch_size,
             tickers=ticker_list,
             exit_mode=exit_mode,
+            include_estimated=include_estimated,
+            position_size=position_size,
         )
 
     if not trades:
@@ -456,6 +497,9 @@ _PEAD_SUMMARY_LABELS = {
     "max_loser_pct": "Worst Trade (%)",
     "profit_factor": "Profit Factor",
     "sharpe_approx": "Sharpe (approx)",
+    "portfolio_total_return_pct": "Portfolio Return (%)",
+    "portfolio_sharpe": "Portfolio Sharpe",
+    "portfolio_max_drawdown_pct": "Portfolio Max DD (%)",
 }
 
 

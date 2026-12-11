@@ -15,11 +15,15 @@ from screener.backtester.data import PriceFetcher
 from screener.backtester.slippage import fixed_bps_round_trip
 from screener.earnings_backtest.data import (
     fetch_price_data,
+    load_sp500_membership_dates,
     load_universe,
 )
 from screener.earnings_backtest.earnings_dates import collect_earnings_events
 from screener.earnings_backtest.models import PeadTrade
-from screener.earnings_backtest.prepare import prepare_earnings_run
+from screener.earnings_backtest.prepare import (
+    DEFAULT_POSITION_NOTIONAL,
+    prepare_earnings_run,
+)
 from screener.ledger import compute_event_trade_summary
 
 logger = logging.getLogger(__name__)
@@ -40,11 +44,16 @@ def run_pead_backtest(
     tickers: list[str] | None = None,
     fetcher: PriceFetcher | None = None,
     exit_mode: str = "fixed",
+    *,
+    position_size: float = DEFAULT_POSITION_NOTIONAL,
+    include_estimated: bool = False,
 ) -> list[PeadTrade]:
     if hold_days < 1:
         raise ValueError("hold_days must be >= 1")
     if exit_mode not in EXIT_MODES:
         raise ValueError(f"exit_mode must be one of {EXIT_MODES}")
+    if position_size <= 0:
+        raise ValueError("position_size must be > 0")
 
     surprise_source = "fmp" if market == "india" else None
 
@@ -72,6 +81,8 @@ def run_pead_backtest(
         collect_kwargs={"surprise_source": surprise_source},
         refine_events=_refine,
         fetcher=fetcher,
+        include_estimated=include_estimated,
+        load_membership=load_sp500_membership_dates,
     )
     events_df = prepared.events
     price_data = prepared.prices
@@ -82,11 +93,21 @@ def run_pead_backtest(
     costs = build_cost_model(cost_model, commission_bps=float(commission_bps))
     if exit_mode == "dynamic":
         trades = _simulate_dynamic_hold(
-            events_df, price_data, min_surprise, costs, slippage_bps
+            events_df,
+            price_data,
+            min_surprise,
+            costs,
+            slippage_bps,
+            position_size=position_size,
         )
     else:
         trades = _simulate_fixed_hold(
-            events_df, price_data, hold_days, costs, slippage_bps
+            events_df,
+            price_data,
+            hold_days,
+            costs,
+            slippage_bps,
+            position_size=position_size,
         )
 
     logger.info("pead_backtest_complete", extra={"trades": len(trades)})
@@ -113,6 +134,8 @@ def _simulate_fixed_hold(
     hold_days: int,
     costs: CostModel,
     slippage_bps: float,
+    *,
+    position_size: float = DEFAULT_POSITION_NOTIONAL,
 ) -> list[PeadTrade]:
     trades: list[PeadTrade] = []
     for _, event in events_df.iterrows():
@@ -141,8 +164,9 @@ def _simulate_fixed_hold(
             entry_price, exit_price, slippage_bps
         )
 
+        shares = position_size / entry_price
         ret_raw, ret_net, trade_fees = apply_round_trip_costs(
-            entry_price, exit_price, costs
+            entry_price, exit_price, costs, shares=shares
         )
 
         entry_ts = bars.index[entry_idx]
@@ -176,12 +200,17 @@ def _dynamic_trade(
     costs: CostModel,
     slippage_bps: float,
     exit_reason: str,
+    *,
+    position_size: float = DEFAULT_POSITION_NOTIONAL,
 ) -> PeadTrade:
     entry_ts = position["entry_ts"]
     entry_fill, exit_fill = fixed_bps_round_trip(
         position["entry_price"], exit_price, slippage_bps
     )
-    ret_raw, ret_net, trade_fees = apply_round_trip_costs(entry_fill, exit_fill, costs)
+    shares = position_size / entry_fill
+    ret_raw, ret_net, trade_fees = apply_round_trip_costs(
+        entry_fill, exit_fill, costs, shares=shares
+    )
     holding_days = len(bars[(bars.index >= entry_ts) & (bars.index <= exit_ts)])
     return PeadTrade(
         ticker=ticker,
@@ -207,6 +236,8 @@ def _simulate_dynamic_hold(
     min_surprise: float,
     costs: CostModel,
     slippage_bps: float,
+    *,
+    position_size: float = DEFAULT_POSITION_NOTIONAL,
 ) -> list[PeadTrade]:
     trades: list[PeadTrade] = []
     for ticker_key, group in events_df.groupby("ticker"):
@@ -254,6 +285,7 @@ def _simulate_dynamic_hold(
                         costs,
                         slippage_bps,
                         exit_reason="criteria_failed",
+                        position_size=position_size,
                     )
                 )
                 position = None
@@ -269,6 +301,7 @@ def _simulate_dynamic_hold(
                     costs,
                     slippage_bps,
                     exit_reason="end_of_data",
+                    position_size=position_size,
                 )
             )
     return trades

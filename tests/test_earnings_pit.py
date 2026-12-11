@@ -114,6 +114,14 @@ def test_collect_prefers_nse_announcement_and_dedups(monkeypatch):
     )
     assert dec_estimate in dates
 
+    nse_row = rel[rel["earnings_date"] == nse_date].iloc[0]
+    assert bool(nse_row["is_estimated"]) is False
+    assert nse_row["date_source"] == "nse"
+
+    est_row = rel[rel["earnings_date"] == dec_estimate].iloc[0]
+    assert bool(est_row["is_estimated"]) is True
+    assert est_row["date_source"] == "openscreener_estimated"
+
 
 def test_nse_board_meeting_notice_is_not_an_earnings_event(monkeypatch):
     anns = [
@@ -168,3 +176,43 @@ def test_announcement_maps_to_reporting_quarter_independent_oracle(delay_days):
     reported_quarter = (announcement + pd.offsets.QuarterEnd(-1)).to_period("Q")
     assert reported_quarter == pd.Period("2024Q1", freq="Q")
     assert reported_quarter == period_end.to_period("Q")
+
+
+def test_openscreener_tags_synthetic_dates_and_nse_preserves_timestamp(monkeypatch):
+    ed = fetch_earnings_dates_openscreener("RELIANCE.NS", years=5)
+    assert ed is not None and not ed.empty
+    assert ed["is_estimated"].all()
+    assert set(ed["date_source"]) == {"openscreener_estimated"}
+
+    anns = [
+        {
+            "desc": "Outcome of Board Meeting",
+            "symbol": "RELIANCE",
+            "sort_date": "2026-04-24 19:30:00",
+            "attchmntText": "Audited Financial Results",
+        }
+    ]
+    module = types.ModuleType("jugaad_data.nse")
+    module.NSELive = lambda: types.SimpleNamespace(corporate_announcements=lambda: anns)
+    monkeypatch.setitem(sys.modules, "jugaad_data", types.ModuleType("jugaad_data"))
+    monkeypatch.setitem(sys.modules, "jugaad_data.nse", module)
+
+    nse_df = earnings_dates.fetch_earnings_dates_nse()
+    assert nse_df is not None and len(nse_df) == 1
+    assert nse_df["announcement_timestamp"].iloc[0] == "2026-04-24T19:30:00"
+    assert nse_df["date_source"].iloc[0] == "nse"
+    assert bool(nse_df["is_estimated"].iloc[0]) is False
+
+
+def test_yfinance_records_preserve_announcement_timestamp():
+    idx = pd.DatetimeIndex([pd.Timestamp("2024-05-02 16:05:00", tz="America/New_York")])
+    frame = pd.DataFrame(
+        {"EPS Estimate": [1.0], "Reported EPS": [1.1], "Surprise(%)": [10.0]},
+        index=idx,
+    )
+    records = earnings_dates._earnings_to_records(frame, ticker="AAPL")
+    assert len(records) == 1
+    assert records[0]["announcement_timestamp"] == "2024-05-02T16:05:00"
+    assert records[0]["date_source"] == "yfinance"
+    assert records[0]["is_estimated"] is False
+    assert records[0]["released_before_close"] is False

@@ -477,3 +477,61 @@ def test_enrich_days_to_earnings_default_provider(monkeypatch):
     enriched = enrich_days_to_earnings(df, "us", as_of=as_of)
     assert seen and seen[0][1] == "us"
     assert enriched["days_to_earnings"].tolist() == [3]
+
+
+def test_events_to_dates_map_excludes_estimated_by_default(caplog):
+    import logging
+
+    events = pd.DataFrame(
+        {
+            "ticker": ["REAL.NS", "EST.NS"],
+            "earnings_date": ["2024-05-25", "2024-05-30"],
+            "date_source": ["nse", "openscreener_estimated"],
+            "is_estimated": [False, True],
+        }
+    )
+
+    with caplog.at_level(logging.WARNING):
+        default_map = events_to_dates_map(events)
+    assert default_map == {"REAL.NS": [date(2024, 5, 25)]}
+    assert "dropped_estimated_earnings_dates" in caplog.text
+
+    opt_in_map = events_to_dates_map(events, include_estimated=True)
+    assert opt_in_map == {
+        "REAL.NS": [date(2024, 5, 25)],
+        "EST.NS": [date(2024, 5, 30)],
+    }
+
+    loaded = load_earnings_dates_map(
+        ["REAL.NS", "EST.NS"],
+        "india",
+        collect_fn=lambda *a, **k: events,
+    )
+    assert loaded == {"REAL.NS": [date(2024, 5, 25)]}
+
+    loaded_opt_in = load_earnings_dates_map(
+        ["REAL.NS", "EST.NS"],
+        "india",
+        collect_fn=lambda *a, **k: events,
+        include_estimated=True,
+    )
+    assert loaded_opt_in == opt_in_map
+
+
+def test_earnings_blackout_emits_schedule_timestamp_caveat_warning():
+    idx = pd.date_range("2024-01-01", periods=10, freq="D")
+    bars = make_bars(n=10, open_base=100.0)
+    bars.index = idx
+
+    warnings: list[str] = []
+    _build_rolling_candidate_matrices(
+        {"AAA": bars},
+        {"AAA": pd.Series(True, index=idx)},
+        {},
+        list(idx),
+        lookback_required=1,
+        earnings_blackout={"AAA": [idx[5].date()]},
+        earnings_blackout_days=2,
+        warnings=warnings,
+    )
+    assert any("schedule publication timestamps" in w for w in warnings)

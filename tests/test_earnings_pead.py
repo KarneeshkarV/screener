@@ -507,3 +507,55 @@ def test_cli_earnings_pead_no_events(monkeypatch):
 
     assert res.exit_code == 0
     assert "No qualifying PEAD events" in res.output
+
+
+def test_pead_excludes_estimated_dates_by_default_and_allows_opt_in(
+    monkeypatch, caplog
+):
+    import logging
+
+    ed = IDX[9].date()
+    events = pd.DataFrame(
+        [
+            {
+                **_event("REAL", ed, 12.0),
+                "date_source": "nse",
+                "is_estimated": False,
+            },
+            {
+                **_event("EST", ed, 12.0),
+                "date_source": "openscreener_estimated",
+                "is_estimated": True,
+            },
+        ]
+    )
+    data = {"REAL": _frame(IDX), "EST": _frame(IDX)}
+    with caplog.at_level(logging.WARNING):
+        default_trades = _run(monkeypatch, events, data, hold_days=5)
+    assert [t.ticker for t in default_trades] == ["REAL"]
+    assert "dropped_estimated_earnings_dates" in caplog.text
+
+    opt_in = _run(monkeypatch, events, data, hold_days=5, include_estimated=True)
+    assert [t.ticker for t in opt_in] == ["REAL", "EST"]
+
+
+def test_pead_passes_realistic_shares_to_vested_cost_model(monkeypatch):
+    ed = IDX[9].date()
+    events = _events([_event("AAA", ed, 10.0)])
+    trades = _run(
+        monkeypatch,
+        events,
+        {"AAA": _frame(IDX)},
+        hold_days=5,
+        cost_model="us_vested",
+        position_size=20_000.0,
+    )
+    assert len(trades) == 1
+    assert trades[0].details["fees"]["brokerage"] == pytest.approx(70.0)
+    expected_shares = 20_000.0 / trades[0].entry_price
+    assert trades[0].details["fees"]["taf"] == pytest.approx(
+        expected_shares * 0.000195, rel=1e-4
+    )
+
+    with pytest.raises(ValueError, match="position_size"):
+        _run(monkeypatch, events, {"AAA": _frame(IDX)}, position_size=-1.0)
