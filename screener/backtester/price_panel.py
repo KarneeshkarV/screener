@@ -49,6 +49,7 @@ class PricePanelInputs:
     avg_dollar_volume_window: int = 20
     sizing_atr_window: int = 14
     sizing_vol_window: int = 20
+    entry_order_type: Literal["moo", "moc", "limit"] = "moo"
 
     @classmethod
     def from_config(cls, cfg: BacktestConfig) -> PricePanelInputs:
@@ -70,6 +71,7 @@ class PricePanelInputs:
             avg_dollar_volume_window=cfg.avg_dollar_volume_window,
             sizing_atr_window=cfg.sizing_atr_window,
             sizing_vol_window=cfg.sizing_vol_window,
+            entry_order_type=cfg.entry_order_type,
         )
 
 
@@ -244,6 +246,8 @@ def build_price_panel(
         entry_ast=entry_ast,
         exit_ast=exit_ast,
         warnings=warnings,
+        interval=inputs.interval,
+        entry_order_type=inputs.entry_order_type,
     )
 
     benchmark = _benchmark_series_from_panel(price_panel, inputs.benchmark)
