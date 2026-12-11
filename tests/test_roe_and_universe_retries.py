@@ -84,6 +84,8 @@ def _transient_get(
 
 
 def _patch_no_sleep_resilience(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(resilience, "_BREAKERS", {})
+
     def call(*args: Any, **kwargs: Any) -> Any:
         kwargs.setdefault("sleep", lambda _seconds: None)
         kwargs.setdefault("rate_limiter", None)
