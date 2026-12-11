@@ -422,12 +422,48 @@ class FillModel:
             if self.needs_liquidity_inputs
             else 1.0
         )
+
+        def _cap_participation(
+            qty: float, *, floor_whole: bool
+        ) -> tuple[float, str | None]:
+            if self.cfg.max_volume_participation is None:
+                return qty, None
+            if self.cfg.entry_order_type == "moc":
+                bar_vol = _bar_volume(bars, entry_idx, arrays)
+                vol_basis = (
+                    bar_vol
+                    if bar_vol is not None
+                    else (
+                        adv_shares
+                        if adv_shares > 0.0
+                        else _causal_trailing_adv(bars, entry_idx, arrays)
+                    )
+                )
+            else:
+                vol_basis = (
+                    adv_shares
+                    if adv_shares > 0.0
+                    else _causal_trailing_adv(bars, entry_idx, arrays)
+                )
+            if vol_basis is None:
+                return qty, None
+            cap = self.cfg.max_volume_participation * vol_basis
+            if floor_whole:
+                cap = float(math.floor(cap))
+            capped = min(qty, max(cap, 0.0))
+            if qty > 0.0 and capped <= 0.0:
+                return capped, "volume participation cap allows 0 shares"
+            return capped, None
+
         if whole_shares and nominal_ratio != 1.0:
             nominal_shares = affordable_buy_shares(
                 self.cost_model,
                 entry_ref * nominal_ratio,
                 budget,
                 whole_shares=True,
+            )
+            nominal_shares, participation_warning = _cap_participation(
+                nominal_shares, floor_whole=True
             )
             slip_shares = (nominal_shares * nominal_ratio) / volume_ratio
             fill = self._apply_slip(
@@ -458,6 +494,15 @@ class FillModel:
                 )
             if nominal_shares < 1.0:
                 shares = 0.0
+            if shares <= 0.0 and participation_warning is not None:
+                return EntryQuote(
+                    entry_idx,
+                    entry_ref,
+                    fill,
+                    0.0,
+                    participation_warning,
+                    nominal_ratio=nominal_ratio,
+                )
             return EntryQuote(
                 entry_idx, entry_ref, fill, shares, None, nominal_ratio=nominal_ratio
             )
@@ -467,33 +512,9 @@ class FillModel:
             budget,
             whole_shares=whole_shares,
         )
-        participation_warning: str | None = None
-        if self.cfg.max_volume_participation is not None:
-            if self.cfg.entry_order_type == "moc":
-                bar_vol = _bar_volume(bars, entry_idx, arrays)
-                vol_basis = (
-                    bar_vol
-                    if bar_vol is not None
-                    else (
-                        adv_shares
-                        if adv_shares > 0.0
-                        else _causal_trailing_adv(bars, entry_idx, arrays)
-                    )
-                )
-            else:
-                vol_basis = (
-                    adv_shares
-                    if adv_shares > 0.0
-                    else _causal_trailing_adv(bars, entry_idx, arrays)
-                )
-            if vol_basis is not None:
-                cap = self.cfg.max_volume_participation * vol_basis
-                if whole_shares:
-                    cap = float(math.floor(cap))
-                capped = min(shares, max(cap, 0.0))
-                if shares > 0.0 and capped <= 0.0:
-                    participation_warning = "volume participation cap allows 0 shares"
-                shares = capped
+        shares, participation_warning = _cap_participation(
+            shares, floor_whole=whole_shares
+        )
         fill = self._apply_slip(
             entry_ref,
             "buy",
