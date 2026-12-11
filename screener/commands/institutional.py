@@ -5,7 +5,7 @@ import pandas as pd
 
 from screener.display import print_csv, print_institutional_results
 from screener.fmp import resolve_api_key
-from screener.markets import market_option
+from screener.commands._options import market_option
 
 
 @click.command(name="institutional")

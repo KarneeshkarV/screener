@@ -9,12 +9,8 @@ from rich.console import Console
 from screener.backtester.data import build_price_fetcher
 from screener.cache import parse_ttl
 from screener.conviction import build_conviction_card, render_card
-from screener.markets import (
-    as_of_option,
-    get_price_fetcher,
-    market_option,
-    resolve_as_of,
-)
+from screener.markets import resolve_as_of
+from screener.commands._options import as_of_option, get_price_fetcher, market_option
 
 
 @click.command(name="conviction")

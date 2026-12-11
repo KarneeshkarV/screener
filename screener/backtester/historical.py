@@ -31,7 +31,6 @@ from screener.backtester.day_loop import (
     run_day_loop,
 )
 from screener.backtester.fills import FillModel, signal_reference_price
-from screener.backtester.historical_cli import backtest_historical
 from screener.backtester.metrics import (
     compute_cost_metrics,
     compute_metrics,
@@ -851,7 +850,6 @@ __all__ = [
     "_ReserveRotationSource",
     "_run_event_driven_sim",
     "_warmup_days_for_interval",
-    "backtest_historical",
     "run_backtest",
     "select_candidates",
 ]

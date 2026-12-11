@@ -8,15 +8,8 @@ import pandas as pd
 from click.testing import CliRunner
 
 from screener.backtester.data import PriceFetcher
-from screener.markets import (
-    MARKETS,
-    TV_MARKETS,
-    as_of_option,
-    get_market,
-    get_price_fetcher,
-    market_option,
-    resolve_as_of,
-)
+from screener.markets import MARKETS, TV_MARKETS, get_market, resolve_as_of
+from screener.commands._options import as_of_option, get_price_fetcher, market_option
 
 
 class DummyFetcher:

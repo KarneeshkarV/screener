@@ -22,7 +22,7 @@ from screener.earnings_backtest.pead import (
     run_pead_backtest,
 )
 from screener.earnings_backtest.prepare import DEFAULT_POSITION_NOTIONAL
-from screener.markets import market_option
+from screener.commands._options import market_option
 
 STRATEGY_CHOICES = [
     "price_momentum",

@@ -26,6 +26,21 @@ _SEAM_MODULES = (
     "screener/fmp.py",
     "screener/resilience.py",
     "screener/providers.py",
+    "screener/cache.py",
+    "screener/markets.py",
+)
+
+# Every package a seam could reach up into. Wider than _FEATURE_PACKAGES:
+# screener/cache.py once imported operator, unusual_volume and universes
+# only to list their cache directories.
+_SEAM_BANNED_PREFIXES = (
+    *_FEATURE_PACKAGES,
+    "screener.commands",
+    "screener.operator",
+    "screener.unusual_volume",
+    "screener.universes",
+    "screener.cli",
+    "click",
 )
 
 _SCREEN_MODULES = (
@@ -45,14 +60,29 @@ _BANNED_STRATEGY_IMPORTS = (
 )
 
 
+def _from_import_names(path: Path, node: ast.ImportFrom) -> set[str]:
+    """Dotted names a ``from`` import can bind, with relative levels resolved.
+
+    ``from screener import universes`` binds ``screener.universes``, so the
+    imported names count as modules too, not only ``node.module``.
+    """
+    base = node.module or ""
+    if node.level:
+        package = path.relative_to(_ROOT).with_suffix("").parts[: -node.level]
+        base = ".".join(part for part in (*package, base) if part)
+    names = {base} if base else set()
+    names.update(f"{base}.{alias.name}" if base else alias.name for alias in node.names)
+    return names
+
+
 def _imports(path: Path) -> set[str]:
     tree = ast.parse(path.read_text(), filename=str(path))
     imported: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             imported.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imported.add(node.module)
+        elif isinstance(node, ast.ImportFrom):
+            imported.update(_from_import_names(path, node))
     return imported
 
 
@@ -66,8 +96,8 @@ def _module_scope_imports(path: Path) -> set[str]:
                 continue
             if isinstance(child, ast.Import):
                 imported.update(alias.name for alias in child.names)
-            elif isinstance(child, ast.ImportFrom) and child.module:
-                imported.add(child.module)
+            elif isinstance(child, ast.ImportFrom):
+                imported.update(_from_import_names(path, child))
             visit(child)
 
     visit(tree)
@@ -98,14 +128,34 @@ def test_seam_modules_do_not_import_feature_packages(relative_path: str) -> None
     feature_imports = {
         module
         for module in imports
-        for feature in _FEATURE_PACKAGES
-        if module.startswith(feature)
+        for banned in _SEAM_BANNED_PREFIXES
+        if module == banned or module.startswith(banned + ".")
     }
     assert not feature_imports, (
         f"seam module {relative_path} imports {sorted(feature_imports)}. "
         "Seams are called into, never out of: screener/fmp.py once imported "
         "load_env_file from screener/backtester/data.py, so the transport "
-        "depended on its own caller. Move the shared helper down to the seam layer."
+        "depended on its own caller. Move the shared helper down to the seam "
+        "layer, and keep Click options in screener/commands/_options.py."
+    )
+
+
+def test_engine_does_not_import_its_click_adapter() -> None:
+    imports = _imports(_ROOT / "screener/backtester/historical.py")
+    adapters = {module for module in imports if module.endswith("_cli")}
+    assert not adapters, (
+        f"screener/backtester/historical.py imports {sorted(adapters)}. "
+        "The engine once imported historical_cli to re-export the Click "
+        "command, so loading the engine pulled in its own adapter. Register "
+        "the command from screener/cli.py against historical_cli directly."
+    )
+
+
+def test_screen_candidates_do_not_import_backtest_cli_helpers() -> None:
+    imports = _imports(_ROOT / "screener/screen_candidates.py")
+    assert "screener.backtester.cli_common" not in imports, (
+        "screener/screen_candidates.py once imported referenced_fundamental_fields "
+        "from the backtest CLI helpers. It lives in screener.backtester.fundamentals."
     )
 
 

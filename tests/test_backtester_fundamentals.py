@@ -409,7 +409,7 @@ def test_openscreener_provider_rejects_non_india_market():
 
 
 def test_referenced_fundamental_fields_detects_known_fields():
-    from screener.backtester.cli_common import referenced_fundamental_fields
+    from screener.backtester.fundamentals import referenced_fundamental_fields
 
     assert referenced_fundamental_fields("revenue_up_3q > 0 and close > 0", None) == {
         "revenue_up_3q"

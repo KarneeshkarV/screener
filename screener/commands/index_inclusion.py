@@ -8,7 +8,7 @@ from rich.table import Table
 from screener.backtester.data import build_price_fetcher
 from screener.display import print_csv
 from screener.index_inclusion import LIMITATION_NOTE, run_inclusion_study
-from screener.markets import market_option
+from screener.commands._options import market_option
 from screener.universes import load_sp500_membership
 
 

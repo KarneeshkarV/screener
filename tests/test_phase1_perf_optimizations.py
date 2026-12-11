@@ -938,7 +938,7 @@ def test_importing_markets_does_not_load_the_data_layer():
 
 def test_get_price_fetcher_resolves_the_default_builder_lazily(monkeypatch):
     from screener.backtester import data as data_module
-    from screener.markets import get_price_fetcher
+    from screener.commands._options import get_price_fetcher
 
     sentinel = object()
     calls: list[dict[str, object]] = []

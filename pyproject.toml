@@ -72,14 +72,6 @@ markers = [
 [tool.coverage.run]
 source = ["screener"]
 branch = false
-omit = [
-    "screener/backtester/vbt/indicators.py",
-    "screener/backtester/vbt/sweep.py",
-    "screener/backtester/vbt/cli.py",
-    "screener/backtester/vbt/render.py",
-    "screener/backtester/vbt/panels.py",
-    "screener/backtester/vbt_sweep.py",
-]
 
 [tool.coverage.report]
 show_missing = true

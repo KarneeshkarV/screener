@@ -9,7 +9,7 @@ import click
 from rich.console import Console
 from rich.table import Table
 
-from screener.config import load_config
+from screener.config import ConfigError, load_config
 from screener.logging_config import configure_logging
 
 
@@ -113,7 +113,7 @@ _LAZY_COMMANDS: dict[str, tuple[str, str, str]] = {
         "Backtest post-earnings-announcement drift (next open → hold N days).",
     ),
     "backtest-historical": (
-        "screener.backtester.historical",
+        "screener.backtester.historical_cli",
         "backtest_historical",
         "Run an accurate historical backtest with Pine-like entry/exit expressions.",
     ),
@@ -319,7 +319,10 @@ def cli(
 
     agentio.configure(agent_mode, agent_detail)  # type: ignore[arg-type]
     if config_path:
-        config = load_config(config_path)
+        try:
+            config = load_config(config_path)
+        except ConfigError as exc:
+            raise click.UsageError(str(exc)) from exc
         ctx.default_map = config
         if (
             ctx.get_parameter_source("log_level") == click.core.ParameterSource.DEFAULT

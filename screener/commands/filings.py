@@ -11,7 +11,7 @@ from rich.table import Table
 
 from screener.filings import VALID_PERIODS
 from screener.fmp import resolve_api_key
-from screener.markets import market_option
+from screener.commands._options import market_option
 
 if TYPE_CHECKING:
     from screener.filings import Filing, FinancialReport, ReportSection

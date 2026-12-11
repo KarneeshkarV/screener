@@ -7,7 +7,7 @@ import click
 from screener import agentio, history
 from screener.criteria import CRITERIA
 from screener.display import print_csv, print_results
-from screener.markets import market_option
+from screener.commands._options import market_option
 from screener.scanner import scan
 from screener.screen_workflow import (
     ScreenMode,

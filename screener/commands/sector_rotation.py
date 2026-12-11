@@ -17,7 +17,8 @@ from screener.backtester.data import (
     build_price_fetcher,
 )
 from screener.fmp import resolve_api_key
-from screener.markets import as_of_option, resolve_as_of
+from screener.markets import resolve_as_of
+from screener.commands._options import as_of_option
 from screener.sector_rotation.analysis import fetch_sector_rotation
 from screener.sector_rotation.catalogue import (
     SectorSelection,

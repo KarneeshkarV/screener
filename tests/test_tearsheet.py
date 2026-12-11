@@ -5,7 +5,7 @@ from datetime import date
 import pandas as pd
 from click.testing import CliRunner
 
-from screener.backtester.historical import backtest_historical
+from screener.backtester.historical_cli import backtest_historical
 from screener.backtester.models import BacktestConfig
 from screener.backtester.rolling import backtest_rolling
 from screener.backtester.rolling_simulation import run_rolling_backtest

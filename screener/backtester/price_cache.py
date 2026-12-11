@@ -19,10 +19,10 @@ from screener.backtester.price_frames import (
     drop_index_freq,
     naive_normalized_index,
 )
-from screener.cache import write_json
+from screener.cache import CACHE_AREA_DEFAULTS, write_json
 
-CACHE_DIR = Path.home() / ".screener" / "prices"
-FMP_CACHE_DIR = Path.home() / ".screener" / "fmp_prices"
+CACHE_DIR = CACHE_AREA_DEFAULTS["prices"]
+FMP_CACHE_DIR = CACHE_AREA_DEFAULTS["fmp_prices"]
 PRICE_TAIL_TTL_SECONDS = 60 * 60
 EMPTY_HISTORY_TTL_SECONDS = 24 * 60 * 60
 COVERAGE_TTL_SECONDS = 7 * 24 * 60 * 60

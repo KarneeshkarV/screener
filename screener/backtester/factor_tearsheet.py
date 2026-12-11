@@ -15,7 +15,8 @@ from rich.console import Console
 from rich.table import Table
 
 from screener.backtester.data import build_price_fetcher, tv_to_yf
-from screener.markets import get_market, get_price_fetcher, market_option
+from screener.markets import get_market
+from screener.commands._options import get_price_fetcher, market_option
 from screener.universes import available_universes, load_current_universe
 
 

@@ -30,47 +30,17 @@ class CacheArea:
 
 _CACHE_AREA_OVERRIDES: dict[str, Path] = {}
 
+SCREENER_HOME = Path.home() / ".screener"
 
-def _prices_cache_dir() -> Path:
-    from screener.backtester.price_cache import CACHE_DIR
-
-    return CACHE_DIR
-
-
-def _fmp_prices_cache_dir() -> Path:
-    from screener.backtester.price_cache import FMP_CACHE_DIR
-
-    return FMP_CACHE_DIR
-
-
-def _universes_cache_dir() -> Path:
-    from screener import universes
-
-    return universes.CACHE_DIR
-
-
-def _delivery_bhavcopy_cache_dir() -> Path:
-    from screener.unusual_volume import delivery
-
-    return delivery.CACHE_DIR
-
-
-def _operator_bhavcopy_cache_dir() -> Path:
-    from screener.operator import fetch
-
-    return fetch.CACHE_ROOT
-
-
-_CACHE_AREA_GETTERS: dict[str, Callable[[], Path]] = {
-    "prices": _prices_cache_dir,
-    "fmp_prices": _fmp_prices_cache_dir,
-    "universes": _universes_cache_dir,
-    "scanner": lambda: CACHE_ROOT,
-    "panels": lambda: PANEL_ROOT,
-    "bhavcopy": _delivery_bhavcopy_cache_dir,
-    "nse_bhavcopy": _operator_bhavcopy_cache_dir,
+# Default directory for each cache area. Owners import their path from here,
+# so this seam never imports the features that use it.
+CACHE_AREA_DEFAULTS: dict[str, Path] = {
+    "prices": SCREENER_HOME / "prices",
+    "fmp_prices": SCREENER_HOME / "fmp_prices",
+    "universes": SCREENER_HOME / "universes",
+    "bhavcopy": SCREENER_HOME / "bhavcopy",
+    "nse_bhavcopy": SCREENER_HOME / "nse_bhavcopy",
 }
-
 
 _CACHE_AREAS: dict[str, CacheArea] = {
     "prices": CacheArea("prices", "yfinance OHLCV parquet cache"),
@@ -86,8 +56,12 @@ _CACHE_AREAS: dict[str, CacheArea] = {
 def cache_area_path(name: str) -> Path:
     if name in _CACHE_AREA_OVERRIDES:
         return _CACHE_AREA_OVERRIDES[name]
+    if name == "scanner":
+        return CACHE_ROOT
+    if name == "panels":
+        return PANEL_ROOT
     try:
-        return _CACHE_AREA_GETTERS[name]()
+        return CACHE_AREA_DEFAULTS[name]
     except KeyError:
         known = ", ".join(sorted(_CACHE_AREAS))
         raise KeyError(f"unknown cache area {name!r}; known areas: {known}") from None

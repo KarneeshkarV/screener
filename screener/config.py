@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 from typing import Any
 
-import click
 import yaml  # type: ignore[import-untyped]
 from pydantic import (
     BaseModel,
@@ -40,6 +39,10 @@ def load_env_file() -> None:
         os.environ[key] = value
 
 
+class ConfigError(ValueError):
+    """A config file is missing, unreadable, or not a valid mapping."""
+
+
 class CliConfig(BaseModel):
     log_level: str | None = None
     log_json: bool | None = None
@@ -72,9 +75,9 @@ class CliConfig(BaseModel):
 def load_config(path: str | Path) -> ConfigMap:
     config_path = Path(path)
     if not config_path.exists():
-        raise click.UsageError(f"Config file not found: {config_path}")
+        raise ConfigError(f"Config file not found: {config_path}")
     if not config_path.is_file():
-        raise click.UsageError(f"Config path is not a file: {config_path}")
+        raise ConfigError(f"Config path is not a file: {config_path}")
 
     suffix = config_path.suffix.lower()
     try:
@@ -83,18 +86,14 @@ def load_config(path: str | Path) -> ConfigMap:
         elif suffix == ".json":
             loaded = json.loads(config_path.read_text())
         else:
-            raise click.UsageError(
+            raise ConfigError(
                 "Unsupported config file extension. Use .yaml, .yml, or .json."
             )
-    except click.UsageError:
-        raise
     except (OSError, json.JSONDecodeError, yaml.YAMLError) as exc:
-        raise click.UsageError(
-            f"Could not load config file {config_path}: {exc}"
-        ) from exc
+        raise ConfigError(f"Could not load config file {config_path}: {exc}") from exc
 
     try:
         return CliConfig.model_validate(loaded).to_click_default_map()
     except ValidationError as exc:
         message = exc.errors()[0]["msg"] if exc.errors() else str(exc)
-        raise click.UsageError(message) from exc
+        raise ConfigError(message) from exc

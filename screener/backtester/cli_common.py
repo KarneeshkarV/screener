@@ -60,19 +60,6 @@ def resolve_strategy_exprs(
     return entry_expr, exit_expr
 
 
-def referenced_fundamental_fields(
-    entry_expr: str | None, exit_expr: str | None
-) -> set[str]:
-    from screener.backtester.fundamentals import DEFAULT_FUNDAMENTAL_FIELDS
-    from screener.backtester.pine import collect_names, parse
-
-    names: set[str] = set()
-    for expr in (entry_expr, exit_expr):
-        if expr:
-            names |= collect_names(parse(expr))
-    return names & set(DEFAULT_FUNDAMENTAL_FIELDS)
-
-
 def build_slippage_model(
     slippage_model: str,
     slippage_bps: float,
@@ -730,7 +717,7 @@ def build_backtest_fetcher(
     ctx_obj: Any, *, price_adjustment: str, interval: str, refresh: bool = False
 ):
     from screener.backtester.data import build_price_fetcher
-    from screener.markets import get_price_fetcher
+    from screener.commands._options import get_price_fetcher
 
     return get_price_fetcher(
         ctx_obj,

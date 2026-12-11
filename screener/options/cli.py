@@ -9,7 +9,7 @@ from rich.table import Table
 
 from screener.cache import append_panel_snapshot
 from screener.ledger import compute_event_trade_summary
-from screener.markets import get_price_fetcher, market_option
+from screener.commands._options import get_price_fetcher, market_option
 from screener.options.bt_models import OptionPositionTrade, OptionsBacktestConfig
 from screener.options.criteria import OPTIONS_CRITERIA, run_options_criterion
 from screener.options.panels import build_india_panel, show_symbol, snapshot_us
