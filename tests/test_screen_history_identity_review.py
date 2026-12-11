@@ -1,4 +1,5 @@
-from datetime import date
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from click.testing import CliRunner
@@ -89,4 +90,4 @@ def test_history_backup_restore_keeps_old_and_canonical_keys(tmp_path, monkeypat
     assert old.tickers == ["TCS"]
     assert new.tickers == ["NSE:TCS", "BSE:TCS"]
     assert new.rows.close.tolist() == [100.0, 200.0]
-    assert old.run_date <= date.today()
+    assert old.run_date <= datetime.now(ZoneInfo("Asia/Kolkata")).date()
