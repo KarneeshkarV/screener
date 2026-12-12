@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 from collections.abc import Callable, Iterable, Mapping
@@ -384,7 +385,7 @@ def _normalize_fmp_payload(
         effective: pd.Timestamp | None = None,
         priority: int = 0,
     ) -> None:
-        if field not in allowed_fields or value is None:
+        if field not in allowed_fields or value is None or not math.isfinite(value):
             return
         if effective is None:
             dates = [effective_date(source) for source in sources]
@@ -400,12 +401,20 @@ def _normalize_fmp_payload(
             }
         )
 
+    def positive_number(row: Mapping[str, Any], *keys: str) -> float | None:
+        val = first_number(row, *keys)
+        if val is None or not math.isfinite(val) or val <= 0.0:
+            return None
+        return val
+
+    # A quarterly earnings or ROE ratio is not trailing twelve months.
+    # P/B uses a balance-sheet snapshot and needs no four-quarter sum.
     section_fields: dict[str, dict[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
         "balance": {"debt_to_equity": ((), ("totalDebtToEquity",))},
         "ratios": {
             "pe_ttm": (
                 ("priceEarningsRatioTTM", "peRatioTTM"),
-                ("priceEarningsRatio", "peRatio"),
+                (),
             ),
             "pb_ttm": (
                 ("priceToBookRatioTTM", "pbRatioTTM", "priceBookValueRatioTTM"),
@@ -413,7 +422,7 @@ def _normalize_fmp_payload(
             ),
             "roe_ttm": (
                 ("returnOnEquityTTM", "roeTTM"),
-                ("returnOnEquity", "roe"),
+                (),
             ),
             "debt_to_equity": (
                 (),
@@ -423,7 +432,7 @@ def _normalize_fmp_payload(
         "key_metrics": {
             "pe_ttm": (
                 ("peRatioTTM", "priceEarningsRatioTTM"),
-                ("peRatio", "priceEarningsRatio"),
+                (),
             ),
             "pb_ttm": (
                 ("pbRatioTTM", "priceToBookRatioTTM"),
@@ -431,7 +440,7 @@ def _normalize_fmp_payload(
             ),
             "roe_ttm": (
                 ("returnOnEquityTTM", "roeTTM"),
-                ("returnOnEquity", "roe"),
+                (),
             ),
         },
         "enterprise_values": {
@@ -449,12 +458,37 @@ def _normalize_fmp_payload(
             for field, (ttm_keys, fallback_keys) in field_keys.items():
                 value = first_number(row, *ttm_keys) if ttm_keys else None
                 priority = 1
-                if value is None:
+                if value is None and fallback_keys:
                     value = first_number(row, *fallback_keys)
                     priority = 0
                 if field == "roe_ttm" and value is not None:
                     value = value * 100.0
                 publish(field, value, [row], effective=row_effective, priority=priority)
+
+    for balance_row in balance_by_date.values():
+        bal_effective = effective_date(balance_row)
+        if bal_effective is None:
+            continue
+        bal_shares = positive_number(balance_row, "commonStockSharesOutstanding")
+        if bal_shares is None:
+            continue
+        publish(
+            "diluted_shares",
+            bal_shares,
+            [balance_row],
+            effective=bal_effective,
+            priority=3,
+        )
+        bal_equity = first_number(balance_row, "totalStockholdersEquity", "totalEquity")
+        if bal_equity is not None:
+            publish(
+                "book_value_per_share",
+                bal_equity / bal_shares,
+                [balance_row],
+                effective=bal_effective,
+                priority=3,
+            )
+
     for current_pos, row in enumerate(income_rows):
         row_date = row.get("date")
         if not isinstance(row_date, str) or not row_date:
@@ -488,36 +522,41 @@ def _normalize_fmp_payload(
         )
 
         balance_row = balance_by_date.get(row_date, {})
-        balance_dated = bool(balance_row) and effective_date(balance_row) is not None
-        diluted_shares = (
-            first_number(balance_row, "commonStockSharesOutstanding")
-            if balance_dated
+        bal_effective = effective_date(balance_row) if balance_row else None
+        bal_shares = (
+            positive_number(balance_row, "commonStockSharesOutstanding")
+            if bal_effective is not None
             else None
         )
-        shares_sources: list[dict[str, Any]] = [balance_row]
-        if diluted_shares is None:
-            diluted_shares = first_number(
-                row, "weightedAverageShsOutDil", "weightedAverageShsOut"
+        inc_shares = positive_number(
+            row, "weightedAverageShsOutDil", "weightedAverageShsOut"
+        )
+        if inc_shares is not None and (
+            bal_shares is None or bal_effective is None or bal_effective > effective
+        ):
+            publish(
+                "diluted_shares",
+                inc_shares,
+                [row],
+                effective=effective,
+                priority=2,
             )
-            shares_sources = [row]
-        if diluted_shares is not None and diluted_shares > 0.0:
-            publish("diluted_shares", diluted_shares, shares_sources, priority=2)
-        else:
-            diluted_shares = None
 
         equity = (
             first_number(balance_row, "totalStockholdersEquity", "totalEquity")
-            if balance_row
+            if bal_effective is not None
             else None
         )
-        if balance_row and equity is not None and diluted_shares is not None:
-            bvps_sources = (
-                [row, balance_row] if shares_sources[0] is row else [balance_row]
-            )
+        if (
+            bal_shares is None
+            and bal_effective is not None
+            and equity is not None
+            and inc_shares is not None
+        ):
             publish(
                 "book_value_per_share",
-                equity / diluted_shares,
-                bvps_sources,
+                equity / inc_shares,
+                [row, balance_row],
                 priority=2,
             )
 
@@ -558,23 +597,7 @@ def _normalize_fmp_payload(
     if not records:
         return pd.DataFrame(columns=list(fields), index=pd.DatetimeIndex([]))
 
-    has_eps_ttm = any("eps_ttm" in rec for rec in records)
-    has_bvps = any("book_value_per_share" in rec for rec in records)
-    has_reconstructed_roe = any(
-        "roe_ttm" in rec and rec.get("_priority", 0) >= 2 for rec in records
-    )
-    filtered_records: list[dict[str, Any]] = []
-    for rec in records:
-        if rec.get("_priority", 0) == 0:
-            if has_eps_ttm and "pe_ttm" in rec:
-                continue
-            if has_bvps and "pb_ttm" in rec:
-                continue
-            if has_reconstructed_roe and "roe_ttm" in rec:
-                continue
-        filtered_records.append(rec)
-
-    frame = pd.DataFrame(filtered_records).sort_values(
+    frame = pd.DataFrame(records).sort_values(
         ["fiscal_period", "_priority"], kind="stable"
     )
     frame = frame.drop(columns=["fiscal_period", "_priority"])
@@ -775,6 +798,15 @@ class FMPFundamentalFetcher:
                 lag_days=self.lag_days,
             )
             frame = _fundamental_window_with_prior(frame, start_ts, end_ts)
+            drop_aux = [
+                col
+                for col in _STATEMENT_AUX_FIELDS
+                if col in frame.columns
+                and col not in self.fields
+                and not frame[col].notna().any()
+            ]
+            if drop_aux:
+                frame = frame.drop(columns=drop_aux)
             return ticker, frame
 
         try:

@@ -634,7 +634,7 @@ def test_delisted_exit_uses_observation_day_haircut_and_syncs_equity(
     )
     short_trade = next(t for t in res.trades if t.ticker == "SHORT")
     assert short_trade.exit_reason == "delisted"
-    assert short_trade.exit_date == alive.index[4].date()
+    assert short_trade.exit_date == alive.index[6].date()
     assert short_trade.exit_price == pytest.approx(80.0 * 0.75)
     assert res.metrics["delisted_exits"] == 1
     assert any(

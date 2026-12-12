@@ -94,10 +94,44 @@ class PricePanel:
     master_dates: list[pd.Timestamp]
 
 
+def _merge_missing_benchmark_sessions(
+    stock_index: pd.DatetimeIndex,
+    benchmark: pd.Series | None,
+    start_ts: pd.Timestamp,
+    end_ts: pd.Timestamp,
+    *,
+    min_session_day: pd.Timestamp | None = None,
+) -> pd.DatetimeIndex:
+    """Count market sessions even when no portfolio symbol printed a bar."""
+    if (
+        (stock_index.empty and min_session_day is None)
+        or benchmark is None
+        or benchmark.empty
+        or not isinstance(benchmark.index, pd.DatetimeIndex)
+    ):
+        return stock_index
+    bench_idx = benchmark.index
+    if (stock_index.tz is None) != (bench_idx.tz is None):
+        return stock_index
+    if stock_index.tz is not None and bench_idx.tz != stock_index.tz:
+        bench_idx = bench_idx.tz_convert(stock_index.tz)
+    bench_window = bench_idx[(bench_idx >= start_ts) & (bench_idx <= end_ts)]
+    stock_sessions = stock_index.tz_localize(None).normalize()
+    bench_sessions = bench_window.tz_localize(None).normalize()
+    floor_session = (
+        min_session_day if min_session_day is not None else stock_sessions[0]
+    )
+    # Do not insert a daily midnight bar into an intraday session.
+    keep = (bench_sessions > floor_session) & ~bench_sessions.isin(stock_sessions)
+    return stock_index.union(bench_window[keep]) if keep.any() else stock_index
+
+
 def _master_dates(
     bars_by_tv: dict[str, pd.DataFrame],
     start_ts: pd.Timestamp,
     end_ts: pd.Timestamp,
+    *,
+    benchmark: pd.Series | None = None,
 ) -> list[pd.Timestamp]:
     day_arrays: list[np.ndarray] = []
     for bars in bars_by_tv.values():
@@ -127,7 +161,9 @@ def _master_dates(
             day_arrays.append(idx[mask].to_numpy())
     if not day_arrays:
         return []
-    return list(pd.DatetimeIndex(np.unique(np.concatenate(day_arrays))))
+    stock_index = pd.DatetimeIndex(np.unique(np.concatenate(day_arrays)))
+    merged = _merge_missing_benchmark_sessions(stock_index, benchmark, start_ts, end_ts)
+    return list(merged)
 
 
 def _warn_missing_price_history(
@@ -263,5 +299,5 @@ def build_price_panel(
         bars_by_tv=bars_by_tv,
         benchmark=benchmark,
         lookback=lookback,
-        master_dates=_master_dates(bars_by_tv, start_ts, end_ts),
+        master_dates=_master_dates(bars_by_tv, start_ts, end_ts, benchmark=benchmark),
     )

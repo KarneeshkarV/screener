@@ -37,7 +37,7 @@ def _fmp_payload(return_on_equity: float) -> dict[str, Any]:
         "balance": [
             {"date": "2023-12-31", "acceptedDate": "2024-02-20", "totalDebt": 40.0}
         ],
-        "ratios": [{"date": "2023-12-31", "returnOnEquity": return_on_equity}],
+        "ratios": [{"date": "2023-12-31", "returnOnEquityTTM": return_on_equity}],
     }
 
 

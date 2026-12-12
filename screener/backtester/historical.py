@@ -28,6 +28,8 @@ from screener.backtester.day_loop import (
     DayLoop,
     FreedSlot,
     _force_close_open_slots,
+    _session_day,
+    calendar_sessions_for,
     run_day_loop,
 )
 from screener.backtester.fills import FillModel, signal_reference_price
@@ -43,12 +45,14 @@ from screener.backtester.models import (
     BacktestResult,
 )
 from screener.backtester.pine import PineError, parse, required_lookback
-from screener.backtester.rolling_candidates import _apply_min_score, _setup_scores
 from screener.backtester.portfolio import (
     Portfolio,
     affordable_buy_shares,
     build_portfolio_curve,
 )
+from screener.backtester.price_frames import _snapped, range_slice
+from screener.backtester.price_panel import _merge_missing_benchmark_sessions
+from screener.backtester.rolling_candidates import _apply_min_score, _setup_scores
 from screener.backtester.sizing import (
     entry_budget_for,
     marked_portfolio_equity,
@@ -81,7 +85,12 @@ def select_candidates(
         if bars is None or bars.empty:
             skipped[ticker] = f"no data: {ticker}"
             continue
-        pos = int(bars.index.searchsorted(as_of, side="right")) - 1
+        bound = (
+            _snapped(bars.index, as_of, "right")
+            if isinstance(bars.index, pd.DatetimeIndex)
+            else as_of
+        )
+        pos = int(bars.index.searchsorted(bound, side="right")) - 1
         if pos + 1 < lookback_required + 1:
             skipped[ticker] = f"insufficient lookback ({pos + 1} bars): {ticker}"
             continue
@@ -115,6 +124,8 @@ def select_candidates(
             continue
         last_bar = bars.iloc[pos]
         close = float(last_bar["close"])
+        if not np.isfinite(close):
+            continue
         volume = float(last_bar["volume"])
         dollar_volume = float(last_bar.get("dollar_volume", close * volume))
         row = {
@@ -151,10 +162,10 @@ def select_candidates(
 
 
 def _rank_candidates(df: pd.DataFrame, min_score: float | None) -> pd.DataFrame:
-    df = df[~np.isnan(df["as_of_dollar_vol"].to_numpy(dtype=float))]
+    df = df[np.isfinite(df["as_of_dollar_vol"].to_numpy(dtype=float))]
     key = "rank_score" if "rank_score" in df.columns else "as_of_dollar_vol"
     if key == "rank_score":
-        df = df[~np.isnan(df["rank_score"].to_numpy(dtype=float))]
+        df = df[np.isfinite(df["rank_score"].to_numpy(dtype=float))]
     if min_score is not None and not df.empty:
         values = df[key].to_numpy(dtype=float)
         everyone = np.ones(values.shape, dtype=bool)
@@ -202,6 +213,7 @@ class _ReserveRotationSource:
         warnings: list[str],
         caches: _RunCaches,
         last_day: pd.Timestamp | None = None,
+        calendar_sessions: pd.DatetimeIndex | None = None,
     ) -> None:
         self.portfolio = portfolio
         self.cfg = cfg
@@ -225,6 +237,7 @@ class _ReserveRotationSource:
         self._last_day: pd.Timestamp | None = (
             pd.Timestamp(last_day) if last_day is not None else None
         )
+        self._calendar_sessions: pd.DatetimeIndex | None = calendar_sessions
 
     def _fill_pending(self, day: pd.Timestamp, *, at_close: bool) -> None:
         queued = {
@@ -244,6 +257,7 @@ class _ReserveRotationSource:
             exit_ast=self.exit_ast,
             warnings=self.warnings,
             is_final_bar=bool(self._last_day is not None and day >= self._last_day),
+            calendar_sessions=self._calendar_sessions,
         )
         for slot_id, ticker in queued.items():
             if slot_id in self.pending_entry_orders:
@@ -432,6 +446,8 @@ def _master_calendar(
     bars_by_tv: dict[str, pd.DataFrame],
     as_of_ts: pd.Timestamp,
     horizon_end: pd.Timestamp,
+    *,
+    benchmark: pd.Series | None = None,
 ) -> list[pd.Timestamp]:
     day_arrays: list[np.ndarray] = []
     day_unit: _TimeUnit | None = None
@@ -458,14 +474,23 @@ def _master_calendar(
         if not day_arrays:
             return []
         ticks = np.unique(np.concatenate(day_arrays))
-        return list(pd.DatetimeIndex(ticks).as_unit(day_unit or "ns"))
-    day_set: set[pd.Timestamp] = set()
-    for bars in bars_by_tv.values():
-        if bars is None or bars.empty:
-            continue
-        idx = bars.index
-        day_set.update(idx[(idx > as_of_ts) & (idx <= horizon_end)])
-    return sorted(day_set)
+        stock_index = pd.DatetimeIndex(ticks).as_unit(day_unit or "ns")
+    else:
+        day_set: set[pd.Timestamp] = set()
+        for bars in bars_by_tv.values():
+            if bars is None or bars.empty:
+                continue
+            idx = bars.index
+            day_set.update(idx[(idx > as_of_ts) & (idx <= horizon_end)])
+        stock_index = pd.DatetimeIndex(sorted(day_set))
+    merged = _merge_missing_benchmark_sessions(
+        stock_index,
+        benchmark,
+        as_of_ts,
+        horizon_end,
+        min_session_day=_session_day(as_of_ts),
+    )
+    return list(merged)
 
 
 def _run_event_driven_sim(
@@ -481,6 +506,7 @@ def _run_event_driven_sim(
     lookback: int,
     warnings: list[str],
     caches: _RunCaches | None = None,
+    benchmark: pd.Series | None = None,
 ) -> list[pd.Timestamp]:
     if caches is None:
         caches = _RunCaches()
@@ -561,7 +587,10 @@ def _run_event_driven_sim(
         )
 
     horizon_end = _historical_horizon_end(as_of_ts, cfg)
-    master_dates = _master_calendar(bars_by_tv, as_of_ts, horizon_end)
+    master_dates = _master_calendar(
+        bars_by_tv, as_of_ts, horizon_end, benchmark=benchmark
+    )
+    calendar_sessions = calendar_sessions_for(master_dates) if master_dates else None
 
     day_loop = DayLoop(
         portfolio=portfolio,
@@ -590,6 +619,7 @@ def _run_event_driven_sim(
         warnings=warnings,
         caches=caches,
         last_day=master_dates[-1] if master_dates else None,
+        calendar_sessions=calendar_sessions,
     )
     run_day_loop(master_dates, day_loop, source)
 
@@ -600,6 +630,7 @@ def _run_event_driven_sim(
         portfolio=portfolio,
         end_ts=horizon_end,
         fill_model=fill_model,
+        exit_day=master_dates[-1] if master_dates else None,
     )
 
     return master_dates
@@ -618,7 +649,12 @@ def _resolve_signal_bar(
     for bars in bars_by_tv.values():
         if bars is None or bars.empty:
             continue
-        pos = int(bars.index.searchsorted(cutoff, side="right")) - 1
+        bound = (
+            _snapped(bars.index, cutoff, "right")
+            if isinstance(bars.index, pd.DatetimeIndex)
+            else cutoff
+        )
+        pos = int(bars.index.searchsorted(bound, side="right")) - 1
         if pos >= 0:
             stamp = pd.Timestamp(bars.index[pos])
             if last is None or stamp > last:
@@ -765,6 +801,7 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
         whole_shares=cfg.market.lower() == "india",
     )
 
+    benchmark = _benchmark_series_from_panel(price_panel, cfg.benchmark)
     master_dates = _run_event_driven_sim(
         portfolio=portfolio,
         actives_df=actives_df,
@@ -777,6 +814,7 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
         lookback=lookback,
         warnings=warnings,
         caches=caches,
+        benchmark=benchmark,
     )
 
     trades = portfolio.closed_trades()
@@ -789,9 +827,9 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
         frame = bars_by_tv.get(trade.ticker)
         if frame is None or frame.empty:
             continue
-        lo = frame.index.searchsorted(pd.Timestamp(trade.entry_date), side="left")
-        hi = frame.index.searchsorted(pd.Timestamp(trade.exit_date), side="right")
-        date_set.update(frame.index[lo:hi].tolist())
+        entry_ts = pd.Timestamp(trade.entry_date)
+        exit_ts = pd.Timestamp(trade.exit_date)
+        date_set.update(range_slice(frame, entry_ts, exit_ts).index.tolist())
     if not date_set:
         date_set.update(
             pd.date_range(
@@ -808,7 +846,6 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
     )
     equity = portfolio_curve["equity"].rename(None)
 
-    benchmark = _benchmark_series_from_panel(price_panel, cfg.benchmark)
     dividend_warning = _benchmark_dividend_warning(
         price_panel, cfg.benchmark, cfg.price_adjustment
     )

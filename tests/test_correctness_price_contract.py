@@ -22,6 +22,47 @@ def yahoo_frame(index, close):
     )
 
 
+def test_exchange_prints_override_incomplete_yahoo_splits_only_on_matching_nse_days(
+    tmp_path, monkeypatch
+):
+    index = pd.bdate_range("2025-06-12", periods=3)
+    raw = yahoo_frame(index, [944.9, 950.0, 955.0])
+    raw["Adj Close"] = [900.0, 905.0, 910.0]
+    raw["Stock Splits"] = [0.0, 0.0, 2.0]
+    monkeypatch.setattr(data, "_configure_yfinance", lambda: None)
+    monkeypatch.setattr(
+        data._optional, "load", lambda _: SimpleNamespace(download=lambda *a, **k: raw)
+    )
+    archive = tmp_path / "india_pit" / "bhav.parquet"
+    archive.parent.mkdir()
+    pd.DataFrame(
+        {
+            "date": index[:2],
+            "symbol": "BAJFINANCE",
+            "series": ["EQ", "BE"],
+            "open": 9449.0,
+            "high": 9600.0,
+            "low": 9300.0,
+            "close": 9450.0,
+        }
+    ).to_parquet(archive)
+    fetcher = data.YFinancePriceFetcher(cache_dir=tmp_path / "prices")
+    for _ in range(2):
+        bars = fetcher.fetch(["BAJFINANCE.NS"], index[0].date(), index[1].date())[
+            "BAJFINANCE.NS"
+        ]
+        assert bars.close.tolist() == pytest.approx([900.0, 905.0])
+        assert bars.raw_close.tolist() == [9450.0, 1900.0]
+        scale = bars.raw_close.iloc[0] / bars.close.iloc[0]
+        assert (
+            bars.iloc[0][["open", "high", "low"]] * scale
+        ).tolist() == pytest.approx([9449.0, 9600.0, 9300.0])
+    bse = fetcher.fetch(["BAJFINANCE.BO"], index[0].date(), index[1].date())[
+        "BAJFINANCE.BO"
+    ]
+    assert bse.raw_close.tolist() == pytest.approx([1889.8, 1900.0])
+
+
 def test_pending_split_adjustment_is_idempotent():
     raw = yahoo_frame(pd.bdate_range("2024-01-01", periods=3), [100, 50, 50])
     raw.iloc[1, raw.columns.get_loc("Stock Splits")] = 2.0
@@ -119,7 +160,9 @@ def test_normalize_price_frame_defaults_to_split_adjusted_source():
     raw["Stock Splits"] = [0.0, 4.0, 0.0]
     normalized = price_frames.normalize_price_frame(raw)
     assert (normalized["split_factor"] == 1.0).all()
-    assert normalized["raw_close"].tolist() == [100.0, 100.0, 100.0]
+    assert normalized["raw_close"].tolist() == [400.0, 100.0, 100.0]
+    assert normalized["raw_split_factor"].tolist() == [4.0, 1.0, 1.0]
+    assert normalized["close"].tolist() == [100.0] * 3
 
 
 def test_full_adjustment_preserves_raw_close_and_min_price_eligibility():
@@ -245,8 +288,9 @@ def test_apply_full_price_adjustment_preserves_pre_dividend_raw_close():
     assert _passes_entry_filters(nan_raw, index[-1], cfg) == (True, None)
 
 
+@pytest.mark.parametrize(("ticker", "expected"), [("AAA", 25.0), ("AAA.NS", 100.0)])
 def test_yfinance_raw_close_is_identical_across_cold_and_warm_cache(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, ticker, expected
 ):
     import yfinance as yf
     from screener.backtester import data as data_mod
@@ -277,14 +321,15 @@ def test_yfinance_raw_close_is_identical_across_cold_and_warm_cache(
     cold_fetcher = data_mod.YFinancePriceFetcher(
         cache_dir=tmp_path / "cold", auto_adjust=True
     )
-    cold = cold_fetcher.fetch(["AAA"], date(2020, 1, 2), date(2020, 1, 3))["AAA"]
+    cold = cold_fetcher.fetch([ticker], date(2020, 1, 2), date(2020, 1, 3))[ticker]
 
     warm_fetcher = data_mod.YFinancePriceFetcher(
         cache_dir=tmp_path / "warm", auto_adjust=True
     )
-    warm_fetcher.fetch(["AAA"], date(2020, 1, 2), date.today())
-    warm = warm_fetcher.fetch(["AAA"], date(2020, 1, 2), date(2020, 1, 3))["AAA"]
+    warm_fetcher.fetch([ticker], date(2020, 1, 2), date.today())
+    warm = warm_fetcher.fetch([ticker], date(2020, 1, 2), date(2020, 1, 3))[ticker]
 
-    assert cold["raw_close"].tolist() == [25.0, 25.0]
-    assert warm["raw_close"].tolist() == [25.0, 25.0]
+    assert cold["raw_close"].tolist() == [expected, expected]
+    assert warm["raw_close"].tolist() == [expected, expected]
+    assert warm.close.tolist() == [20.0, 20.0]
     pd.testing.assert_series_equal(cold["raw_close"], warm["raw_close"])

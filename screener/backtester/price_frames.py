@@ -48,7 +48,7 @@ def _cumulative_split_multiplier(splits: pd.Series) -> pd.Series:
     return (
         splits.fillna(0.0)
         .astype(float)
-        .replace(0.0, 1.0)[::-1]
+        .where(lambda values: values.gt(0), 1.0)[::-1]
         .cumprod()[::-1]
         .shift(-1)
         .fillna(1.0)
@@ -61,6 +61,7 @@ def normalize_price_frame(
     interval: str = "1d",
     *,
     source_adjustment: Literal["unadjusted", "splits", "full"] = "splits",
+    defer_split_reconstruction: bool = False,
 ) -> pd.DataFrame:
     if df is None or df.empty:
         return empty_ohlcv_frame()
@@ -68,6 +69,8 @@ def normalize_price_frame(
         df = df.droplevel(-1, axis=1)
     rename = {column: column.lower().replace(" ", "_") for column in df.columns}
     df = df.rename(columns=rename)
+    df.index = naive_normalized_index(df.index, interval)
+    df = df[~df.index.duplicated(keep="last")].sort_index()
     out = df[[column for column in OHLCV_COLUMNS if column in df.columns]].copy()
     if "raw_close" in df.columns:
         out["raw_close"] = pd.to_numeric(df["raw_close"], errors="coerce").astype(float)
@@ -81,17 +84,23 @@ def normalize_price_frame(
         out["dividend"] = df["dividend"].fillna(0.0).astype(float)
     if "stock_splits" in df.columns:
         splits = df["stock_splits"].fillna(0.0).astype(float)
-        factor = _cumulative_split_multiplier(splits)
+        factor = (
+            1.0 if defer_split_reconstruction else _cumulative_split_multiplier(splits)
+        )
         split_factor = factor if source_adjustment == "unadjusted" else 1.0
         out["split_factor"] = split_factor
-        out["raw_split_factor"] = split_factor
+        out["raw_split_factor"] = factor
         out["stock_splits"] = splits
         if (
             "close" in out.columns
             and "raw_close" not in out.columns
             and source_adjustment != "full"
         ):
+            # Yahoo adjusts Close even with auto_adjust=False. Undo only
+            # splits for the exchange price, not for signals or turnover.
             out["raw_close"] = out["close"].astype(float)
+            if source_adjustment == "splits":
+                out["raw_close"] *= factor
     elif (
         "adj_close" in df.columns
         and "close" in out.columns
@@ -99,8 +108,6 @@ def normalize_price_frame(
         and source_adjustment != "full"
     ):
         out["raw_close"] = out["close"].astype(float)
-    out.index = naive_normalized_index(out.index, interval)
-    out = out[~out.index.duplicated(keep="last")].sort_index()
     return drop_incomplete_bars(out)
 
 
@@ -122,6 +129,37 @@ def drop_incomplete_bars(frame: pd.DataFrame) -> pd.DataFrame:
                 last=str(frame.index[volume_only][-1]),
             )
     return kept
+
+
+def restore_cached_split_prices(frame: pd.DataFrame) -> pd.DataFrame:
+    """Restore trade-date closes for v4 Yahoo frames, including frozen replays."""
+    if frame.empty or not {
+        "stock_splits",
+        "raw_split_factor",
+        "raw_close",
+        "split_factor",
+    }.issubset(frame):
+        return frame
+    if (
+        not frame["split_factor"].eq(1).all()
+        or not frame["raw_split_factor"].eq(1).all()
+    ):
+        return frame
+    splits = frame["stock_splits"]
+    if not splits.gt(0).any():
+        return frame
+    factor = _cumulative_split_multiplier(splits)
+    # Explicit nominal prices take precedence over a reconstructed price.
+    provider_close = frame["close"]
+    if "dollar_volume" in frame and "volume" in frame:
+        provider_close = (
+            frame.dollar_volume / frame.volume.where(frame.volume > 0)
+        ).fillna(provider_close)
+    same_units = (
+        frame.raw_close - provider_close
+    ).abs() <= provider_close.abs() * 1e-10
+    factor = factor.where(same_units, 1.0)
+    return frame.assign(raw_close=frame.raw_close * factor, raw_split_factor=factor)
 
 
 def apply_full_price_adjustment(frame: pd.DataFrame) -> pd.DataFrame:
@@ -360,11 +398,15 @@ def split_yfinance_download(
 ) -> dict[str, pd.DataFrame]:
     if raw is None or raw.empty:
         return {ticker: empty_ohlcv_frame() for ticker in tickers}
+
+    def cache_frame(frame: pd.DataFrame) -> pd.DataFrame:
+        # Keep the v4 cache in Yahoo units. A download can be only one
+        # fragment of a split history. Convert after merging, before slicing.
+        return normalize_price_frame(frame, interval, defer_split_reconstruction=True)
+
     if not isinstance(raw.columns, pd.MultiIndex):
         ticker = tickers[0] if tickers else ""
-        return {
-            ticker: normalize_price_frame(raw, interval, source_adjustment="splits")
-        }
+        return {ticker: cache_frame(raw)}
 
     frames: dict[str, pd.DataFrame] = {}
     level_values = [
@@ -378,9 +420,7 @@ def split_yfinance_download(
             selected = raw.xs(ticker, level=level, axis=1, drop_level=True)
             frame = selected.to_frame() if isinstance(selected, pd.Series) else selected
             break
-        frames[ticker] = normalize_price_frame(
-            frame, interval, source_adjustment="splits"
-        )
+        frames[ticker] = cache_frame(frame)
     return frames
 
 

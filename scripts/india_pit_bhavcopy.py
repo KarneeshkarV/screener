@@ -553,6 +553,8 @@ def adjust_prices(
     out = raw.copy()
     for column in ("open", "high", "low", "close"):
         out[column] = raw[column] / later_split
+    out["raw_close"] = raw["close"]
+    out["raw_split_factor"] = later_split
     out["volume"] = raw["volume"] * later_split
     out["adj_close"] = out["close"] * later_return
     out["dollar_volume"] = value

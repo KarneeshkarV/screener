@@ -12,6 +12,7 @@ from screener.backtester.core import (
     _check_exit_at_bar,
     _exit_expr_due,
     _fire_partial_exits_at_bar,
+    _FrameCache,
     _maybe_credit_dividends,
     _SlotState,
     refresh_exit_liquidity,
@@ -19,6 +20,7 @@ from screener.backtester.core import (
 from screener.backtester.fills import FillModel, is_zero_volume_bar
 from screener.backtester.models import BacktestConfig
 from screener.backtester.portfolio import Portfolio
+from screener.backtester.price_frames import _snapped
 from screener.ledger import ExitReason
 
 
@@ -39,6 +41,71 @@ def _session_day(ts: pd.Timestamp) -> pd.Timestamp:
     return stamp.normalize()
 
 
+def calendar_sessions_for(days: Iterable[pd.Timestamp]) -> pd.DatetimeIndex:
+    """Return one observation time per market session, not one per bar."""
+    index = pd.DatetimeIndex(list(days)).tz_localize(None).sort_values()
+    return index[~index.normalize().duplicated(keep="last")]
+
+
+def missing_sessions_elapsed(
+    last_ts: pd.Timestamp,
+    day: pd.Timestamp,
+    calendar_sessions: pd.DatetimeIndex | None,
+) -> bool:
+    """Count completed market sessions after the last print, excluding its day."""
+    if calendar_sessions is None:
+        return bool(
+            _session_day(day) - _session_day(last_ts) >= _DELISTING_MIN_CALENDAR_GAP
+        )
+    next_day = _session_day(last_ts) + pd.Timedelta(days=1)
+    first = calendar_sessions.searchsorted(next_day, side="left")
+    through = calendar_sessions.searchsorted(day.tz_localize(None), side="right")
+    return bool(through - first >= _DELISTING_MIN_MISSING_SESSIONS)
+
+
+def _locate_bar_or_last_prior(
+    bars: pd.DataFrame,
+    day: pd.Timestamp,
+    frame_cache: _FrameCache | None,
+) -> tuple[int | None, int | None]:
+    if frame_cache is not None and frame_cache.index_i8 is not None:
+        index_i8 = frame_cache.index_i8
+        pos = int(np.searchsorted(index_i8, day.value))
+        if pos < index_i8.size and index_i8[pos] == day.value:
+            return pos, None
+        return None, (pos - 1 if pos > 0 else None)
+    if bars.empty:
+        return None, None
+    idx = bars.index
+    if (
+        isinstance(idx, pd.DatetimeIndex)
+        and idx.is_monotonic_increasing
+        and idx.is_unique
+    ):
+        try:
+            snapped = _snapped(idx, day, "right")
+            pos = int(idx.searchsorted(snapped, side="right")) - 1
+        except TypeError:
+            return None, None
+        if pos < 0:
+            return None, None
+        if idx[pos] == day:
+            return pos, None
+        return None, pos
+    if day in idx:
+        loc = idx.get_loc(day)
+        if isinstance(loc, slice) or not isinstance(loc, int):
+            return None, None
+        return loc, None
+    try:
+        prior_positions = np.flatnonzero(idx < day)
+    except TypeError:
+        return None, None
+    if prior_positions.size == 0:
+        return None, None
+    return None, int(prior_positions[-1])
+
+
 def _close_slot_at_day(
     *,
     slot_id: int,
@@ -53,45 +120,29 @@ def _close_slot_at_day(
     calendar_sessions: pd.DatetimeIndex | None = None,
 ) -> bool:
     frame_cache = state.frame_cache
-    if frame_cache is not None and frame_cache.index_i8 is not None:
-        index_i8 = frame_cache.index_i8
-        pos = int(np.searchsorted(index_i8, day.value))
-        if pos >= index_i8.size:
-            return _close_ended_slot(
-                slot_id=slot_id,
-                state=state,
-                bars=bars,
-                day=day,
-                cfg=cfg,
-                portfolio=portfolio,
-                slot_states=slot_states,
-                fill_model=fill_model,
-                warnings=warnings,
-                calendar_sessions=calendar_sessions,
-            )
-        if index_i8[pos] != day.value:
+    exact_idx, last_prior_idx = _locate_bar_or_last_prior(bars, day, frame_cache)
+    if exact_idx is None:
+        if last_prior_idx is None or last_prior_idx < state.entry_idx:
             return False
-        i: int = pos
-    else:
-        if day not in bars.index:
-            if _history_ended(bars, day):
-                return _close_ended_slot(
-                    slot_id=slot_id,
-                    state=state,
-                    bars=bars,
-                    day=day,
-                    cfg=cfg,
-                    portfolio=portfolio,
-                    slot_states=slot_states,
-                    fill_model=fill_model,
-                    warnings=warnings,
-                    calendar_sessions=calendar_sessions,
-                )
+        if not missing_sessions_elapsed(
+            pd.Timestamp(bars.index[last_prior_idx]),
+            day,
+            calendar_sessions,
+        ):
             return False
-        loc = bars.index.get_loc(day)
-        if isinstance(loc, slice) or not isinstance(loc, int):
-            return False
-        i = loc
+        return _close_delisted_slot(
+            slot_id=slot_id,
+            state=state,
+            bars=bars,
+            last_idx=last_prior_idx,
+            day=day,
+            cfg=cfg,
+            portfolio=portfolio,
+            slot_states=slot_states,
+            fill_model=fill_model,
+            warnings=warnings,
+        )
+    i: int = exact_idx
     if i < state.entry_idx:
         return False
     entry_bar = i == state.entry_idx
@@ -164,15 +215,6 @@ def _close_slot_at_day(
     return True
 
 
-def _history_ended(bars: pd.DataFrame, day: pd.Timestamp) -> bool:
-    if bars.empty or not bars.index.is_monotonic_increasing:
-        return False
-    try:
-        return bool(day > bars.index[-1])
-    except TypeError:
-        return False
-
-
 def _close_at_last_bar(
     *,
     state: _SlotState,
@@ -209,43 +251,35 @@ def _close_at_last_bar(
     )
 
 
-def _close_ended_slot(
+def _close_delisted_slot(
     *,
     slot_id: int,
     state: _SlotState,
     bars: pd.DataFrame,
+    last_idx: int,
     day: pd.Timestamp,
     cfg: BacktestConfig,
     portfolio: Portfolio,
     slot_states: dict[int, _SlotState | None],
     fill_model: FillModel,
     warnings: list[str] | None = None,
-    calendar_sessions: pd.DatetimeIndex | None = None,
 ) -> bool:
-    if state.entry_idx >= len(bars):
+    if state.entry_idx >= len(bars) or last_idx < state.entry_idx:
         return False
-    if calendar_sessions is not None:
-        last_session = _session_day(bars.index[-1])
-        missing_sessions = len(calendar_sessions) - int(
-            calendar_sessions.searchsorted(last_session, side="right")
-        )
-        is_delisted = missing_sessions >= _DELISTING_MIN_MISSING_SESSIONS
-    else:
-        is_delisted = (day - bars.index[-1]) >= _DELISTING_MIN_CALENDAR_GAP
     if portfolio.get_position(state.ticker) is not None:
         _close_at_last_bar(
             state=state,
             bars=bars,
-            last_idx=len(bars) - 1,
+            last_idx=last_idx,
             cfg=cfg,
             portfolio=portfolio,
             fill_model=fill_model,
-            reason="delisted" if is_delisted else "eod",
-            exit_day=day if is_delisted else bars.index[-1],
-            haircut=float(cfg.delisting_haircut) if is_delisted else 0.0,
+            reason="delisted",
+            exit_day=day,
+            haircut=float(cfg.delisting_haircut),
         )
-        if is_delisted and warnings is not None:
-            last_label = _bar_label(bars.index[-1], cfg)
+        if warnings is not None:
+            last_label = _bar_label(bars.index[last_idx], cfg)
             exit_label = _bar_label(day, cfg)
             suffix = (
                 f" with {cfg.delisting_haircut:.2%} haircut"
@@ -253,8 +287,9 @@ def _close_ended_slot(
                 else ""
             )
             warnings.append(
-                f"{state.ticker}: history ended after {last_label}; closed as "
-                f"delisted on {exit_label}{suffix}"
+                f"{state.ticker}: history ended after {last_label}; assumed "
+                f"delisted on {exit_label}{suffix} after "
+                f"{_DELISTING_MIN_MISSING_SESSIONS} missing sessions"
             )
     slot_states[slot_id] = None
     return True
@@ -268,6 +303,7 @@ def _force_close_open_slots(
     portfolio: Portfolio,
     end_ts: pd.Timestamp,
     fill_model: FillModel,
+    exit_day: pd.Timestamp | None = None,
 ) -> None:
     for slot_id, state in list(slot_states.items()):
         if state is None:
@@ -278,6 +314,12 @@ def _force_close_open_slots(
         ]
         if tail.empty:
             continue
+        last_bar_ts = pd.Timestamp(tail.index[-1])
+        close_day = (
+            exit_day
+            if exit_day is not None and pd.Timestamp(exit_day) > last_bar_ts
+            else last_bar_ts
+        )
         _close_at_last_bar(
             state=state,
             bars=bars,
@@ -285,6 +327,7 @@ def _force_close_open_slots(
             cfg=cfg,
             portfolio=portfolio,
             fill_model=fill_model,
+            exit_day=close_day,
         )
         slot_states[slot_id] = None
 
@@ -346,7 +389,7 @@ def run_day_loop(
     source: CandidateSource,
 ) -> None:
     day_list = list(days)
-    calendar_sessions = pd.DatetimeIndex(sorted({_session_day(d) for d in day_list}))
+    calendar_sessions = calendar_sessions_for(day_list)
     for day in day_list:
         source.before_exits(day)
         freed = day_loop.process_exits_for_day(day, calendar_sessions=calendar_sessions)

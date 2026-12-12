@@ -11,7 +11,10 @@ import pandas as pd
 
 from screener.backtester.data import PriceFetcher, build_price_fetcher, tv_to_yf
 from screener.backtester.pine import PineError, evaluate, parse, required_lookback
-from screener.backtester.price_frames import apply_full_price_adjustment
+from screener.backtester.price_frames import (
+    apply_full_price_adjustment,
+    restore_cached_split_prices,
+)
 from screener.backtester.warmup import _warmup_days_for_interval
 from screener.ledger import ExitReason
 from screener.options.backtest import (
@@ -649,7 +652,7 @@ def run_options_position_backtest(
         frame = raw_prices.get(yf_sym, pd.DataFrame())
         if frame is not None and not frame.empty:
             if is_unadjusted_source:
-                frame = frame.copy()
+                frame = restore_cached_split_prices(frame).copy()
                 if "raw_close" not in frame.columns and "close" in frame.columns:
                     frame["raw_close"] = _reconstruct_raw_close(frame)
                 if "adj_close" in frame.columns:

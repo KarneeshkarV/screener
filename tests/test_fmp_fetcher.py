@@ -109,7 +109,9 @@ def test_fmp_fetcher_uses_api_key_and_normalizes_adjusted_prices(tmp_path):
         "volume",
         "adj_close",
         "dollar_volume",
+        "raw_close",
     ]
+    assert frame.raw_close.tolist() == [104, 108]
     assert frame.index.tolist() == [
         pd.Timestamp("2024-01-02"),
         pd.Timestamp("2024-01-03"),
@@ -462,7 +464,7 @@ def test_fmp_intraday_fetch_includes_whole_end_date(tmp_path):
 
 
 def test_fmp_intraday_cache_key_is_namespaced_per_interval():
-    assert data_module._fmp_cache_key("AAA", True) == "fmp_AAA__full_turnover_v3"
+    assert data_module._fmp_cache_key("AAA", True) == "fmp_AAA__full_turnover_v4"
     assert data_module._fmp_cache_key("AAA", False) == "fmp_AAA__raw_v3"
     assert (
         data_module._fmp_cache_key("AAA", True, "15m")

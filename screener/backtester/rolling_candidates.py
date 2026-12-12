@@ -73,7 +73,10 @@ def _sector_neutralize_scores(
     sectors = {
         col: sector_by_tv.get(col) or "UNKNOWN" for col in rank_score_mat.columns
     }
-    transposed = rank_score_mat.T
+    finite_scores = rank_score_mat.where(
+        np.isfinite(rank_score_mat.to_numpy(dtype=float))
+    )
+    transposed = finite_scores.T
     sector_codes = transposed.index.map(sectors)
     mu = transposed.groupby(sector_codes, sort=False).transform("mean")
     centered = transposed - mu
@@ -132,7 +135,7 @@ def _lagged_rolling_means(values: list[np.ndarray], window: int) -> list[np.ndar
         return []
     padded = np.full((max(len(v) for v in values), len(values)), np.nan)
     for column, v in enumerate(values):
-        padded[: len(v), column] = v
+        padded[: len(v), column] = np.where(np.isfinite(v), v, np.nan)
     rolled = (
         pd.DataFrame(padded, copy=False)
         .shift(1)
@@ -366,6 +369,19 @@ def _build_rolling_candidate_matrices(
     anchor_scores = (
         np.full(n_tickers, np.nan, dtype=float) if anchor_ts is not None else None
     )
+    session_ix: pd.DatetimeIndex | None = None
+    master_session_rank: np.ndarray | None = None
+    anchor_session_rank: int | None = None
+    if lagged_advs is not None and max_stale_sessions > 0:
+        session_ix = master_ix
+        for tv in valid_tickers:
+            session_ix = session_ix.union(pd.DatetimeIndex(bars_by_tv[tv].index))
+        session_ix = session_ix.sort_values()
+        master_session_rank = np.asarray(
+            session_ix.searchsorted(master_ix, side="right")
+        )
+        if anchor_ts is not None:
+            anchor_session_rank = int(session_ix.searchsorted(anchor_ts, side="right"))
     for column, tv in enumerate(valid_tickers):
         bars = bars_by_tv[tv]
         close = _float_values(bars["close"])
@@ -386,21 +402,41 @@ def _build_rolling_candidate_matrices(
         if lagged_advs is not None:
             lagged_adv = lagged_advs[column]
             assert dynamic_score_np is not None
-            still_listed = has_bar & np.asarray(master_ix <= bars.index.max())
-            if bar_age_np is not None:
-                age = bar_age_np[:, column]
-                still_listed |= has_bar & (age <= max_stale_sessions)
+            if max_stale_sessions > 0:
+                assert session_ix is not None and master_session_rank is not None
+                last_bar_stamps = bars.index.take(np.where(has_bar, pos, 0))
+                bar_session_rank = session_ix.searchsorted(
+                    last_bar_stamps, side="right"
+                )
+                still_listed = has_bar & (
+                    (master_session_rank - bar_session_rank) <= max_stale_sessions
+                )
+            else:
+                still_listed = (
+                    _exact_positions(bars.index, master_ix, master_ticks) >= 0
+                )
             dynamic_score_np[:, column] = np.where(
                 still_listed, lagged_adv[pos], np.nan
             )
-            if (
-                anchor_scores is not None
-                and anchor_ts is not None
-                and anchor_ts <= bars.index.max()
-            ):
+            if anchor_scores is not None and anchor_ts is not None:
                 anchor_pos = int(bars.index.searchsorted(anchor_ts, side="right")) - 1
                 if anchor_pos >= 0:
-                    anchor_scores[column] = lagged_adv[anchor_pos]
+                    if max_stale_sessions > 0:
+                        assert (
+                            session_ix is not None and anchor_session_rank is not None
+                        )
+                        anchor_bar_rank = int(
+                            session_ix.searchsorted(
+                                bars.index[anchor_pos], side="right"
+                            )
+                        )
+                        anchor_eligible = (
+                            anchor_session_rank - anchor_bar_rank
+                        ) <= max_stale_sessions
+                    else:
+                        anchor_eligible = bars.index[anchor_pos] == anchor_ts
+                    if anchor_eligible:
+                        anchor_scores[column] = lagged_adv[anchor_pos]
         if "rank_score" in bars.columns:
             any_score = True
             score = _float_values(bars["rank_score"])
@@ -466,7 +502,16 @@ def _build_rolling_candidate_matrices(
                     "sector: {preview}",
                 )
             )
-        sector_eligible = signal_mat & lookback_ok_mat
+        sector_eligible = (
+            signal_mat
+            & lookback_ok_mat
+            & pd.DataFrame(
+                np.isfinite(close_np) & np.isfinite(dollar_vol_np),
+                index=master_ix,
+                columns=valid_tickers,
+                copy=False,
+            )
+        )
         if filter_mat is not None:
             sector_eligible &= filter_mat
         rank_score_mat = _sector_neutralize_scores(
@@ -619,11 +664,12 @@ def _ranked_candidates_for_day(
     eligible = matrices.signal_np[row] & matrices.lookback_ok_np[row]
     if matrices.filter_np is not None:
         eligible = eligible & matrices.filter_np[row]
+    close = matrices.close_np[row]
     dollar_vol = matrices.dollar_vol_np[row]
-    eligible = eligible & ~np.isnan(dollar_vol)
+    eligible = eligible & np.isfinite(close) & np.isfinite(dollar_vol)
     if matrices.rank_score_np is not None:
         rank_score = matrices.rank_score_np[row]
-        eligible = eligible & ~np.isnan(rank_score)
+        eligible = eligible & np.isfinite(rank_score)
         setup_score = _setup_scores(rank_score, eligible)
         eligible = _apply_min_score(eligible, setup_score, matrices.min_score)
         _drop_excluded(eligible, matrices.col_by_ticker, exclude)

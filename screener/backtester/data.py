@@ -75,6 +75,7 @@ from screener.backtester.price_frames import (
 )
 from screener.backtester.price_frames import (
     OHLCV_COLUMNS,
+    restore_cached_split_prices,
     cache_merge_needs_full_download,
     drop_incomplete_bars,
     naive_normalized_index,
@@ -330,6 +331,15 @@ def _yfinance_rate_limit_log() -> Iterator[_YfinanceRateLimitLog]:
         logger.setLevel(level)
 
 
+def _yahoo_window(
+    ticker: str, frame: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp
+) -> pd.DataFrame:
+    """Undo Yahoo splits for Indian whole-share orders before clipping events."""
+    if ticker.endswith((".NS", ".BO")):
+        frame = restore_cached_split_prices(frame)
+    return _range_slice(frame, start, end)
+
+
 class YFinancePriceFetcher:
     def __init__(
         self,
@@ -440,10 +450,15 @@ class YFinancePriceFetcher:
     ) -> dict[str, pd.DataFrame]:
         tickers = [t for t in tickers if t]
         results, rescaled = self._fetch_pass(tickers, start, end, frozenset())
-        if not rescaled:
-            return results
-        refetched, _ = self._fetch_pass(sorted(rescaled), start, end, rescaled)
-        results.update(refetched)
+        if rescaled:
+            refetched, _ = self._fetch_pass(sorted(rescaled), start, end, rescaled)
+            results.update(refetched)
+        if self.interval == "1d":
+            from screener.backtester.nse_prices import apply_nse_exchange_prices
+
+            apply_nse_exchange_prices(
+                results, self.cache_dir.parent / "india_pit" / "bhav.parquet"
+            )
         return results
 
     def _fetch_pass(
@@ -536,7 +551,7 @@ class YFinancePriceFetcher:
                         "extend", ticker, cached.index[max(0, len(cached) - 5)], end_ts
                     )
                 else:
-                    results[ticker] = _range_slice(cached, start_ts, end_ts)
+                    results[ticker] = _yahoo_window(ticker, cached, start_ts, end_ts)
                 continue
 
             fetch_start, fetch_end = start_ts, end_ts
@@ -558,7 +573,7 @@ class YFinancePriceFetcher:
                 cache_key, fetch_start, fetch_end, self.cache_dir
             ):
                 results[ticker] = (
-                    _range_slice(cached, start_ts, end_ts)
+                    _yahoo_window(ticker, cached, start_ts, end_ts)
                     if cached is not None and not cached.empty
                     else _empty_ohlcv_frame()
                 )
@@ -592,6 +607,12 @@ class YFinancePriceFetcher:
             download_end = fetch_end + pd.Timedelta(days=1)
             if self.interval != "1d":
                 download_end = fetch_end.normalize() + pd.Timedelta(days=1)
+            elif any(name.endswith((".NS", ".BO")) for name in batch):
+                # Yahoo rebases even old windows for splits after their end.
+                # Fetch the events, but never return later bars to the engine.
+                download_end = max(
+                    download_end, pd.Timestamp(date.today()) + pd.Timedelta(days=1)
+                )
             download_kwargs = dict(
                 start=fetch_start,
                 # yfinance treats ``end`` as exclusive for both daily and
@@ -814,7 +835,7 @@ class YFinancePriceFetcher:
                 _save_cache(cache_key, merged, self.cache_dir)
                 if not norm.empty:
                     _record_scale_verified(cache_key, self.cache_dir)
-            results[ticker] = _range_slice(merged, start_ts, end_ts)
+            results[ticker] = _yahoo_window(ticker, merged, start_ts, end_ts)
         if leftover:
             raise _strict_refresh_stale_data_error(
                 leftover,
@@ -836,6 +857,8 @@ _FMP_INTRADAY_INTERVALS = {
 
 def _fmp_cache_key(ticker: str, auto_adjust: bool, interval: str = "1d") -> str:
     base = ticker if interval == "1d" else f"{ticker}__{interval}"
+    if auto_adjust and interval == "1d":
+        return f"fmp_{base}__full_turnover_v4"
     return f"fmp_{base}__full_turnover_v3" if auto_adjust else f"fmp_{base}__raw_v3"
 
 
@@ -889,13 +912,14 @@ def _normalize_fmp_historical(
     if "close" in out.columns and "volume" in out.columns:
         out["dollar_volume"] = out["close"] * out["volume"]
     if auto_adjust and "adj_close" in out.columns and "close" in out.columns:
+        out["raw_close"] = out["close"].astype(float)
         factor = out["adj_close"] / out["close"].replace(0, pd.NA)
         for col in ["open", "high", "low", "close"]:
             if col in out.columns:
                 out[col] = out[col] * factor
     keep_cols = [
         col
-        for col in [*OHLCV_COLUMNS, "adj_close", "dollar_volume"]
+        for col in [*OHLCV_COLUMNS, "adj_close", "dollar_volume", "raw_close"]
         if col in out.columns
     ]
     out = drop_incomplete_bars(out[keep_cols])

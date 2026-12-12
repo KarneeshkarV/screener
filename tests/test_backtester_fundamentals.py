@@ -69,7 +69,7 @@ def _sample_payload() -> dict[str, object]:
                 "acceptedDate": "2024-02-05 16:30:00",
                 "priceEarningsRatio": 20.0,
                 "priceToBookRatio": 3.0,
-                "returnOnEquity": 0.18,
+                "returnOnEquityTTM": 0.18,
                 "debtEquityRatio": 0.4,
             }
         ],
