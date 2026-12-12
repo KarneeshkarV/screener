@@ -285,6 +285,8 @@ def test_split_back_adjusts_prices_and_volume():
         sessions, [_action(sessions, 2, ActionTerms(split=2.0))], {}
     )
     np.testing.assert_allclose(out["close"], [50, 51, 51, 52])
+    np.testing.assert_allclose(out["raw_close"], [100, 102, 51, 52])
+    np.testing.assert_allclose(out["raw_split_factor"], [2, 2, 1, 1])
     np.testing.assert_allclose(out["volume"], [200, 200, 100, 100])
     np.testing.assert_allclose(out["adj_close"], out["close"])
     np.testing.assert_allclose(out["dollar_volume"], sessions["value"])

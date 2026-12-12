@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime
-from math import floor
+from math import floor, ulp
 from typing import Any, Union, cast
 
 import numpy as np
@@ -321,7 +321,7 @@ class Portfolio:
         )
         if scale != 1.0:
             return float(floor((shares / scale) * fraction + 1e-9)) * scale
-        return float(floor(quantity))
+        return float(floor(quantity + 8.0 * ulp(quantity))) if quantity > 0.0 else 0.0
 
     def partial_close(
         self,
@@ -330,6 +330,8 @@ class Portfolio:
         exit_price: float,
         reason: ExitReason,
         fraction: float,
+        *,
+        share_scale: float | None = None,
     ) -> Trade:
         if not 0.0 < fraction <= 1.0:
             raise ValueError(f"fraction must be in (0, 1]; got {fraction}")
@@ -344,11 +346,25 @@ class Portfolio:
         if key is None:
             raise KeyError(f"No open position for {ticker}")
         position = self._open[key]
+        effective_scale = (
+            float(share_scale)
+            if share_scale is not None
+            and np.isfinite(share_scale)
+            and share_scale > 0.0
+            else position.share_scale
+        )
         close_shares = self.partial_exit_shares(
-            position.shares, fraction, share_scale=position.share_scale
+            position.shares, fraction, share_scale=effective_scale
         )
         if close_shares <= 0:
             raise ValueError("partial exit is smaller than one whole share")
+        if close_shares >= position.shares:
+            return self.close(
+                ticker,
+                exit_date,
+                exit_price,
+                reason,
+            )
         fraction = close_shares / position.shares
         remaining_shares = position.shares - close_shares
         pro_rata_cost = position.slot_capital * fraction
@@ -383,6 +399,7 @@ class Portfolio:
         position.shares = remaining_shares
         position.slot_capital = remaining_cost
         position.dividend_income = remaining_div
+        position.share_scale = effective_scale
         return trade
 
     def open_tickers(self) -> list[str]:

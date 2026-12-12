@@ -439,7 +439,7 @@ def test_historical_single_post_signal_bar_skips_final_bar_moc():
 def test_delisted_ticker_fills_moc_causally_then_exits_delisted_and_frees_slot(engine):
     frames = {
         "DELIST": bars(2, volume=20_000),
-        "ALIVE": bars(5, volume=10_000),
+        "ALIVE": bars(7, volume=10_000),
     }
     result = run_engine(
         engine,
@@ -458,17 +458,17 @@ def test_delisted_ticker_fills_moc_causally_then_exits_delisted_and_frees_slot(e
     ]
     delist_trade, alive_trade = result.trades
     assert delist_trade.entry_date == date(2024, 1, 2)
-    assert delist_trade.exit_date == date(2024, 1, 3)
-    assert alive_trade.signal_date == date(2024, 1, 3)
-    assert alive_trade.entry_date == date(2024, 1, 4)
-    assert alive_trade.exit_date == date(2024, 1, 5)
+    assert delist_trade.exit_date == date(2024, 1, 5)
+    assert alive_trade.signal_date == date(2024, 1, 5)
+    assert alive_trade.entry_date == date(2024, 1, 8)
+    assert alive_trade.exit_date == date(2024, 1, 9)
 
 
 def test_rolling_delisted_ticker_frees_moc_slot_after_disappearance():
     delist = bars(2, volume=20_000)
     delist["sig"] = [1.0, 0.0]
-    alive = bars(5, volume=10_000)
-    alive["sig"] = [1.0, 1.0, 1.0, 1.0, 1.0]
+    alive = bars(7, volume=10_000)
+    alive["sig"] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
     result = run_engine(
         "rolling",
         {"DELIST": delist, "ALIVE": alive},
@@ -484,10 +484,10 @@ def test_rolling_delisted_ticker_frees_moc_slot_after_disappearance():
         ("ALIVE", "eod"),
     ]
     assert result.trades[0].entry_date == date(2024, 1, 2)
-    assert result.trades[0].exit_date == date(2024, 1, 3)
-    assert result.trades[1].signal_date == date(2024, 1, 3)
-    assert result.trades[1].entry_date == date(2024, 1, 4)
-    assert result.trades[1].exit_date == date(2024, 1, 5)
+    assert result.trades[0].exit_date == date(2024, 1, 5)
+    assert result.trades[1].signal_date == date(2024, 1, 5)
+    assert result.trades[1].entry_date == date(2024, 1, 8)
+    assert result.trades[1].exit_date == date(2024, 1, 9)
 
 
 def test_rolling_reinvested_equal_slot_queueing_uses_constant_cash_ceiling():

@@ -221,7 +221,10 @@ def test_optimize_validate_reads_an_intraday_ledger(tmp_path):
     assert "Monte Carlo Validation" in res.output
 
 
-def test_monte_carlo_groups_partial_exit_tranches_into_single_position():
+def test_monte_carlo_groups_partial_exit_tranches_into_single_position(tmp_path):
+    from screener.backtester.display import trades_dataframe
+    from screener.backtester.optimization.cli import _load_trades
+
     tranche_1 = Trade(
         ticker="AAA",
         rank=1,
@@ -286,6 +289,13 @@ def test_monte_carlo_groups_partial_exit_tranches_into_single_position():
     assert two_pos.return_p95 == pytest.approx(1.04**2 - 1.0)
     assert two_pos.return_p05 == pytest.approx(0.90**2 - 1.0)
     assert two_pos.return_p05 < two_pos.return_p95
+
+    ledger = BacktestResult.model_construct(trades=[tranche_1, tranche_2, second_lot])
+    path = tmp_path / "trades.csv"
+    trades_dataframe(ledger).to_csv(path, index=False)
+    loaded = _load_trades(path)
+    assert [trade.open_seq for trade in loaded] == [1, 1, 2]
+    assert simulate_monte_carlo(loaded, iterations=500, seed=7, slot_count=1) == two_pos
 
 
 def test_monte_carlo_includes_dividend_income_from_total_pnl():

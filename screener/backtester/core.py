@@ -13,7 +13,12 @@ from screener.backtester.costs import corwin_schultz_half_spread
 from screener.backtester.data import PriceFetcher, close_series_from_panel
 from screener.backtester.fills import (
     FillModel,
+    _at_or_above_level,
+    _at_or_below_level,
+    _nominal_price_ratio,
     _resolve_entry_fill,
+    _scaled_price_level,
+    _volume_price_ratio,
     is_limit_opening_fill,
 )
 from screener.backtester.models import BacktestConfig
@@ -133,6 +138,7 @@ class _FrameCache:
     session_labels: np.ndarray | None = None
     sizing_series: dict[tuple[str, int], np.ndarray] = field(default_factory=dict)
     raw_close_arr: np.ndarray | None = None
+    dollar_volume_arr: np.ndarray | None = None
 
 
 def _build_frame_cache(bars: pd.DataFrame) -> _FrameCache:
@@ -172,6 +178,11 @@ def _build_frame_cache(bars: pd.DataFrame) -> _FrameCache:
         raw_close_arr=(
             bars["raw_close"].to_numpy(dtype=float)
             if "raw_close" in bars.columns
+            else None
+        ),
+        dollar_volume_arr=(
+            bars["dollar_volume"].to_numpy(dtype=float)
+            if "dollar_volume" in bars.columns
             else None
         ),
     )
@@ -590,12 +601,17 @@ def _make_slot_state(
             exit_signal_values = np.asarray(exit_signal.to_numpy(), dtype=bool)
             if caches is not None:
                 caches.exit_signal_values[ticker] = exit_signal_values
-    stop_ref = entry_ref * (1.0 - cfg.stop_loss) if cfg.stop_loss else None
+    stop_ref = _stop_level(entry_ref, cfg.stop_loss) if cfg.stop_loss else None
     target_ref = _target_level(entry_fill, cfg.take_profit) if cfg.take_profit else None
     partial_targets = tuple(
         _target_level(entry_fill, pct) for pct, _frac in cfg.partial_exits
     )
     partial_fractions = tuple(frac for _pct, frac in cfg.partial_exits)
+    exit_adv_shares = (
+        adv_shares * _volume_price_ratio(bars, liq_idx, frame_cache)
+        if fills.needs_liquidity_inputs and adv_shares > 0.0
+        else adv_shares
+    )
     return (
         _SlotState(
             ticker=ticker,
@@ -609,7 +625,7 @@ def _make_slot_state(
             hold_limit_idx=entry_idx + cfg.hold,
             peak=entry_ref,
             exit_signal=exit_signal,
-            adv_shares=adv_shares,
+            adv_shares=exit_adv_shares,
             sigma_daily=sigma_daily,
             half_spread=half_spread,
             partial_targets=partial_targets,
@@ -683,11 +699,21 @@ def refresh_exit_liquidity(
         return
     prior = i - 1
     if state.frame_cache is not None:
-        state.adv_shares, state.sigma_daily = _cached_trailing_liquidity(
+        raw_adv, state.sigma_daily = _cached_trailing_liquidity(
             state.frame_cache, bars, prior
         )
     else:
-        state.adv_shares, state.sigma_daily = _trailing_liquidity(bars, prior)
+        raw_adv, state.sigma_daily = _trailing_liquidity(bars, prior)
+    if raw_adv > 0.0:
+        ratio_idx = prior if prior >= 0 else i
+        volume_ratio = (
+            _volume_price_ratio(bars, ratio_idx, state.frame_cache)
+            if 0 <= ratio_idx < len(bars)
+            else 1.0
+        )
+        state.adv_shares = raw_adv * volume_ratio
+    else:
+        state.adv_shares = raw_adv
     if prior >= 0:
         state.half_spread = _half_spread_at_signal(bars, prior, cfg, state.frame_cache)
 
@@ -703,16 +729,13 @@ def _exit_expr_due(state: _SlotState, i: int) -> bool:
 
 
 def _target_level(entry_fill: float, pct: float) -> float:
-    """Profit-target price for a fractional gain over the entry fill.
+    """Profit-target price for a fractional gain over the entry fill."""
+    return _scaled_price_level(entry_fill, pct)
 
-    ``100 * (1 + 0.10)`` is ``110.00000000000001`` in binary floating point,
-    so a bar whose high printed exactly 110 never reached its own 10% target.
-    The level snaps to its 10-decimal value only when the two differ by
-    representation error (a few ulp), so no real level moves.
-    """
-    level = entry_fill * (1.0 + pct)
-    snapped = round(level, 10)
-    return snapped if abs(snapped - level) <= 4 * math.ulp(level) else level
+
+def _stop_level(reference: float, pct: float) -> float:
+    """Stop or trailing-stop price for a fractional drawdown from reference."""
+    return _scaled_price_level(reference, -pct)
 
 
 def _fire_partial_exits_at_bar(
@@ -746,7 +769,7 @@ def _fire_partial_exits_at_bar(
     for target_price, tier_idx in state.target_levels:
         if tier_idx >= 0 and state.partial_fired[tier_idx]:
             continue
-        if reach < target_price:
+        if not _at_or_above_level(reach, target_price):
             break
         pos = portfolio.get_position(state.ticker)
         if pos is None:
@@ -765,10 +788,13 @@ def _fire_partial_exits_at_bar(
             )
             portfolio.close(state.ticker, bar_date, fill, "target")
             break
+        exit_share_scale = _nominal_price_ratio(
+            bars, i, frame_cache, default=pos.share_scale
+        )
         close_shares = portfolio.partial_exit_shares(
             pos.shares,
             state.partial_fractions[tier_idx],
-            share_scale=pos.share_scale,
+            share_scale=exit_share_scale,
         )
         if close_shares <= 0:
             continue
@@ -787,6 +813,7 @@ def _fire_partial_exits_at_bar(
             exit_price=fill,
             reason="target",
             fraction=state.partial_fractions[tier_idx],
+            share_scale=exit_share_scale,
         )
         state.partial_fired[tier_idx] = True
         if state.stop_ref is None or state.stop_ref < state.entry_fill:
@@ -817,12 +844,16 @@ def _check_exit_at_bar(
         low = float(bar["low"])
         close = float(bar["close"])
 
-    trail_ref = state.peak * (1.0 - cfg.trailing_stop) if cfg.trailing_stop else None
-    stop_hit = state.stop_ref is not None and low <= state.stop_ref
-    target_hit = (
-        targets_allowed and state.target_ref is not None and high >= state.target_ref
+    trail_ref = (
+        _stop_level(state.peak, cfg.trailing_stop) if cfg.trailing_stop else None
     )
-    trail_hit = trail_ref is not None and low <= trail_ref
+    stop_hit = state.stop_ref is not None and _at_or_below_level(low, state.stop_ref)
+    target_hit = (
+        targets_allowed
+        and state.target_ref is not None
+        and _at_or_above_level(high, state.target_ref)
+    )
+    trail_hit = trail_ref is not None and _at_or_below_level(low, trail_ref)
 
     def _sell(
         reason: ExitReason, level: float | None = None, *, at_open: bool = False
@@ -845,7 +876,10 @@ def _check_exit_at_bar(
         if _exit_expr_due(state, i):
             return _sell("exit_expr", at_open=True), "exit_expr"
         if trail_hit and (
-            not stop_hit or cast(float, trail_ref) > cast(float, state.stop_ref)
+            not stop_hit
+            or not _at_or_below_level(
+                cast(float, trail_ref), cast(float, state.stop_ref)
+            )
         ):
             return _sell("trail", trail_ref), "trail"
         if stop_hit:
@@ -945,6 +979,13 @@ def prepare_strategy_bars(
         resolve_strategy_spec,
     )
 
+    if market == "india":
+        from screener.backtester.price_frames import restore_cached_split_prices
+
+        bars_by_tv = {
+            ticker: restore_cached_split_prices(bars)
+            for ticker, bars in bars_by_tv.items()
+        }
     try:
         spec = (
             resolve_strategy_spec(strategy) if isinstance(strategy, str) else strategy

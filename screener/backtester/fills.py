@@ -30,8 +30,55 @@ class EntryQuote:
     nominal_ratio: float = 1.0
 
 
+def _scaled_price_level(reference: float, delta: float) -> float:
+    """Compute ``reference * (1 + delta)`` snapped past binary rounding noise.
+
+    Binary floating point turns exact decimal levels like ``100 * 1.10`` into
+    ``110.00000000000001``, ``50.4 * 0.95`` into ``47.879999999999995``, or
+    ``50.2 * 0.90`` into ``45.18000000000001``. Snapping to 12 significant
+    digits only when the difference is within a few ulp removes representation
+    noise across all price scales without moving any real level.
+    """
+    level = reference * (1.0 + delta)
+    if not math.isfinite(level) or level == 0.0:
+        return level
+    snapped = float(f"{level:.12g}")
+    return snapped if abs(snapped - level) <= 4 * math.ulp(level) else level
+
+
+def _level_tolerance(price: float, level: float) -> float:
+    scale = max(abs(price), abs(level))
+    if not math.isfinite(scale) or scale == 0.0:
+        return 0.0
+    return 4.0 * math.ulp(scale)
+
+
+def _at_or_below_level(price: float, level: float) -> bool:
+    return (
+        math.isfinite(price)
+        and math.isfinite(level)
+        and price <= level + _level_tolerance(price, level)
+    )
+
+
+def _strictly_below_level(price: float, level: float) -> bool:
+    return (
+        math.isfinite(price)
+        and math.isfinite(level)
+        and price < level - _level_tolerance(price, level)
+    )
+
+
+def _at_or_above_level(price: float, level: float) -> bool:
+    return (
+        math.isfinite(price)
+        and math.isfinite(level)
+        and price >= level - _level_tolerance(price, level)
+    )
+
+
 def _limit_price_from_close(signal_close: float, cfg: BacktestConfig) -> float:
-    return signal_close * (1.0 - bps_fraction(cfg.entry_limit_bps or 0.0))
+    return _scaled_price_level(signal_close, -bps_fraction(cfg.entry_limit_bps or 0.0))
 
 
 def signal_reference_price(signal_close: float, cfg: BacktestConfig) -> float:
@@ -164,8 +211,8 @@ def is_limit_opening_fill(
     if not np.isfinite(bar_open):
         return False
     if cfg.limit_fill_mode == "trade_through":
-        return bar_open < limit_price
-    return bar_open <= limit_price
+        return _strictly_below_level(bar_open, limit_price)
+    return _at_or_below_level(bar_open, limit_price)
 
 
 def _limit_bar_triggers(
@@ -178,9 +225,13 @@ def _limit_bar_triggers(
         return False
     if mode == "trade_through":
         return bool(
-            (np.isfinite(bar_open) and bar_open < limit_price) or low < limit_price
+            _strictly_below_level(bar_open, limit_price)
+            or _strictly_below_level(low, limit_price)
         )
-    return bool(low <= limit_price)
+    return bool(
+        _at_or_below_level(low, limit_price)
+        or _at_or_below_level(bar_open, limit_price)
+    )
 
 
 def _resolve_entry_fill(
@@ -274,25 +325,27 @@ def _nominal_price_ratio(
     bars: pd.DataFrame,
     bar_idx: int,
     arrays: PriceArrays | None = None,
+    *,
+    default: float = 1.0,
 ) -> float:
     if arrays is not None:
         raw_arr = arrays.raw_close_arr
         if raw_arr is None:
-            return 1.0
+            return default
         raw_close = float(raw_arr[bar_idx])
         adj_close = float(arrays.close_arr[bar_idx])
     elif "raw_close" in bars.columns:
         raw_close = float(bars["raw_close"].iloc[bar_idx])
         adj_close = float(bars["close"].iloc[bar_idx])
     else:
-        return 1.0
+        return default
     if (
         not np.isfinite(raw_close)
         or raw_close <= 0.0
         or not np.isfinite(adj_close)
         or adj_close <= 0.0
     ):
-        return 1.0
+        return default
     return raw_close / adj_close
 
 
@@ -309,11 +362,40 @@ def _volume_price_ratio(
     if not np.isfinite(adj_close) or adj_close <= 0.0:
         return 1.0
     if "dollar_volume" in bars.columns and "volume" in bars.columns:
-        dv = float(bars["dollar_volume"].iloc[bar_idx])
-        vol = float(bars["volume"].iloc[bar_idx])
-        if np.isfinite(dv) and dv > 0.0 and np.isfinite(vol) and vol > 0.0:
-            return (dv / vol) / adj_close
-    if "stock_splits" not in bars.columns:
+        dv_arr = (
+            getattr(arrays, "dollar_volume_arr", None) if arrays is not None else None
+        )
+        vol_arr = getattr(arrays, "volume_arr", None) if arrays is not None else None
+        for idx in range(bar_idx, max(-1, bar_idx - 21), -1):
+            close_i = (
+                float(arrays.close_arr[idx])
+                if arrays is not None
+                else float(bars["close"].iloc[idx])
+            )
+            dv = (
+                float(dv_arr[idx])
+                if dv_arr is not None
+                else float(bars["dollar_volume"].iloc[idx])
+            )
+            vol = (
+                float(vol_arr[idx])
+                if vol_arr is not None
+                else float(bars["volume"].iloc[idx])
+            )
+            if (
+                np.isfinite(close_i)
+                and close_i > 0.0
+                and np.isfinite(dv)
+                and dv > 0.0
+                and np.isfinite(vol)
+                and vol > 0.0
+            ):
+                return (dv / vol) / close_i
+    if not (
+        "stock_splits" in bars.columns
+        or "split_factor" in bars.columns
+        or "raw_split_factor" in bars.columns
+    ):
         return _nominal_price_ratio(bars, bar_idx, arrays)
     return 1.0
 
@@ -417,28 +499,42 @@ class FillModel:
             budget = self.cfg.initial_capital / max(self.cfg.top, 1)
         whole_shares = self.cfg.market.lower() == "india"
         nominal_ratio = _nominal_price_ratio(bars, entry_idx, arrays)
-        volume_ratio = (
+        needs_vol_ratio = (
+            self.needs_liquidity_inputs or self.cfg.max_volume_participation is not None
+        )
+        adv_ratio_idx = entry_idx - 1 if entry_idx > 0 else entry_idx
+        adv_volume_ratio = (
+            _volume_price_ratio(bars, adv_ratio_idx, arrays) if needs_vol_ratio else 1.0
+        )
+        bar_volume_ratio = (
             _volume_price_ratio(bars, entry_idx, arrays)
-            if self.needs_liquidity_inputs
-            else 1.0
+            if (
+                self.cfg.max_volume_participation is not None
+                and self.cfg.entry_order_type == "moc"
+            )
+            else adv_volume_ratio
         )
 
         def _cap_participation(
-            qty: float, *, floor_whole: bool
+            qty: float,
+            *,
+            share_scale: float = 1.0,
+            floor_whole: bool,
         ) -> tuple[float, str | None]:
             if self.cfg.max_volume_participation is None:
                 return qty, None
+            vol_ratio = adv_volume_ratio
             if self.cfg.entry_order_type == "moc":
                 bar_vol = _bar_volume(bars, entry_idx, arrays)
-                vol_basis = (
-                    bar_vol
-                    if bar_vol is not None
-                    else (
+                if bar_vol is not None:
+                    vol_basis: float | None = bar_vol
+                    vol_ratio = bar_volume_ratio
+                else:
+                    vol_basis = (
                         adv_shares
                         if adv_shares > 0.0
                         else _causal_trailing_adv(bars, entry_idx, arrays)
                     )
-                )
             else:
                 vol_basis = (
                     adv_shares
@@ -447,9 +543,11 @@ class FillModel:
                 )
             if vol_basis is None:
                 return qty, None
-            cap = self.cfg.max_volume_participation * vol_basis
+            cap = (
+                self.cfg.max_volume_participation * vol_basis * vol_ratio
+            ) / share_scale
             if floor_whole:
-                cap = float(math.floor(cap))
+                cap = float(math.floor(cap + 8.0 * math.ulp(cap))) if cap > 0.0 else 0.0
             capped = min(qty, max(cap, 0.0))
             if qty > 0.0 and capped <= 0.0:
                 return capped, "volume participation cap allows 0 shares"
@@ -463,9 +561,9 @@ class FillModel:
                 whole_shares=True,
             )
             nominal_shares, participation_warning = _cap_participation(
-                nominal_shares, floor_whole=True
+                nominal_shares, share_scale=nominal_ratio, floor_whole=True
             )
-            slip_shares = (nominal_shares * nominal_ratio) / volume_ratio
+            slip_shares = (nominal_shares * nominal_ratio) / adv_volume_ratio
             fill = self._apply_slip(
                 entry_ref,
                 "buy",
@@ -513,12 +611,12 @@ class FillModel:
             whole_shares=whole_shares,
         )
         shares, participation_warning = _cap_participation(
-            shares, floor_whole=whole_shares
+            shares, share_scale=1.0, floor_whole=whole_shares
         )
         fill = self._apply_slip(
             entry_ref,
             "buy",
-            shares=shares / volume_ratio,
+            shares=shares / adv_volume_ratio,
             adv_shares=adv_shares,
             sigma_daily=sigma_daily,
             half_spread=half_spread,

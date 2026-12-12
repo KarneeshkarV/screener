@@ -178,7 +178,11 @@ def test_fmp_fields_follow_each_section_publication_date():
             }
         ],
         "ratios": [
-            {"date": "2023-12-31", "acceptedDate": "2024-02-25", "returnOnEquity": 0.18}
+            {
+                "date": "2023-12-31",
+                "acceptedDate": "2024-02-25",
+                "returnOnEquityTTM": 0.18,
+            }
         ],
         "key_metrics": [
             {"date": "2023-12-31", "acceptedDate": "2024-03-01", "peRatioTTM": 19}
@@ -254,7 +258,7 @@ def test_fmp_undated_sections_are_not_published_with_income_alone():
         "income": [
             {"date": "2023-12-31", "acceptedDate": "2024-02-05", "revenue": 100}
         ],
-        "ratios": [{"date": "2023-12-31", "returnOnEquity": 0.18}],
+        "ratios": [{"date": "2023-12-31", "returnOnEquityTTM": 0.18}],
     }
     frame = fundamentals._normalize_fmp_payload(
         payload, fields=("roe_ttm",), lag_days=1
@@ -268,7 +272,7 @@ def test_fmp_undated_sections_wait_for_both_period_statements():
             {"date": "2023-12-31", "acceptedDate": "2024-02-05", "revenue": 100}
         ],
         "balance": [{"date": "2023-12-31", "acceptedDate": "2024-02-20"}],
-        "ratios": [{"date": "2023-12-31", "returnOnEquity": 0.18}],
+        "ratios": [{"date": "2023-12-31", "returnOnEquityTTM": 0.18}],
         "key_metrics": [{"date": "2023-12-31", "peRatioTTM": 19}],
         "enterprise_values": [
             {"date": "2023-12-31", "marketCapitalization": 1000000},
@@ -301,7 +305,7 @@ def test_fmp_placeholder_filing_stamp_uses_estimated_period_end_lag():
                 "totalDebtToEquity": 0.4,
             }
         ],
-        "ratios": [{"date": "2024-03-31", "returnOnEquity": 0.18}],
+        "ratios": [{"date": "2024-03-31", "returnOnEquityTTM": 0.18}],
     }
     frame = fundamentals._normalize_fmp_payload(
         payload, fields=("roe_ttm", "debt_to_equity"), lag_days=1

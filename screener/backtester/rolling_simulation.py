@@ -22,6 +22,7 @@ from screener.backtester.data import PriceFetcher
 from screener.backtester.day_loop import (
     FreedSlot,
     _force_close_open_slots,
+    calendar_sessions_for,
     run_day_loop,
 )
 from screener.backtester.fills import FillModel, signal_reference_price
@@ -133,7 +134,7 @@ def _mark_rank_exits(
     warnings.extend(day_warnings)
     top = {str(row["ticker"]) for row in rows}
     for state in slot_states.values():
-        if state is not None:
+        if state is not None and not state.rank_exit:
             state.rank_exit = (
                 state.ticker not in top
                 and pd.Timestamp(state.signal_date) < prev_day
@@ -176,6 +177,9 @@ class _DailyRankingSource:
         self._last_day: pd.Timestamp | None = (
             pd.Timestamp(master_dates[-1]) if master_dates else None
         )
+        self._calendar_sessions: pd.DatetimeIndex | None = (
+            calendar_sessions_for(master_dates) if master_dates else None
+        )
         self.pending_entry_orders: dict[int, PendingEntryOrder] = {}
         self._warned_exit_failures: set[str] = set()
         exit_signal_values = {
@@ -205,6 +209,7 @@ class _DailyRankingSource:
             exit_ast=self.exit_ast,
             warnings=self.warnings,
             is_final_bar=bool(self._last_day is not None and day >= self._last_day),
+            calendar_sessions=self._calendar_sessions,
         )
         for order in filled:
             if self.cfg.entry_order_type != "limit":
@@ -576,6 +581,7 @@ def run_prepared_rolling_backtest(
         portfolio=book.portfolio,
         end_ts=prepared.end_ts,
         fill_model=book.fill_model,
+        exit_day=prepared.master_dates[-1] if prepared.master_dates else None,
     )
 
     return _assemble_results(

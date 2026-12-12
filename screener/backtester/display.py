@@ -170,7 +170,7 @@ def print_backtest(
         console.print(_ledger_table(result))
 
 
-_SERIALIZED_EQUITY_TRADE_COLUMNS = [
+_LEGACY_EMPTY_EQUITY_TRADE_COLUMNS = [
     "ticker",
     "rank",
     "signal_date",
@@ -184,13 +184,18 @@ _SERIALIZED_EQUITY_TRADE_COLUMNS = [
     "exit_value",
     "pnl",
     "return_pct",
+]
+
+_SERIALIZED_EQUITY_TRADE_COLUMNS = [
+    *_LEGACY_EMPTY_EQUITY_TRADE_COLUMNS,
     "dividend_income",
+    "open_seq",
 ]
 
 
 def trades_dataframe(result: BacktestResult) -> pd.DataFrame:
     if not result.trades:
-        return pd.DataFrame(columns=_SERIALIZED_EQUITY_TRADE_COLUMNS[:-1])
+        return pd.DataFrame(columns=_LEGACY_EMPTY_EQUITY_TRADE_COLUMNS)
     rows = [
         trade.model_dump()
         for trade in sorted(result.trades, key=lambda item: item.rank)

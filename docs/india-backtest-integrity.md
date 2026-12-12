@@ -54,6 +54,27 @@ Factor reports add a Bartlett Newey-West mean t-statistic with horizon-based lag
 The classical iid statistic remains available for comparison.
 Factor reports still use a fixed universe and close-to-close labels.
 
+## Trade-date prices and missing sessions
+
+For daily Yahoo data, the backtester uses matching NSE EQ prices from `~/.screener/india_pit/bhav.parquet` when available.
+It keeps the adjusted close series and converts the exchange open, high and low to the same scale.
+The ratio `raw_close / close` converts adjusted prices to rupees per exchange share.
+Divide ledger shares by this ratio on the fill date to check the whole-share count.
+Use the ratio on the partial sale date, not the entry date.
+
+Without a matching exchange print, Indian Yahoo data uses the split events available before the fetched history is clipped to the test window.
+The fallback can miss bonuses, demergers or events outside a cached history.
+For reproducible comparisons, keep the exchange archive and provider cache with the run inputs.
+Regenerate older `india_pit/prices` files to include the nominal close.
+Option expiry uses the nominal close for intrinsic value when settlement and chain spot prices are absent.
+
+Both equity engines count distinct market sessions, including benchmark sessions with no stock bars.
+After three completed missing sessions, pending entries expire and holdings close at the last mark less the configured delisting haircut.
+A gap can be a suspension or a data error, not a confirmed delisting.
+A later resumption does not cancel this assumption retroactively.
+If the run ends earlier, terminal liquidation uses the last mark on the final simulation date, without a delisting haircut.
+A zero-volume bar is an observation, not a fill opportunity.
+
 ## Fixed-data replay
 
 Three previously reviewed configurations were rerun without downloads or parameter selection, from 2022-09-01 through 2026-09-01.
@@ -94,9 +115,9 @@ Full replay files are retained locally under `reports/india_integrity_fix_2026-0
 | Circuit limits and blocked exits | Remains open | Security-level bands, tradability data, partial-fill and queue assumptions |
 | Stale exit impact inputs | Fixed | Calibrate impact against actual orders |
 | Same-close expression exits | Fixed for Indian daily runs | Other intervals require separate order-timing rules |
-| Stale marks and assumed tail liquidation | Remains open | Suspension, delisting, and recovery-value policy |
+| Stale marks and assumed tail liquidation | Three elapsed sessions, no future resumption test | Actual suspension, delisting and recovery data |
 | Misleading dollar-turnover label in India | CLI identifies market currency and INR | Calibrate order participation to intended capital |
-| Adjusted prices used for execution | Existing modes retained | Separate raw execution and total-return signal data with corporate actions |
+| Adjusted prices used for execution | Daily NSE prices when available; Indian share sizing uses nominal prices | Full historical exchange and corporate-action coverage |
 | Long holds in short walk-forward folds | Calendar and weekday-fit warnings added | Choose adequate windows or design continuous portfolio validation |
 | Small minimum evidence gate | Reports explicitly label the integrity limitation | Predeclare statistical acceptance requirements |
 | Overlapping factor-return statistics | HAC statistic added | Dated factor universe and executable return labels |

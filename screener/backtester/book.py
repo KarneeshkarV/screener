@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import numpy as np
 import pandas as pd
 
 from screener.backtester.core import (
@@ -12,7 +11,11 @@ from screener.backtester.core import (
     _SlotState,
 )
 from screener.backtester.costs import cost_model_from_config
-from screener.backtester.day_loop import DayLoop
+from screener.backtester.day_loop import (
+    DayLoop,
+    _locate_bar_or_last_prior,
+    missing_sessions_elapsed,
+)
 from screener.backtester.fills import (
     FillModel,
     _resolve_entry_fill,
@@ -43,6 +46,7 @@ def fill_pending_entries(
     exit_ast,
     warnings: list[str],
     is_final_bar: bool = False,
+    calendar_sessions: pd.DatetimeIndex | None = None,
 ) -> list[PendingEntryOrder]:
     if at_close != (cfg.entry_order_type == "moc"):
         return []
@@ -52,19 +56,21 @@ def fill_pending_entries(
     intraday_fillable: list[tuple[int, PendingEntryOrder, int]] = []
     for slot_id, order in list(pending_orders.items()):
         bars = bars_by_ticker[order.ticker]
-        if day > bars.index[-1]:
-            del pending_orders[slot_id]
+        if day <= pd.Timestamp(order.signal_date):
             continue
         frame_cache = caches.frame(order.ticker, bars)
-        index_i8 = frame_cache.index_i8
-        if index_i8 is not None:
-            pos = int(np.searchsorted(index_i8, day.value))
-            entry_idx = (
-                pos if pos < index_i8.size and index_i8[pos] == day.value else -1
+        exact_idx, last_prior_idx = _locate_bar_or_last_prior(bars, day, frame_cache)
+        if exact_idx is None:
+            last_ts = (
+                pd.Timestamp(bars.index[last_prior_idx])
+                if last_prior_idx is not None
+                else pd.Timestamp(order.signal_date)
             )
-        else:
-            entry_idx = int(bars.index.get_indexer(pd.DatetimeIndex([day]))[0])
-        if day <= pd.Timestamp(order.signal_date) or entry_idx <= order.signal_idx:
+            if missing_sessions_elapsed(last_ts, day, calendar_sessions):
+                del pending_orders[slot_id]
+            continue
+        entry_idx = exact_idx
+        if entry_idx <= order.signal_idx:
             continue
         if (
             cfg.entry_order_type == "limit"

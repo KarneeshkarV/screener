@@ -989,7 +989,10 @@ def test_daily_moc_lags_date_only_options_snapshot_by_one_session():
     assert pd.isna(us_post_close.iloc[2])
 
 
-def test_reconstruct_raw_close_reverses_in_window_splits_for_intrinsic_fallback():
+@pytest.mark.parametrize("source", ["raw", "normalized", "v4_cache"])
+def test_reconstruct_raw_close_reverses_in_window_splits_for_intrinsic_fallback(
+    source,
+):
     expiry, d0, d1, d_split = (
         date(2026, 7, 10),
         date(2026, 7, 8),
@@ -1000,6 +1003,12 @@ def test_reconstruct_raw_close_reverses_in_window_splits_for_intrinsic_fallback(
     bars["stock_splits"] = 0.0
     bars.loc[pd.Timestamp(d_split), "stock_splits"] = 2.0
     bars["split_factor"] = 1.0
+    if source != "raw":
+        from screener.backtester.price_frames import normalize_price_frame
+
+        bars = normalize_price_frame(
+            bars, defer_split_reconstruction=source == "v4_cache"
+        )
 
     class RawFetcher(StubPriceFetcher):
         auto_adjust = False

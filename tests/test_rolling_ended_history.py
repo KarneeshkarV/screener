@@ -68,13 +68,13 @@ def test_a_holding_whose_history_ends_frees_its_slot_at_its_last_close():
 
     first, second = result.trades
     assert (first.ticker, first.exit_reason) == ("AAA", "delisted")
-    assert first.exit_date == DATES[40].date()
+    assert first.exit_date == DATES[42].date()
     assert first.exit_price == data["AAA"]["close"].iloc[-1]
     assert result.metrics["delisted_exits"] == 1
     assert any("AAA: history ended" in w and "delisted" in w for w in result.warnings)
     assert second.ticker == "BBB"
-    assert second.signal_date == DATES[40].date()
-    assert second.entry_date == DATES[41].date()
+    assert second.signal_date == DATES[42].date()
+    assert second.entry_date == DATES[43].date()
 
 
 def test_a_limit_order_on_a_ticker_with_no_bars_left_is_dropped():
@@ -86,7 +86,7 @@ def test_a_limit_order_on_a_ticker_with_no_bars_left_is_dropped():
     result = _run(_config(entry_order_type="limit", entry_limit_bps=500), data)
 
     assert [trade.ticker for trade in result.trades] == ["BBB"]
-    assert result.trades[0].signal_date == DATES[40].date()
+    assert result.trades[0].signal_date == DATES[42].date()
 
 
 def test_a_ticker_whose_history_ended_gives_up_its_dynamic_universe_seat():
