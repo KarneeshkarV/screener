@@ -4,7 +4,8 @@ import click
 
 from screener.cache import parse_ttl
 from screener.display import print_csv, print_insider_results
-from screener.markets import get_market, market_option
+from screener.markets import get_market
+from screener.commands._options import market_option
 from screener.scanner import MARKETS, _dedupe_listings, get_scanner_data_cached
 
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import click
 
-from screener.markets import market_option
+from screener.commands._options import market_option
 from screener.research.pine_runner.output import print_market_table, write_trades_json
 from screener.research.pine_runner.run import run_market
 

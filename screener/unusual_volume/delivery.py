@@ -2,17 +2,17 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import date, timedelta
-from pathlib import Path
 from typing import cast
 
 import pandas as pd
 
+from screener.cache import CACHE_AREA_DEFAULTS
 from screener.resilience import call_with_resilience
 
 from .detector import Event, bars_on_or_before_as_of
 from .nse_client import is_trading_day, load_delivery_bhavcopy_csv
 
-CACHE_DIR = Path.home() / ".screener" / "bhavcopy"
+CACHE_DIR = CACHE_AREA_DEFAULTS["bhavcopy"]
 CASH_SERIES = {"EQ", "BE", "BZ"}
 DELIVERY_SMA_WINDOW = 20
 QUIET_DELIVERY_RVOL = 2.0

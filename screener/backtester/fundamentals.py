@@ -32,6 +32,19 @@ LOG = logging.getLogger(__name__)
 INDIA_FUNDAMENTAL_FILING_LAG_DAYS = 60
 DEFAULT_FUNDAMENTAL_FIELDS: tuple[str, ...] = FUNDAMENTAL_COLUMNS
 
+
+def referenced_fundamental_fields(
+    entry_expr: str | None, exit_expr: str | None
+) -> set[str]:
+    from screener.backtester.pine import collect_names, parse
+
+    names: set[str] = set()
+    for expr in (entry_expr, exit_expr):
+        if expr:
+            names |= collect_names(parse(expr))
+    return names & set(DEFAULT_FUNDAMENTAL_FIELDS)
+
+
 # FMP publication timestamps only. ``date`` is the fiscal period end and must
 # never be promoted to a publication time. ``fillingDate`` is FMP's historical
 # misspelling; ``filingDate`` is the corrected spelling some payloads use.

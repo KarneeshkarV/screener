@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from screener.cache import CACHE_AREA_DEFAULTS
 from screener.logging_config import get_logger
 from screener.resilience import call_with_resilience
 from screener.unusual_volume.nse_client import (
@@ -18,7 +19,7 @@ from screener.unusual_volume.nse_client import (
 
 log = get_logger(__name__)
 
-CACHE_ROOT = Path.home() / ".screener" / "nse_bhavcopy"
+CACHE_ROOT = CACHE_AREA_DEFAULTS["nse_bhavcopy"]
 INDIA_OHLCV_CACHE = Path(".autoresearch/ohlcv/india")
 TRADING_DAY_LOOKBACK = 7
 

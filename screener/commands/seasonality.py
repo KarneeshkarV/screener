@@ -6,7 +6,7 @@ import click
 from rich.console import Console
 
 from screener.backtester.data import build_price_fetcher, tv_to_yf
-from screener.markets import get_price_fetcher, market_option
+from screener.commands._options import get_price_fetcher, market_option
 from screener.seasonality import compute_seasonality, render_report, report_to_csv
 
 _SPAN_TOLERANCE_DAYS = 45

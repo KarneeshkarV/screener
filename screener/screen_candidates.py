@@ -611,10 +611,10 @@ def _fundamentals_for(
     market: str,
     refresh: bool,
 ) -> tuple[FundamentalFetcher | None, str | None]:
-    from screener.backtester.cli_common import referenced_fundamental_fields
     from screener.backtester.fundamentals import (
         build_fundamental_fetcher,
         fundamental_filing_lag_days,
+        referenced_fundamental_fields,
     )
 
     needed = referenced_fundamental_fields(entry_expr, exit_expr)

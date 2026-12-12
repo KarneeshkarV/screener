@@ -24,7 +24,7 @@ from screener.backtester.rolling_simulation import (
     run_rolling_backtest,
 )
 from screener.backtester.workflow import BacktestRequest, resolve_backtest_run
-from screener.markets import market_option
+from screener.commands._options import market_option
 from screener.universes import available_universes
 
 __all__ = ["backtest_rolling", "rolling_run_options"]

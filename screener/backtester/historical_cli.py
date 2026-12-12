@@ -13,7 +13,7 @@ from screener.backtester.cli_common import (
 )
 from screener.backtester.display import print_backtest, print_ledger_csv
 from screener.backtester.workflow import BacktestRequest, resolve_backtest_run
-from screener.markets import as_of_option, market_option
+from screener.commands._options import as_of_option, market_option
 
 
 @click.command(name="backtest-historical")

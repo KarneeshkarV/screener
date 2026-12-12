@@ -11,13 +11,8 @@ from rich.console import Console
 
 from screener.backtester.data import PriceFetcher, build_price_fetcher
 from screener.cache import parse_ttl
-from screener.markets import (
-    as_of_option,
-    get_market,
-    get_price_fetcher,
-    market_option,
-    resolve_as_of,
-)
+from screener.markets import get_market, resolve_as_of
+from screener.commands._options import as_of_option, get_price_fetcher, market_option
 from screener.rs_breakout import (
     RsBreakoutResult,
     fetch_price_data,

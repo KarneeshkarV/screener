@@ -14,14 +14,12 @@ from typing import cast as type_cast
 import click
 from pydantic import ValidationError
 
-from screener.backtester.cli_common import (
-    referenced_fundamental_fields,
-    resolve_min_filters,
-)
+from screener.backtester.cli_common import resolve_min_filters
 from screener.backtester.data import PriceFetcher
 from screener.backtester.fundamentals import (
-    FundamentalFetcher,
     fundamental_filing_lag_days,
+    FundamentalFetcher,
+    referenced_fundamental_fields,
     resolve_fundamental_provider,
 )
 from screener.backtester.models import BacktestConfig, Trade
@@ -50,7 +48,8 @@ from screener.backtester.optimization.walk_forward import (
     walk_forward_optimize,
 )
 from screener.ledger import ExitReason
-from screener.markets import get_market, get_price_fetcher, market_option
+from screener.markets import get_market
+from screener.commands._options import get_price_fetcher, market_option
 from screener.universes import available_universes
 
 P = ParamSpec("P")

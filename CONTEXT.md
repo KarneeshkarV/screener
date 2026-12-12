@@ -133,8 +133,8 @@ An HTML equity and trade report for a backtest result, and the factor IC and qua
 **provider** spans three unrelated vocabularies.
 A circuit-breaker name, a price provider selector, and a fundamentals provider selector.
 
-**strategy** spans five populations.
-Callable specs, expression specs, earnings scorers, vbt signal builders, and a vbt config literal.
+**strategy** spans three populations.
+Callable specs, expression specs, and earnings scorers.
 The first two have stopped being a collision inside the screen/backtest path: an expression spec is the one definition that drives the screen, the rolling backtest and the optimizer.
 Four callable specs remain, whose trade generation is not a per-bar boolean, and the screen rejects them by kind with a clear message.
 

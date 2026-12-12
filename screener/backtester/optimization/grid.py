@@ -11,9 +11,11 @@ from typing import Any, Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict
 
-from screener.backtester.cli_common import referenced_fundamental_fields
 from screener.backtester.data import PriceFetcher
-from screener.backtester.fundamentals import FundamentalFetcher
+from screener.backtester.fundamentals import (
+    FundamentalFetcher,
+    referenced_fundamental_fields,
+)
 from screener.backtester.historical import run_backtest
 from screener.backtester.metrics import (
     SharpeMoments,

@@ -16,13 +16,8 @@ from screener.backtester.data import (
     tv_to_yf,
 )
 from screener.indicators.frames import on_balance_volume
-from screener.markets import (
-    as_of_option,
-    get_market,
-    get_price_fetcher,
-    market_option,
-    resolve_as_of,
-)
+from screener.markets import get_market, resolve_as_of
+from screener.commands._options import as_of_option, get_price_fetcher, market_option
 from screener.universes import UniverseName, load_current_universe
 
 DEFAULT_VOL_MA_WINDOW: int = 20

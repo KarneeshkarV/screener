@@ -6,7 +6,7 @@ import pandas as pd
 from screener.cache import parse_ttl
 from screener.display import print_csv, print_garp_results
 from screener.garp import run_garp_screen
-from screener.markets import market_option
+from screener.commands._options import market_option
 
 
 @click.command(name="garp")

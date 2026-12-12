@@ -15,16 +15,16 @@ from screener.backtester.cli_common import (
     parse_partial_exits,
     parse_rank_exit,
     parse_ticker_list,
-    referenced_fundamental_fields,
     resolve_min_filters,
     resolve_strategy_exprs,
     validate_sizing,
 )
 from screener.backtester.data import PriceFetcher
 from screener.backtester.fundamentals import (
-    FundamentalFetcher,
     build_fundamental_fetcher,
     fundamental_filing_lag_days,
+    FundamentalFetcher,
+    referenced_fundamental_fields,
 )
 from screener.backtester.models import BacktestConfig
 from screener.gate_options import gate_overrides

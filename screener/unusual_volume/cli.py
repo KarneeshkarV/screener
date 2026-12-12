@@ -5,7 +5,8 @@ from pathlib import Path
 import click
 from rich.console import Console
 
-from screener.markets import as_of_option, market_option, resolve_as_of
+from screener.markets import resolve_as_of
+from screener.commands._options import as_of_option, market_option
 
 from .buildup import (
     DEFAULT_MIN_SCORE as DEFAULT_BUILDUP_MIN,

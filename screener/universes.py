@@ -17,12 +17,12 @@ import requests
 import yaml  # type: ignore[import-untyped]
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from screener.cache import is_fresh, write_text
+from screener.cache import CACHE_AREA_DEFAULTS, is_fresh, write_text
 from screener.resilience import call_with_resilience
 
 LOG = logging.getLogger(__name__)
 
-CACHE_DIR = Path.home() / ".screener" / "universes"
+CACHE_DIR = CACHE_AREA_DEFAULTS["universes"]
 
 _UNIVERSE_CACHE_TTL_SECONDS = 12 * 60 * 60
 _UNIVERSE_CACHE_PINNED_TTL_SECONDS = -1.0
