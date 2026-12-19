@@ -101,7 +101,9 @@ Explain skipped lengths and keep the primary estimate fixed.
 Test alternating returns, independent returns and clustered losses.
 Even blocks of alternating +1% and -1.05% correctly produce identical terminal returns over 200 bars.
 Check fixed-seed repeatability and equality between chart and summary results.
-Consider a stationary bootstrap only after this comparison, since it still needs a mean block length.
+The alternating-return comparison motivated including stationary sampling in this phase.
+It also needs a mean block length.
+Circular sampling remains the default and has a fixed reference result from before the change.
 
 ## Release checks
 

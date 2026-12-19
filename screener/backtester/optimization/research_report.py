@@ -12,7 +12,9 @@ import pandas as pd
 from rich.console import Console
 from rich.table import Table
 
+from screener.backtester.bootstrap import BootstrapMethod, DEFAULT_BLOCKS
 from screener.backtester.data import PriceFetcher
+from screener.backtester.optimization.sensitivity import print_sensitivity
 from screener.backtester.fundamentals import FundamentalFetcher
 from screener.backtester.metrics import format_result_value, position_count
 from screener.backtester.models import BacktestConfig
@@ -295,6 +297,8 @@ def run_research_report(
     mc_iterations: int = 1000,
     mc_seed: int = 42,
     mc_block: int = 20,
+    mc_bootstrap_method: BootstrapMethod = "circular",
+    mc_sensitivity_blocks: Sequence[int] = DEFAULT_BLOCKS,
     ruin_threshold: float = 0.5,
     top_n: int = 10,
     out_path: Path | str,
@@ -321,6 +325,8 @@ def run_research_report(
         block=int(mc_block),
         seed=int(mc_seed),
         keep_paths=0,
+        method=mc_bootstrap_method,
+        sensitivity_blocks=mc_sensitivity_blocks,
         ruin_threshold=float(ruin_threshold),
     )
     hold_fit_warnings = holding_period_fold_warnings(
@@ -442,13 +448,20 @@ def run_research_report(
     )
     timings["walk_forward_seconds"] = _stage_done(console, started)
 
-    started = _banner(console, "Stage 3/3 — Monte Carlo (OOS equity block bootstrap)")
+    started = _banner(
+        console,
+        f"Stage 3/3 - Monte Carlo (OOS equity, {mc_bootstrap_method} bootstrap)",
+    )
     if progress:
         progress("monte_carlo")
     oos_equity = walk_forward.oos_equity
     equity_bars = int(len(oos_equity)) if isinstance(oos_equity, pd.Series) else 0
     n_returns = max(equity_bars - 1, 0)
-    mc_method = "equity_block_bootstrap"
+    mc_method = (
+        "equity_block_bootstrap"
+        if mc_bootstrap_method == "circular"
+        else "equity_stationary_bootstrap"
+    )
     mc_reasons: list[str] = []
     ruined = bool(walk_forward.evidence.get("ruined", False))
     if not ruined and oos_equity is not None and not oos_equity.empty:
@@ -481,6 +494,8 @@ def run_research_report(
             oos_equity,
             iterations=int(mc_iterations),
             block=int(mc_block),
+            method=mc_bootstrap_method,
+            sensitivity_blocks=mc_sensitivity_blocks,
             seed=int(mc_seed),
             ruin_threshold=float(ruin_threshold),
         )
@@ -501,6 +516,8 @@ def run_research_report(
             seed=int(mc_seed),
             initial_capital=float(cfg.initial_capital),
             block=0,
+            bootstrap_method=mc_bootstrap_method,
+            requested_sensitivity_blocks=tuple(mc_sensitivity_blocks),
             bars=0,
             ruin_threshold=float(ruin_threshold),
         )
@@ -521,6 +538,7 @@ def run_research_report(
             f"P(profit): {format_unsigned_pct(monte_carlo.probability_of_profit)}  "
             f"risk_of_ruin: {format_unsigned_pct(monte_carlo.risk_of_ruin)}"
         )
+    print_sensitivity(console, monte_carlo, cfg.interval)
     timings["monte_carlo_seconds"] = _stage_done(console, started)
 
     verdict = _verdict(
@@ -591,6 +609,8 @@ def run_research_report(
             "mc_iterations": mc_iterations,
             "mc_seed": mc_seed,
             "mc_block": mc_block,
+            "mc_bootstrap_method": mc_bootstrap_method,
+            "mc_sensitivity_blocks": list(mc_sensitivity_blocks),
             "parameter_grid": parameter_grid,
             "tickers": list(cfg.tickers) if cfg.tickers else None,
             "universe_file": cfg.universe_file,
@@ -622,8 +642,10 @@ def run_research_report(
         "monte_carlo": {
             **mc_data,
             "source": mc_source,
+            "interval": cfg.interval,
             "method": mc_method,
             "equity_bars": equity_bars,
+            "return_count": n_returns,
             "oos_return_count": n_returns,
             "trade_count": position_count(walk_forward.oos_trades),
             "requested_block": int(mc_block),
