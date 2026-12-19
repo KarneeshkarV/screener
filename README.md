@@ -342,6 +342,8 @@ Three defaults are on and can be turned off:
 Historical, rolling and optimization commands accept `--missing-quote-policy freeze`.
 This keeps capital invested through gaps and excludes unresolved holdings from the sale ledger.
 Open shares at the cutoff appear in the report with last-mark and zero-recovery values.
+Unresolved lots are excluded from closed-position statistics and risk metrics are unavailable.
+Incomplete CSVs carry an `unresolved_holdings` column and cannot be used with `optimize validate`.
 The default `assume_delisted` preserves the three-session liquidation assumption.
 See [missing sessions](docs/india-backtest-integrity.md#trade-date-prices-and-missing-sessions) for the accounting rules.
 

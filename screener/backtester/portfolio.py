@@ -443,7 +443,9 @@ class Portfolio:
                     entry_cost=position.slot_capital,
                     shares=position.shares,
                     dividend_income=position.dividend_income,
-                    mark_date=last.to_pydatetime(),
+                    mark_date=last.date()
+                    if not isinstance(position.entry_date, datetime)
+                    else last.to_pydatetime(),
                     mark_price=price,
                     stale_sessions=len(sessions)
                     - int(sessions.searchsorted(last.normalize(), side="right")),

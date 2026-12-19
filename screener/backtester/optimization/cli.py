@@ -685,12 +685,18 @@ def _load_trades(path: Path) -> list[Trade]:
     rows: list[dict[str, Any]]
     if path.suffix.lower() == ".json":
         data = json.loads(path.read_text())
+        if isinstance(data, dict) and data.get("unresolved_holdings"):
+            raise ValueError("Cannot validate a ledger with unresolved holdings")
         rows = data.get("trades", data) if isinstance(data, dict) else data
+        if any(row.get("unresolved_holdings") for row in rows):
+            raise ValueError("Cannot validate a ledger with unresolved holdings")
     else:
         with path.open(newline="") as fh:
             reader = csv.DictReader(fh)
             fieldnames = reader.fieldnames or []
             rows = list(reader)
+        if "unresolved_holdings" in fieldnames:
+            raise ValueError("Cannot validate a ledger with unresolved holdings")
         if rows and "open_seq" not in fieldnames:
             LOG.warning(
                 "Trade CSV %s has no 'open_seq' column; partial-exit tranches "

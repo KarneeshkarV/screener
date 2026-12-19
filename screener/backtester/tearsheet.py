@@ -558,6 +558,11 @@ def render_tearsheet(
         else table_html(_trade_ledger_frame(trades), "trade-ledger-table", limit=5000)
     )
 
+    if result.unresolved_holdings and not trades.empty:
+        incomplete = {(lot.ticker, lot.open_seq) for lot in result.unresolved_holdings}
+        trades = trades.loc[
+            [(t.ticker, t.open_seq) not in incomplete for t in trades.itertuples()]
+        ]
     if curves.empty:
         sections.append(
             _empty_section(
@@ -592,12 +597,21 @@ def render_tearsheet(
             + "</section>"
         )
 
-        drawdown = drawdown_chart(dates, curves["drawdown"].tolist())
-        sections.append(
-            '<section class="panel wide" id="drawdown-curve"><h2>Drawdown</h2>'
-            + chart_html("tearsheet-drawdown-curve", drawdown, group="ts")
-            + "</section>"
-        )
+        if result.unresolved_holdings:
+            sections.append(
+                _empty_section(
+                    "drawdown-curve",
+                    "Drawdown",
+                    "Unavailable while positions remain unresolved.",
+                )
+            )
+        else:
+            drawdown = drawdown_chart(dates, curves["drawdown"].tolist())
+            sections.append(
+                '<section class="panel wide" id="drawdown-curve"><h2>Drawdown</h2>'
+                + chart_html("tearsheet-drawdown-curve", drawdown, group="ts")
+                + "</section>"
+            )
 
     sections.append(
         '<section class="panel" id="monthly-heatmap"><h2>Monthly Returns</h2>'
