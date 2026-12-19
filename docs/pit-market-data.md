@@ -114,18 +114,21 @@ Ticker changes and reuse require a consistent mapping before simulation.
   Unknown terms leave the position unresolved.
 - Optional `sell_locks.csv` has `security_id,session,available_at,locked`.
   Provide at most one row per ID and session, with an explicit true or false.
-  A known false overrides the price proxy for the session.
-  A missing row or a late publication cannot override the proxy.
+  Each row describes actual full-session tradability, including sessions reported after the close.
+  The engine uses it only to check fills, never to choose a stock or send an order.
+  An explicit false overrides the price proxy.
+  A missing row leaves the proxy in effect if enabled.
+  A brief circuit hit does not establish a full-session restriction.
 
 Use ISO dates for listing dates and session labels.
 Use timezone-aware timestamps for availability and payment.
 Daily bars use the scheduled market open, 09:15 in Asia/Kolkata or 09:30 in America/New_York.
 Intraday decisions use the UTC bar timestamp.
-Evidence arriving after the decision waits for the next eligible bar.
+Delisting announcements and settlement evidence arriving after the decision wait for the next eligible bar.
 Cash posts only after the last listing session, once the listing, announcement, terms and payment are all available.
 The ledger uses the last known nominal-to-adjusted price ratio to convert the payment.
 A settlement incurs no simulated market slippage or sale commission.
-A later quote that conflicts with a known delisting raises a data error for the held position.
+Both engines exclude prices outside the actual listing period before computing signals and report the number of affected bars.
 
 ### universe_sessions.csv
 

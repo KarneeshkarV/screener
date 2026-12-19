@@ -148,13 +148,6 @@ def _settle_delisting(
     listing = evidence.delisting_at(state.ticker, day, cfg.market, cfg.interval)
     if listing is None:
         return None
-    assert listing.delisted_on is not None
-    if bars.index.searchsorted(day, side="right") > bars.index.searchsorted(
-        pd.Timestamp(listing.delisted_on) + pd.Timedelta(days=1), side="left"
-    ):
-        raise ValueError(
-            f"{state.ticker}: quote after the confirmed last listing session"
-        )
     payment = evidence.payments.get(listing.security_id)
     now = bar_decision_time(day, cfg.market, cfg.interval)
     if payment is None or max(payment.available_at, payment.paid_at) > now:
@@ -169,7 +162,6 @@ def _settle_delisting(
     portfolio.close(
         state.ticker, _bar_label(day, cfg), payment.cash_per_share / scale, "settlement"
     )
-    portfolio.unresolved_reasons.pop(state.ticker, None)
     return True
 
 
@@ -258,7 +250,9 @@ def _close_slot_at_day(
         if closed:
             slot_states[slot_id] = None
         return closed
-    targets_allowed = not entry_bar or state.entry_at_open
+    targets_allowed = (
+        not entry_bar or state.entry_at_open
+    ) and state.sell_restriction != "zero volume"
     labels = state.session_labels
     session_overdue = labels is not None and labels[i] != labels[state.entry_idx]
     if (
