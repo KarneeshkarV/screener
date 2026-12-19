@@ -161,6 +161,24 @@ def test_backtest_from_run_id_replays_snapshot(history_db):
     assert "Total Return" in res.output
 
 
+def test_replay_fixed_comparison_window(history_db):
+    fetcher, bars = _stub_env()
+    run_id = _seed_run("us", "ema", ["AAA", "BBB"], bars.index[39].date())
+    result = CliRunner().invoke(
+        cli,
+        [
+            "backtest-historical",
+            "--from-run",
+            str(run_id),
+            "--evaluation-end",
+            str(bars.index[51].date()),
+        ],
+        obj=fetcher,
+    )
+    assert result.exit_code == 0, result.output
+    assert "13 marks, requested end" in result.output
+
+
 def test_backtest_from_run_selector_with_age(history_db):
     fetcher, bars = _stub_env()
     old_date = bars.index[30].date()

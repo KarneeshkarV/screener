@@ -34,6 +34,7 @@ class BacktestConfig(BaseModel):
     market: str
     as_of: date | datetime
     benchmark: str
+    evaluation_end: date | datetime | None = None
 
     tickers: tuple[str, ...] | None = None
     universe_file: str | None = None
@@ -155,6 +156,24 @@ class BacktestConfig(BaseModel):
             raise ValueError("execution parameters must be finite")
         return value
 
+    @model_validator(mode="after")
+    def _validate_evaluation_end(self) -> BacktestConfig:
+        if self.evaluation_end is None:
+            return self
+        start = pd.Timestamp(self.as_of)
+        end = pd.Timestamp(self.evaluation_end)
+        if start.tz is not None or end.tz is not None:
+            raise ValueError("use naive UTC bar timestamps for historical comparisons")
+        if self.interval == "1d" and end != end.normalize():
+            raise ValueError("use a date for --evaluation-end with daily bars")
+        if not isinstance(self.as_of, datetime):
+            start += pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
+        if not isinstance(self.evaluation_end, datetime):
+            end += pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
+        if end <= start:
+            raise ValueError("--evaluation-end must be after --as-of")
+        return self
+
     @field_validator("interval")
     @classmethod
     def _validate_interval(cls, value: str) -> str:
@@ -274,3 +293,8 @@ class BacktestResult(BaseModel):
     metrics: dict
     warnings: list[str] = Field(default_factory=list)
     selection: pd.DataFrame = Field(default_factory=pd.DataFrame)
+    comparison_issues: list[str] = Field(default_factory=list)
+
+    @property
+    def comparison_eligible(self) -> bool:
+        return not self.comparison_issues

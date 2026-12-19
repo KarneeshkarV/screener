@@ -279,6 +279,19 @@ uv run screener backtest-historical -m us --as-of 2026-03-20 --entry "close > 0"
 just backtest -m india --as-of 2026-03-20 --entry "close > 0" --tickers RELIANCE,TCS --hold 5 --top 2
 ```
 
+Use `--evaluation-end 2026-04-30` to compare runs through the same inclusive date.
+For intraday comparisons, both dates accept UTC bar timestamps such as `2026-04-30T18:30`.
+Use the last trading session for a holiday cutoff.
+The final bar permits exits only.
+Comparison mode skips stale stocks when the benchmark has a newer signal bar.
+The comparison includes cash after the last exit and applies the same dates to the benchmark, empty selections and unfilled orders.
+Without this option, a traded replay ends at the final exit.
+
+Python callers can supply `run_backtest(cfg, fetcher, exchange_calendar=bar_index)` with a complete, sorted exchange schedule at the selected bar frequency.
+Otherwise the comparison uses observed stock and benchmark timestamps.
+Check the reported window and warnings because missing observations across all feeds can conceal holidays or data outages.
+An incomplete benchmark or missing boundary can make a result ineligible for optimization.
+
 ### Screen → backtest replay (`--from-run`)
 
 Every non-CSV `screen` run is persisted to `~/.screener/history.db`. `backtest-historical --from-run` replays one of those runs as a point-in-time backtest: the universe is the stored tickers, `--as-of` is the run date, `--entry` defaults to `close > 0` (buy what the screen picked), and `--top` defaults to the snapshot size.

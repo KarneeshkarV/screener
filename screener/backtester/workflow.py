@@ -109,6 +109,7 @@ class BacktestRequest:
     dashboard_port: int = 8765
     dashboard_dir: Path = Path(".screener/dashboards")
     as_of: date | datetime | None = None
+    evaluation_end: date | datetime | None = None
     from_run: str | None = None
     run_age_days: int = 0
     reserve_multiple: int = 3
@@ -146,7 +147,7 @@ def _build_config(
     *,
     market: str,
     benchmark: str,
-    as_of: date,
+    as_of: date | datetime,
     tickers: tuple[str, ...] | None,
     min_price: float | None,
     min_avg_dollar_volume: float | None,
@@ -544,7 +545,7 @@ def _resolve_historical(request: BacktestRequest) -> BacktestRun:
         request.strategy_name, entry_expr, request.exit_expr
     )
     as_of_date = as_of.date() if isinstance(as_of, datetime) else as_of
-    assert as_of_date is not None
+    assert as_of_date is not None and as_of is not None
     if tickers is None and request.tickers:
         tickers = parse_ticker_list(request.tickers)
     if not tickers and not request.universe_file:
@@ -565,7 +566,8 @@ def _resolve_historical(request: BacktestRequest) -> BacktestRun:
         request,
         market=market,
         benchmark=request.benchmark or get_market(market).benchmark,
-        as_of=as_of_date,
+        as_of=as_of,
+        evaluation_end=request.evaluation_end,
         tickers=tickers,
         min_price=min_price,
         min_avg_dollar_volume=min_adv,
@@ -588,7 +590,11 @@ def _resolve_historical(request: BacktestRequest) -> BacktestRun:
         ),
         fundamental_fetcher=None,
         start_date=as_of_date,
-        end_date=as_of_date,
+        end_date=(
+            request.evaluation_end.date()
+            if isinstance(request.evaluation_end, datetime)
+            else request.evaluation_end or as_of_date
+        ),
         replay_note=replay_note,
     )
 

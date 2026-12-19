@@ -170,6 +170,7 @@ BOOK_CONFIG_FIELDS = frozenset(
         "top",
         "initial_capital",
         "risk_free_rate",
+        "evaluation_end",
         "reserve_multiple",
         "reinvest",
         "allow_reentry",

@@ -455,7 +455,13 @@ def _historical_only_setting_warnings(cfg: BacktestConfig) -> list[str]:
     defaults = BacktestConfig.model_fields
     ignored = [
         name
-        for name in ("reserve_multiple", "reinvest", "allow_reentry", "max_reentries")
+        for name in (
+            "reserve_multiple",
+            "reinvest",
+            "allow_reentry",
+            "max_reentries",
+            "evaluation_end",
+        )
         if getattr(cfg, name) != defaults[name].default
     ]
     if not ignored:
