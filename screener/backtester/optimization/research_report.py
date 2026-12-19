@@ -567,7 +567,12 @@ def run_research_report(
     payload: dict[str, Any] = {
         "config": {
             "market": cfg.market,
-            "missing_quote_policy": cfg.missing_quote_policy,
+            "missing_quote_policy": "freeze"
+            if cfg.freeze_quotes
+            else cfg.missing_quote_policy,
+            "block_circuit_lock_sells": cfg.block_circuit_lock_sells,
+            "max_exit_volume_participation": cfg.max_exit_volume_participation,
+            "execution_evidence": cfg.execution_evidence is not None,
             "strategy_name": cfg.strategy_name,
             "entry_expr": cfg.entry_expr,
             "exit_expr": cfg.exit_expr,

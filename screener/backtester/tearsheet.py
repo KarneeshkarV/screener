@@ -230,6 +230,13 @@ def _sizing_comparison_html(
 
 def _config_rows(result: BacktestResult) -> str:
     dump = result.config.model_dump(exclude={"slippage_model"})
+    if result.config.execution_evidence is not None:
+        evidence = result.config.execution_evidence
+        dump["execution_evidence"] = (
+            f"Listings {len(evidence.listings)}, settlements {len(evidence.settlements)}, sell restrictions {len(evidence.sell_locks)}"
+        )
+    if result.config.freeze_quotes:
+        dump["missing_quote_policy"] = "freeze"
     if dump.get("membership_added"):
         dump["membership_added"] = f"{len(dump['membership_added'])} dated symbols"
     tickers = dump.get("tickers")
@@ -711,6 +718,7 @@ def render_tearsheet(
       gap: var(--gap);
     }
     .metrics { grid-column: 1 / -1; }
+    #config-table td { white-space: normal; overflow-wrap: anywhere; }
     @media (max-width: 900px) {
       #tab-overview:checked ~ #overview-panel,
       #tab-montecarlo:checked ~ #montecarlo-panel,

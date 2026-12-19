@@ -105,6 +105,7 @@ class Portfolio:
         self._closed: list[Trade] = []
         self._ranks: dict[str, int] = {}
         self._signal_dates: dict[str, _Stamp] = {}
+        self.unresolved_reasons: dict[str, str] = {}
 
     def assign(self, ticker: str, rank: int, signal_date: _Stamp) -> None:
         self._ranks[ticker] = rank
@@ -284,7 +285,11 @@ class Portfolio:
         if not fifo:
             del self._open_fifo[ticker]
         proceeds = position.shares * exit_price
-        commission = self._charge_fees("sell", proceeds, position.shares)
+        commission = (
+            0.0
+            if reason == "settlement"
+            else self._charge_fees("sell", proceeds, position.shares)
+        )
         exit_value = proceeds - commission
         self._cash += exit_value
         entry_cost = position.slot_capital
@@ -449,7 +454,10 @@ class Portfolio:
                     mark_price=price,
                     stale_sessions=len(sessions)
                     - int(sessions.searchsorted(last.normalize(), side="right")),
-                    reason="missing quote" if last < calendar[-1] else "untradable bar",
+                    reason=self.unresolved_reasons.get(
+                        ticker,
+                        "missing quote" if last < calendar[-1] else "untradable bar",
+                    ),
                 )
             )
         comparison_issues.append("unresolved holdings at the end of the run")

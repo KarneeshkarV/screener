@@ -8,6 +8,7 @@ from typing import Any, Literal, TypeAlias, cast
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from screener.backtester.execution_evidence import ExecutionEvidence
 from screener.backtester.slippage import (
     CompositeSlippage,
     EstimatedHalfSpreadSlippage,
@@ -77,6 +78,9 @@ class BacktestConfig(BaseModel):
     limit_fill_mode: Literal["touch", "trade_through"] = "trade_through"
     max_volume_participation: float | None = Field(default=None, gt=0.0, le=1.0)
     block_circuit_lock_buys: bool = False
+    block_circuit_lock_sells: bool = False
+    max_exit_volume_participation: float | None = Field(default=None, gt=0.0, le=1.0)
+    execution_evidence: ExecutionEvidence | None = None
     missing_quote_policy: Literal["assume_delisted", "freeze"] = "assume_delisted"
     delisting_haircut: float = Field(default=0.0, ge=0.0, le=1.0)
     partial_exits: tuple[tuple[float, float], ...] = ()
@@ -104,6 +108,18 @@ class BacktestConfig(BaseModel):
     sizing_atr_multiple: float = Field(default=2.0, gt=0.0)
     sizing_vol_window: int = Field(default=20, gt=1)
     risk_free_rate: float = Field(default=0.0, ge=0.0)
+
+    @property
+    def freeze_quotes(self) -> bool:
+        return self.missing_quote_policy == "freeze" or self.constrained_exits
+
+    @property
+    def constrained_exits(self) -> bool:
+        return (
+            self.execution_evidence is not None
+            or self.block_circuit_lock_sells
+            or self.max_exit_volume_participation is not None
+        )
 
     def validated_update(self, updates: Mapping[str, Any]) -> BacktestConfig:
         """Validate config updates without serializing protocol collaborators.

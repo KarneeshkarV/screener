@@ -20,6 +20,7 @@ from screener.backtester.core import (
     PendingEntryOrder,
     prepare_strategy_bars,
     strategy_required_lookback,
+    execution_warnings,
     zero_cost_warning,
 )
 from screener.backtester.costs import cost_model_from_config
@@ -801,6 +802,7 @@ def run_backtest(
 
     tv_symbols, univ_warnings = _resolve_universe(cfg)
     warnings.extend(univ_warnings)
+    warnings.extend(execution_warnings(cfg, tv_symbols))
 
     yf_by_tv = {tv: tv_to_yf(tv, cfg.market) for tv in tv_symbols}
     yf_symbols = list(dict.fromkeys(list(yf_by_tv.values()) + [cfg.benchmark]))
