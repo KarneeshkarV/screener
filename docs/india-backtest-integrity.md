@@ -94,11 +94,15 @@ Without a dated observation, `--block-circuit-lock-sells` treats a flat Indian O
 This stress scenario uses the whole bar.
 It cannot establish actual price bands, queue position or tradable depth.
 Zero volume always blocks a sale.
+A bar identified as locked can trigger a stop at the observed limit even without a fill.
+Other zero-volume prices cannot trigger or raise stops.
+A scheduled exit still becomes pending.
 
 With `--max-exit-volume-participation`, all sales of the position share one budget per bar.
-The budget uses the preceding volume window, converts to ledger units and rounds down to whole nominal shares in India.
-It can exceed realized volume on a thin bar.
-It represents an average-volume constraint rather than an order book simulation.
+The order budget uses the preceding volume window.
+The realized sale also respects the same participation fraction of actual bar volume.
+Both amounts convert to ledger units before the engine rounds down to whole nominal shares in India.
+These constraints cannot establish queue depth or liquidity at a particular price.
 An unavailable volume history gives zero capacity.
 A triggered market exit remains pending through locked bars and executes at the next available open with configured costs.
 Limit targets must touch again to sell unsold shares.

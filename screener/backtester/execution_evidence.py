@@ -142,19 +142,37 @@ class ExecutionEvidence(_Record):
             "Only price-based constraints apply to these symbols."
         )
 
-    def lock_at(
-        self, ticker: str, stamp: pd.Timestamp, market: str, interval: str
-    ) -> bool | None:
+    def observed_sell_lock(self, ticker: str, session: date) -> bool | None:
+        """Use realized full-session tradability only to adjudicate sales."""
         listing = self.by_ticker.get(ticker)
         if listing is None:
             return None
-        lock = self.locks.get((listing.security_id, stamp.date()))
-        if lock is None:
-            return None
-        now = bar_decision_time(stamp, market, interval)
-        if lock.available_at > now or listing.available_at > now:
-            return None
-        return lock.locked
+        lock = self.locks.get((listing.security_id, session))
+        return lock.locked if lock else None
+
+    def valid_prices(
+        self,
+        panel: dict[str, pd.DataFrame],
+        symbols: dict[str, str],
+        warnings: list[str],
+    ) -> dict[str, pd.DataFrame]:
+        """Quarantine impossible prints. Announcement timing still gates settlement."""
+        clean = panel.copy()
+        for ticker, symbol in symbols.items():
+            listing = self.by_ticker.get(ticker)
+            frame = panel.get(symbol)
+            if listing is None or frame is None or frame.empty:
+                continue
+            dates = pd.DatetimeIndex(frame.index).date
+            keep = dates >= listing.listed_on
+            if listing.delisted_on is not None:
+                keep &= dates <= listing.delisted_on
+            if not keep.all():
+                warnings.append(
+                    f"{ticker}: excluded {int((~keep).sum())} bars outside the listing period"
+                )
+                clean[symbol] = frame.loc[keep]
+        return clean
 
 
 def _rows(root: Path, name: str, *, optional: bool = False) -> list[dict[str, str]]:

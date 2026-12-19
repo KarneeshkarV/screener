@@ -910,13 +910,21 @@ def _check_exit_at_bar(
     trail_ref = (
         _stop_level(state.peak, cfg.trailing_stop) if cfg.trailing_stop else None
     )
-    stop_hit = state.stop_ref is not None and _at_or_below_level(low, state.stop_ref)
+    # Stale prices on an ordinary zero-volume bar cannot trip or raise stops.
+    price_observed = state.sell_restriction != "zero volume"
+    stop_hit = (
+        price_observed
+        and state.stop_ref is not None
+        and _at_or_below_level(low, state.stop_ref)
+    )
     target_hit = (
         targets_allowed
         and state.target_ref is not None
         and _at_or_above_level(high, state.target_ref)
     )
-    trail_hit = trail_ref is not None and _at_or_below_level(low, trail_ref)
+    trail_hit = (
+        price_observed and trail_ref is not None and _at_or_below_level(low, trail_ref)
+    )
 
     def _sell(
         reason: ExitReason, level: float | None = None, *, at_open: bool = False
@@ -955,7 +963,8 @@ def _check_exit_at_bar(
     if state.rank_exit:
         return _sell("rank"), "rank"
 
-    state.peak = max(state.peak, high if targets_allowed else close)
+    if price_observed:
+        state.peak = max(state.peak, high if targets_allowed else close)
 
     if state.session_last is not None and state.session_last[i]:
         return _sell("session"), "session"

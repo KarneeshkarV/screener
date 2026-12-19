@@ -284,6 +284,7 @@ class Portfolio:
         fifo.popleft()
         if not fifo:
             del self._open_fifo[ticker]
+            self.unresolved_reasons.pop(ticker, None)
         proceeds = position.shares * exit_price
         commission = (
             0.0

@@ -828,6 +828,10 @@ def run_backtest(
             for symbol, frame in price_panel.items()
         }
 
+    if cfg.execution_evidence is not None:
+        price_panel = cfg.execution_evidence.valid_prices(
+            price_panel, yf_by_tv, warnings
+        )
     if cfg.price_adjustment == "splits_only":
         from screener.backtester.data import (
             apply_splits_only_adjustment,

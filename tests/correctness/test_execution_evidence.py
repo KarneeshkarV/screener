@@ -12,6 +12,7 @@ from screener.backtester.execution_evidence import (
 )
 from screener.backtester.tearsheet import render_tearsheet
 from screener.cli import cli
+from tests.conftest import StubPriceFetcher
 from tests.correctness.test_equity_execution_sizing_pr2 import _bars, _run_engine
 
 
@@ -128,10 +129,15 @@ def test_listing_bounds_prevent_invalid_fills_and_quotes(engine):
     before = _run_engine(
         engine, {"AAA": _bars(4)}, execution_evidence=_evidence(listed_on="2024-01-08")
     )
-    assert not before.trades and any("before first" in w for w in before.warnings)
+    assert not before.trades and any(
+        "outside the listing" in w for w in before.warnings
+    )
     evidence = _evidence(notice="2024-01-03T00:00:00Z")
-    with pytest.raises(ValueError, match="quote after"):
-        _run_engine(engine, {"AAA": _bars(5)}, execution_evidence=evidence)
+    after = _run_engine(engine, {"AAA": _bars(5)}, execution_evidence=evidence)
+    assert not after.trades and after.unresolved_holdings[0].mark_date == date(
+        2024, 1, 3
+    )
+    assert any("excluded 2 bars" in w for w in after.warnings)
     assert (
         evidence.entry_restriction("AAA", pd.Timestamp("2024-01-03"), "us", "1d")
         is None
@@ -195,7 +201,7 @@ def test_zero_volume_stop_stays_triggered_despite_recovery(engine):
     )
 
 
-def test_only_timely_exchange_evidence_overrides_stress_proxy(engine):
+def test_full_session_observation_overrides_stress_proxy_even_if_reported_later(engine):
     def run(when):
         evidence = _evidence(ticker="NSE:AAA", locks=[("2024-01-03", False, when)])
         return _india(
@@ -207,7 +213,7 @@ def test_only_timely_exchange_evidence_overrides_stress_proxy(engine):
         )
 
     assert run("2024-01-03T09:15:00+05:30").trades[0].exit_price == 90
-    assert run("2024-01-03T09:15:01+05:30").trades[0].exit_price == 76
+    assert run("2024-01-04T09:15:01+05:30").trades[0].exit_price == 90
 
 
 def test_dated_restrictions_block_partial_and_forced_sales(engine):
@@ -284,8 +290,15 @@ def test_one_capacity_shared_by_target_time_and_final_close(engine):
 
 def test_intraday_timestamps_are_utc_and_policy_rejects_invalid_evidence():
     e = _evidence(locks=[("2024-01-02", True, "2024-01-02T14:45:00Z")])
-    assert e.lock_at("AAA", pd.Timestamp("2024-01-02 14:44"), "us", "5m") is None
-    assert e.lock_at("AAA", pd.Timestamp("2024-01-02 14:45"), "us", "5m")
+    assert e.observed_sell_lock("AAA", date(2024, 1, 2)) is True
+    dated = _evidence(notice="2024-01-04T14:45:00Z")
+    assert (
+        dated.delisting_at("AAA", pd.Timestamp("2024-01-04 14:44"), "us", "5m") is None
+    )
+    assert (
+        dated.delisting_at("AAA", pd.Timestamp("2024-01-04 14:45"), "us", "5m")
+        is not None
+    )
     with pytest.raises(ValueError, match="duplicate"):
         ExecutionEvidence(listings=e.listings, sell_locks=e.sell_locks * 2)
     with pytest.raises(ValueError, match="unique"):
@@ -314,6 +327,34 @@ def test_evidence_files_and_cli_errors(tmp_path):
     assert e.payments["ID1"].cash_per_share == 40
     assert e.locks[("ID1", date(2024, 1, 3))].locked
     assert e.by_ticker["AAA"].security_id == "ID1"
+    for command, dates in (
+        ("backtest-historical", ["--as-of", "2024-01-01"]),
+        ("backtest-rolling", ["--start", "2024-01-01", "--end", "2024-01-11"]),
+    ):
+        fetcher = StubPriceFetcher({"AAA": _bars(3, volume=500000), "SPY": _bars(9)})
+        run = CliRunner().invoke(
+            cli,
+            [
+                command,
+                "-m",
+                "us",
+                "--tickers",
+                "AAA",
+                "--entry",
+                "close > 0",
+                *dates,
+                "--execution-evidence",
+                str(tmp_path),
+                "--benchmark",
+                "SPY",
+                "--max-exit-volume-participation",
+                "0.25",
+                "--csv",
+            ],
+            obj=fetcher,
+        )
+        assert run.exit_code == 0, run.output
+        assert "2024-01-05,40.0,settlement" in run.output
     security.write_text(
         "security_id,available_at,listed_on,delisted_on\n"
         "ID1,2022-01-01T00:00:00Z,2018-01-01,2024-01-03\n"
@@ -356,3 +397,46 @@ def test_settlement_converts_exchange_cash_to_adjusted_ledger_units(engine):
     (sale,) = result.trades
     assert sale.shares == 100 and sale.exit_price == 20
     assert result.metrics["final_equity"] == 2000
+
+
+@pytest.mark.parametrize("volume,allowed", [(1, 0), (12, 3), (1000000, 25)])
+def test_thin_bar_cannot_sell_more_than_actual_participation(engine, volume, allowed):
+    bars = _locked()
+    bars.iloc[2, 4] = volume
+    result = _india(engine, bars, stop_loss=0.05, max_exit_volume_participation=0.25)
+    assert (
+        sum(t.shares for t in result.trades if t.exit_date == date(2024, 1, 3))
+        == allowed
+    )
+    assert (
+        sum(t.shares for t in result.trades)
+        + sum(lot.shares for lot in result.unresolved_holdings)
+        == 100
+    )
+
+
+def test_late_exchange_record_blocks_a_full_session_without_changing_selection(engine):
+    bars = _bars(5)
+    evidence = _evidence(locks=[("2024-01-03", True, "2024-01-04T00:00:00Z")])
+    result = _run_engine(engine, {"AAA": bars}, hold=1, execution_evidence=evidence)
+    trade = result.trades[0]
+    assert trade.entry_date == date(2024, 1, 2)
+    assert trade.exit_date == date(2024, 1, 4) and trade.exit_reason == "time"
+
+
+def test_zero_volume_price_without_lock_cannot_trigger_or_raise_a_stop(engine):
+    bars = _bars(5)
+    bars.iloc[2] = [100, 200, 75, 90, 0]
+    r = _run_engine(
+        engine,
+        {"AAA": bars},
+        stop_loss=0.05,
+        trailing_stop=0.10,
+        execution_evidence=_evidence(),
+    )
+    assert [t.exit_reason for t in r.trades] == ["eod"]
+    due = _run_engine(engine, {"AAA": bars}, hold=1, execution_evidence=_evidence())
+    assert (
+        due.trades[0].exit_date == date(2024, 1, 4)
+        and due.trades[0].exit_reason == "time"
+    )

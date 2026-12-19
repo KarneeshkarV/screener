@@ -590,7 +590,7 @@ def execution_options(command: Any) -> Any:
     command = click.option(
         "--max-exit-volume-participation",
         type=click.FloatRange(min=0.0, max=1.0, min_open=True),
-        help="Limit total sales per bar to a fraction of prior average volume. Carry unsold shares forward.",
+        help="Limit sales to a fraction of both prior average volume and actual bar volume. Carry unsold shares forward.",
     )(command)
     command = click.option(
         "--block-circuit-lock-sells",

@@ -355,8 +355,8 @@ Each one enables frozen holdings during quote gaps.
 - `--execution-evidence DIR` reads [dated listings, settlements and sell restrictions](docs/pit-market-data.md#execution-evidence).
   Only a confirmed cash settlement releases a delisted holding.
 - `--block-circuit-lock-sells` adds an Indian lower-circuit stress test based on flat down bars.
-  Dated restrictions known at the open override this price proxy.
-- `--max-exit-volume-participation 0.10` limits all sales on one bar to 10% of trailing average volume.
+  Observed full-session restrictions override this price proxy for fills.
+- `--max-exit-volume-participation 0.10` limits sales to 10% of the lower of trailing average volume and actual bar volume.
   Unsold shares stay in the portfolio, including at the cutoff.
 
 See [exit constraints](docs/india-backtest-integrity.md#exit-constraints) for the order and fill rules.
