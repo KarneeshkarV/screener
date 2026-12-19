@@ -428,8 +428,12 @@ The report checks price coverage and reconciles terminal equity with the ledger.
 For every observed stock session except the last, the audit changes later price moves, candle shapes and volume.
 It checks that entry signals, exit signals, filters and ranks through that session stay the same, even when no stock signalled.
 It also reruns orders, fills and equity on up to nine evenly spaced dates plus sampled signal dates, up to 32 dates in total.
-The report lists the signal checks in `future_signal_cutoffs` and the portfolio checks in `future_price_cutoffs`.
-Longer windows and larger universes take more time because the audit prepares the signals again for each session.
+The report lists signal checks in `future_signal_cutoffs` and portfolio checks in `future_execution_cutoffs`.
+JSON retains `future_price_cutoffs` as an alias for the portfolio checks.
+The audit prepares the full signal panel once per cutoff.
+With linear-time indicators, doubling the session count can quadruple the time for these checks.
+In a single-threaded check, a five-stock SMA audit with 255 sessions and two replay paths took about 15 seconds with all 254 signal checks and 6 seconds with 32 sampled checks.
+These times include 32 portfolio checks in both runs.
 The probe keeps bar dates fixed, so it cannot detect leaks based only on the presence of future bars.
 This can detect some future data leaks.
 It cannot prove that the input data was available at each decision.
@@ -438,7 +442,8 @@ The audit restores the bound and logs a warning if a high is one floating-point 
 Larger violations, other invalid bars and signal errors stop the audit before replay.
 Each stress run starts from the observed settings.
 The four scenarios add 10 basis points of slippage per side, double capital, cap entry and exit participation at 5%, or freeze holdings during quote gaps.
-The participation scenario keeps stricter existing caps and also freezes holdings during gaps and blocks zero-volume sales.
+The participation scenario keeps stricter existing caps and freezes holdings during quote gaps.
+Sales require positive volume on the current bar and a positive trailing average volume.
 Compare it with the freeze scenario to see how much of the difference may come from missing quotes.
 Use `--stress-bps`, `--capital-multiple` and `--stress-participation` to change the assumptions.
 
