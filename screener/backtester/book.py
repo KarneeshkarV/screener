@@ -196,6 +196,7 @@ BOOK_CONFIG_FIELDS = frozenset(
         "limit_fill_mode",
         "max_volume_participation",
         "block_circuit_lock_buys",
+        "missing_quote_policy",
         "delisting_haircut",
         "sizing_rule",
         "compounding",

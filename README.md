@@ -337,6 +337,14 @@ Three defaults are on and can be turned off:
   It also sets the equity the risk rules size against; it has no effect under `--sizing reinvested_equal_slot`.
 - `--compare-reinvestment` (`--no-compare-reinvestment` to disable) replays the same signal panel under the other equal-slot sizing rule and prints both side by side. The default result is unchanged; the second simulation roughly doubles the run time.
 
+### Missing quotes
+
+Historical, rolling and optimization commands accept `--missing-quote-policy freeze`.
+This keeps capital invested through gaps and excludes unresolved holdings from the sale ledger.
+Open shares at the cutoff appear in the report with last-mark and zero-recovery values.
+The default `assume_delisted` preserves the three-session liquidation assumption.
+See [missing sessions](docs/india-backtest-integrity.md#trade-date-prices-and-missing-sessions) for the accounting rules.
+
 ### `backtest-monte-carlo`
 
 Runs the same rolling simulation as `backtest-rolling`, then block-bootstraps the resulting equity curve to show what a typical and a bad run of the same strategy look like.
