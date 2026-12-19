@@ -21,6 +21,7 @@ from screener.backtester.data import PriceFetcher, tv_to_yf
 from screener.backtester.market_replay import (
     FrozenPrices,
     MarketTape,
+    UnsupportedMarket,
     freeze_daily_prices,
 )
 from screener.backtester.metrics import deflated_sharpe, periods_per_year_for_interval
@@ -40,7 +41,11 @@ from screener.backtester.optimization.walk_forward import (
     WalkForwardSummary,
     walk_forward_optimize,
 )
-from screener.backtester.rolling_simulation import run_rolling_backtest
+from screener.backtester.rolling_simulation import (
+    PreparedRollingBacktest,
+    prepare_rolling_backtest,
+    run_prepared_rolling_backtest,
+)
 from screener.backtester.slippage import CompositeSlippage, FixedBpsSlippage
 
 
@@ -74,13 +79,20 @@ class _Window:
     end: date
     settings: AuditSettings
 
-    def run(self, prices: FrozenPrices, **updates: Any) -> BacktestResult:
-        return run_rolling_backtest(
-            self.cfg.validated_update(updates) if updates else self.cfg,
+    def prepare(
+        self, prices: FrozenPrices, cfg: BacktestConfig
+    ) -> PreparedRollingBacktest:
+        return prepare_rolling_backtest(
+            cfg,
             prices,
             start_date=self.start,
             end_date=self.end,
+            strict_signals=True,
         )
+
+    def run(self, prices: FrozenPrices, **updates: Any) -> BacktestResult:
+        cfg = self.cfg.validated_update(updates) if updates else self.cfg
+        return run_prepared_rolling_backtest(self.prepare(prices, cfg), cfg)
 
 
 def ledger_difference(result: BacktestResult) -> float:
@@ -121,6 +133,36 @@ def _entries(
     return entries
 
 
+def _same_signals(
+    left: PreparedRollingBacktest, right: PreparedRollingBacktest, cutoff: pd.Timestamp
+) -> bool:
+    """Check signals before fills, even with no cash or an occupied slot."""
+    a, b = left.candidate_matrices, right.candidate_matrices
+    if a is None or b is None:
+        return a is b
+    for first, second in (
+        (a.signal_mat, b.signal_mat),
+        (a.lookback_ok_mat, b.lookback_ok_mat),
+        (a.filter_mat, b.filter_mat),
+        (a.dollar_vol_mat, b.dollar_vol_mat),
+        (a.rank_score_mat, b.rank_score_mat),
+    ):
+        if first is None or second is None:
+            if first is not second:
+                return False
+        elif not first.loc[:cutoff].equals(second.loc[:cutoff]):
+            return False
+    if left.exit_signals.keys() != right.exit_signals.keys():
+        return False
+    for ticker, exits in left.exit_signals.items():
+        other = right.exit_signals[ticker]
+        if isinstance(exits, str) or isinstance(other, str):
+            return False
+        if not exits.loc[:cutoff].equals(other.loc[:cutoff]):
+            return False
+    return True
+
+
 def _same_prefix(
     left: BacktestResult, right: BacktestResult, cutoff: pd.Timestamp
 ) -> bool:
@@ -130,6 +172,20 @@ def _same_prefix(
         first.to_numpy(), second.to_numpy(), rtol=32 * np.finfo(float).eps, atol=1e-9
     ):
         return False
+
+    # Market selections are recorded on the signal day. A limit selection only
+    # appears after a later fill, so compare its signal panel and actual fills.
+    if left.config.entry_order_type != "limit":
+
+        def orders(result: BacktestResult) -> pd.DataFrame:
+            selected = result.selection
+            if selected.empty:
+                return pd.DataFrame()
+            prefix = selected.loc[pd.to_datetime(selected["signal_date"]) <= cutoff]
+            return prefix.reset_index(drop=True) if len(prefix) else pd.DataFrame()
+
+        if not orders(left).equals(orders(right)):
+            return False
 
     def sales(result: BacktestResult) -> list[Any]:
         return [t for t in result.trades if pd.Timestamp(t.exit_date) <= cutoff]
@@ -285,7 +341,12 @@ def _path_estimates(results: pd.DataFrame) -> dict[str, Any]:
 
 
 def _replay(
-    window: _Window, prices: FrozenPrices, dates: pd.DatetimeIndex, blockers: list[str]
+    window: _Window,
+    prices: FrozenPrices,
+    dates: pd.DatetimeIndex,
+    blockers: list[str],
+    *,
+    zero_volume_stocks: bool,
 ) -> dict[str, Any]:
     s = window.settings
     report: dict[str, Any] = {
@@ -303,6 +364,12 @@ def _replay(
     }
     if blockers:
         return {**report, "reason": " / ".join(blockers)}
+    if zero_volume_stocks and not window.cfg.freeze_quotes:
+        return {
+            **report,
+            "skip_category": "unsupported",
+            "reason": "Zero-volume stock bars require frozen holdings for replay.",
+        }
     evidence = window.cfg.execution_evidence
     covered_ids = {
         evidence.by_ticker[t].security_id
@@ -315,6 +382,7 @@ def _replay(
     ):
         return {
             **report,
+            "skip_category": "unsupported",
             "reason": "Dated sell restrictions cannot be moved to another session",
         }
     if s.block >= len(dates) - 1:
@@ -324,6 +392,8 @@ def _replay(
         }
     try:
         tape = MarketTape(prices, dates)
+    except UnsupportedMarket as exc:
+        return {**report, "skip_category": "unsupported", "reason": str(exc)}
     except ValueError as exc:
         return {**report, "reason": str(exc)}
     rng = np.random.default_rng(s.seed)
@@ -344,7 +414,7 @@ def _replay(
             benchmark = float(result.metrics["benchmark_return"])
             if not np.isfinite(values).all() or not np.isfinite(benchmark):
                 raise ValueError("Non-finite path or benchmark")
-        except (ValueError, ArithmeticError) as exc:
+        except (ValueError, ArithmeticError, RuntimeError) as exc:
             return {
                 **report,
                 "status": "incomplete",
@@ -420,22 +490,20 @@ def _check_coverage(
             "Requested weekday boundary has no observation. Check holidays and price coverage.",
             block=True,
         )
-    if coverage["zero_volume_stock_bars"] and not cfg.freeze_quotes:
-        checks.add(
-            "Zero volume",
-            "warn",
-            "Zero-volume bars can reach assumed terminal sales. Use frozen holdings for replay.",
-            block=True,
-        )
     checks.add(
         "Calendar",
         "unknown",
         f"{coverage['weekdays_without_any_quotes']} weekdays with no quotes across the panel. No external holiday calendar was verified.",
     )
+    checks.add(
+        "Replay volume",
+        "unknown",
+        "Share volume follows the sampled bar. Dollar turnover and capacity change with rebuilt prices.",
+    )
     if cfg.membership_windows or cfg.membership_added:
         checks.add(
             "Universe",
-            "warn",
+            "unknown",
             "Dated membership stays on the original calendar. Verify announcement dates and removed names.",
         )
     else:
@@ -446,12 +514,57 @@ def _check_coverage(
         )
 
 
+def _check_causality(
+    checks: _Checks,
+    window: _Window,
+    prices: FrozenPrices,
+    prepared: PreparedRollingBacktest,
+    observed: BacktestResult,
+) -> list[date]:
+    dates = prepared.master_dates
+    if len(dates) < 3:
+        checks.add(
+            "Future prices",
+            "unknown",
+            "Too few observations to test a prefix",
+            block=True,
+        )
+        return []
+    tested = []
+    # Include the first and penultimate decisions. Bound the extra simulations
+    # for long histories without inspecting returns to choose the cutoffs.
+    for position in np.linspace(0, len(dates) - 2, min(len(dates) - 1, 9), dtype=int):
+        cutoff = dates[position]
+        tested.append(cutoff.date())
+        alternative = window.prepare(prices.perturb_after(cutoff), window.cfg)
+        if not _same_signals(prepared, alternative, cutoff):
+            change = "entry, exit or ranking signals"
+        elif not _same_prefix(
+            observed, run_prepared_rolling_backtest(alternative, window.cfg), cutoff
+        ):
+            change = "orders, sales or equity"
+        else:
+            continue
+        checks.add(
+            "Future prices",
+            "fail",
+            f"Changing later bars changed {change} through {cutoff.date()}",
+            block=True,
+        )
+        return tested
+    checks.add(
+        "Future prices",
+        "pass",
+        f"Changing later bars preserved signals, orders, sales and equity at {len(tested)} cutoffs",
+    )
+    return tested
+
+
 def _check_execution(
     checks: _Checks,
     window: _Window,
     prices: FrozenPrices,
     observed: BacktestResult,
-    dates: pd.DatetimeIndex,
     *,
     has_quotes: bool,
 ) -> list[dict[str, Any]]:
@@ -497,24 +610,6 @@ def _check_execution(
         checks.add(
             "Equity", "fail", "Observed equity reached zero or below", block=True
         )
-    if has_quotes and len(dates) >= 3:
-        cutoff = dates[(len(dates) - 1) // 2]
-        perturbed = window.run(prices.perturb_after(cutoff))
-        unchanged = _same_prefix(observed, perturbed, cutoff)
-        checks.add(
-            "Future prices",
-            "pass" if unchanged else "fail",
-            f"Changing later bars {'preserved' if unchanged else 'changed'} entries, sales and equity through {cutoff.date()}",
-            block=not unchanged,
-        )
-    else:
-        checks.add(
-            "Future prices",
-            "unknown",
-            "Too few observations to test a prefix",
-            block=True,
-        )
-
     scenarios = _scenarios(window, prices) if has_quotes else []
     checks.add(
         "Execution costs",
@@ -550,24 +645,28 @@ def _check_walk_forward(
     adequate = not wf.insufficient_data and not wf.evidence.get("ruined")
     if wf.evidence.get("ruined"):
         checks.add(
-            "Walk-forward",
+            "Walk-forward integrity",
             "fail",
             "Out-of-sample equity reached zero or below",
             block=True,
         )
     elif not adequate:
         checks.add(
-            "Walk-forward",
+            "Walk-forward integrity",
             "unknown",
             "Insufficient walk-forward out-of-sample evidence",
             block=True,
         )
     else:
         checks.add(
-            "Walk-forward",
+            "Walk-forward integrity",
             "pass",
-            f"{len(wf.windows)} eligible folds with {wf.evidence['oos_trade_count']} out-of-sample positions",
+            f"{len(wf.windows)} eligible folds, {wf.evidence['oos_trade_count']} out-of-sample positions "
+            f"and {wf.evidence['oos_return_count']} returns. Minimum position count {settings.min_trades}. "
+            "This checks data integrity only.",
         )
+    for warning in wf.evidence["holding_period_warnings"]:
+        checks.add("Holding period", "warn", warning)
     if wf.overfit_flag:
         checks.add(
             "Generalization",
@@ -614,20 +713,23 @@ def run_backtest_audit(
     cfg, prices = freeze_daily_prices(cfg, fetcher, start_date, end_date, warnings)
     window = _Window(cfg, start_date, end_date, settings)
     dates, coverage = _coverage(prices, window)
-    observed = window.run(prices)
+    prepared = window.prepare(prices, cfg)
+    observed = run_prepared_rolling_backtest(prepared, cfg)
     warnings.extend(observed.warnings)
     checks = _Checks()
     _check_coverage(checks, window, observed, dates, coverage)
+    cutoffs = _check_causality(checks, window, prices, prepared, observed)
     scenarios = _check_execution(
-        checks,
-        window,
-        prices,
-        observed,
-        dates,
-        has_quotes=bool(coverage["stock_marks"]),
+        checks, window, prices, observed, has_quotes=bool(coverage["stock_marks"])
     )
     wf, adequate, declared_dsr = _check_walk_forward(checks, window, prices)
-    replay = _replay(window, prices, dates, checks.blockers)
+    replay = _replay(
+        window,
+        prices,
+        dates,
+        checks.blockers,
+        zero_volume_stocks=bool(coverage["zero_volume_stock_bars"]),
+    )
     if replay["status"] == "completed":
         checks.add(
             "Market replay",
@@ -641,13 +743,11 @@ def run_backtest_audit(
             replay["reason"],
         )
     failed = any(c["status"] == "fail" for c in checks.rows)
-    status = (
-        "failed"
-        if failed
-        else "insufficient_data"
-        if replay["status"] != "completed"
-        else "review"
-    )
+    status = "review"
+    if failed:
+        status = "failed"
+    elif replay["status"] != "completed":
+        status = replay.get("skip_category", "insufficient_data")
     observation = _observation("Observed", observed)
     wf_metrics = dict(wf.aggregate_metrics)
     if not coverage["stock_marks"]:
@@ -665,6 +765,7 @@ def run_backtest_audit(
         "schema_version": 1,
         "status": status,
         "checks": checks.rows,
+        "future_price_cutoffs": cutoffs,
         "warnings": list(dict.fromkeys(warnings)),
         "settings": settings.model_dump(),
         "inputs": {
@@ -686,7 +787,7 @@ def run_backtest_audit(
         },
         "scenarios": scenarios,
         "walk_forward": {
-            "adequate": adequate,
+            "integrity_passed": adequate,
             "evidence": wf.evidence,
             "metrics": wf_metrics,
             "declared_trials_dsr": declared_dsr,

@@ -424,9 +424,11 @@ uv run screener backtest-audit -m us --tickers AAPL,MSFT --benchmark SPY \
   --market-paths 100 --block 20 --seed 42 --json audit.json --report audit.html
 ```
 
-The report checks price coverage, terminal equity against the ledger, and whether changing prices after the midpoint changes earlier entries, exits or equity.
-A single cutoff can detect some future data leaks.
+The report checks price coverage and reconciles terminal equity with the ledger.
+It changes future prices and volume at up to nine cutoffs, then compares signals, ranks, orders, fills and equity through each cutoff.
+This can detect some future data leaks.
 It cannot prove that the input data was available at each decision.
+Invalid input bars and signal errors stop the audit before replay.
 The four stress runs add 10 basis points of slippage per side, double capital, cap entry and exit participation at 5%, or freeze missing quotes.
 Each changes the observed run independently.
 Use `--stress-bps`, `--capital-multiple` and `--stress-participation` to change the assumptions.
@@ -434,6 +436,10 @@ Use `--stress-bps`, `--capital-multiple` and `--stress-participation` to change 
 **Walk-forward evidence** uses one fixed configuration and a temporary trial register.
 The defaults are 126 training days, 42 test days and no embargo, in calendar days.
 Each fold starts flat.
+The walk-forward check verifies data integrity.
+The default minimum is one completed position per training fold and one across the combined test folds, with at least two test returns.
+Use `--min-trades` to raise the position requirement.
+Meeting this minimum cannot establish statistical significance.
 Prior strategy selection can still bias results.
 Use `--effective-trials` to disclose the number of prior searches for a separate deflated Sharpe estimate.
 This assumes a standard deviation of 0.5 for annual Sharpe across trials.
@@ -442,11 +448,12 @@ This assumes a standard deviation of 0.5 for annual Sharpe across trials.
 Each draw samples the same dates for every stock and the benchmark, including overnight gaps, intraday ranges and corresponding volume.
 The engine rebuilds prices relative to the preceding close and reruns signals, ranks, orders, costs and sizing.
 Membership remains on the original calendar.
+Share volume follows each sampled bar, while dollar turnover changes with the rebuilt price.
 The default runs 100 complete rolling simulations in sequence with circular blocks.
 Use `--bootstrap-method stationary` for variable lengths.
 Reported frequencies describe full-window scenarios and are separate from the walk-forward test results.
 
-Replay requires adequate out-of-sample evidence, reconciled holdings and a complete common calendar.
+Replay requires a complete common calendar, reconciled holdings and passing walk-forward integrity checks.
 Use observed sessions for weekday endpoints, including near holidays.
 Missing prices, split transitions and dated sell restrictions on sampled symbols can prevent replay.
 Zero-volume stock bars require frozen holdings.
@@ -456,7 +463,8 @@ It cannot resample external signals, fundamentals, earnings, sectors or options.
 The JSON and HTML explain skipped estimates.
 If one path fails, the audit stops and withholds the estimates for the whole sample.
 A `review` status means that all paths completed and assumptions still need review.
-`insufficient_data` indicates missing evidence, and `failed` indicates a failed check or incomplete simulation.
+`insufficient_data` indicates missing evidence, while `unsupported` identifies an execution or corporate action that cannot be resampled.
+A `failed` check or incomplete simulation returns exit code 1 after writing the requested reports.
 Use the input, code and configuration fingerprints to compare runs.
 
 ### Position sizing (`--sizing`)

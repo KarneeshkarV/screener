@@ -15,7 +15,13 @@ from screener.backtester.core import (
     _RunCaches,
 )
 from screener.backtester.models import BacktestConfig
-from screener.backtester.pine import Node, evaluate_panel_many, parse, required_lookback
+from screener.backtester.pine import (
+    Node,
+    PineError,
+    evaluate_panel_many,
+    parse,
+    required_lookback,
+)
 from screener.backtester.price_panel import PricePanel
 from screener.backtester.rolling_candidates import (
     _build_rolling_candidate_matrices,
@@ -162,36 +168,28 @@ def build_signal_panel(
     earnings_blackout: dict[str, list[date]] | None = None,
     require_next_bar: bool = True,
     max_stale_sessions: int = 0,
+    strict_signals: bool = False,
 ) -> SignalPanel:
     bars_by_tv = panel.bars_by_tv
     exit_signals_by_tv: dict[str, pd.Series | str] = {}
-    if program.exit_ast is None:
-        evaluated_entry = evaluate_panel_many(
-            (program.entry_ast,), bars_by_tv, as_bool_array=True
-        )[0]
-        entry_signals_by_tv = _precompute_entry_signals(
-            bars_by_tv,
-            program.entry_ast,
-            warnings,
-            evaluated=evaluated_entry,
-        )
-    else:
-        evaluated_entry, evaluated_exit = evaluate_panel_many(
-            (program.entry_ast, program.exit_ast),
-            bars_by_tv,
-            as_bool_array=True,
-        )
-        entry_signals_by_tv = _precompute_entry_signals(
-            bars_by_tv,
-            program.entry_ast,
-            warnings,
-            evaluated=evaluated_entry,
-        )
+    nodes = [program.entry_ast]
+    if program.exit_ast is not None:
+        nodes.append(program.exit_ast)
+    results = evaluate_panel_many(nodes, bars_by_tv, as_bool_array=True)
+    if strict_signals:
+        for label, evaluated in zip(("entry", "exit"), results, strict=False):
+            for ticker, value in evaluated.items():
+                if isinstance(value, PineError):
+                    raise ValueError(
+                        f"{ticker} {label} evaluation failed: {value}"
+                    ) from value
+    entry_signals_by_tv = _precompute_entry_signals(
+        bars_by_tv, program.entry_ast, warnings, evaluated=results[0]
+    )
+    if program.exit_ast is not None:
         signal_cache = _RunCaches()
         signal_cache.prewarm_exit_signals(
-            bars_by_tv,
-            program.exit_ast,
-            evaluated=evaluated_exit,
+            bars_by_tv, program.exit_ast, evaluated=results[1]
         )
         exit_signals_by_tv = signal_cache.exit_signals
     filter_signals_by_tv = _precompute_filter_signals(bars_by_tv, inputs)

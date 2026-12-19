@@ -11,6 +11,7 @@ from screener.backtester.audit_report import print_audit, write_audit_html
 from screener.backtester.cli_common import resolve_report_path
 from screener.backtester.display import print_ledger_csv
 from screener.backtester.optimization.reporting import write_json_report
+from screener.backtester.pine import PineError
 from screener.backtester.rolling import rolling_request, rolling_run_options
 from screener.backtester.workflow import resolve_backtest_run
 
@@ -107,7 +108,7 @@ def backtest_audit(json_path: Path | None, **params: Any) -> None:
             settings=settings,
             universe_note=run.universe_note,
         )
-    except ValueError as exc:
+    except (PineError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
     report = resolve_report_path(
         params["report_path"],
@@ -119,8 +120,11 @@ def backtest_audit(json_path: Path | None, **params: Any) -> None:
         write_json_report(audit.report, json_path)
     if report:
         write_audit_html(audit, report)
+    failed = audit.report["status"] == "failed"
     if params["output_csv"]:
         print_ledger_csv(audit.observed)
+        if failed:
+            raise click.exceptions.Exit(1)
         return
     console = agentio.get_console()
     print_audit(audit, console)
@@ -132,3 +136,5 @@ def backtest_audit(json_path: Path | None, **params: Any) -> None:
             from screener.reporting import open_report
 
             open_report(report)
+    if failed:
+        raise click.exceptions.Exit(1)
