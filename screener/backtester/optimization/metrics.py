@@ -22,6 +22,10 @@ def optimization_metrics(
     *,
     sr_trial_std_annual: float | None = None,
 ) -> dict[str, float]:
+    if not result.comparison_eligible:
+        raise ValueError(
+            "Ineligible comparison: " + ", ".join(result.comparison_issues)
+        )
     values = dict(result.metrics)
     if "hit_rate" in values:
         values.setdefault("win_rate", float(values["hit_rate"]))

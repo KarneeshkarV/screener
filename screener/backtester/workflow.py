@@ -109,6 +109,7 @@ class BacktestRequest:
     dashboard_port: int = 8765
     dashboard_dir: Path = Path(".screener/dashboards")
     as_of: date | datetime | None = None
+    evaluation_end: date | datetime | None = None
     from_run: str | None = None
     run_age_days: int = 0
     reserve_multiple: int = 3
@@ -566,6 +567,7 @@ def _resolve_historical(request: BacktestRequest) -> BacktestRun:
         market=market,
         benchmark=request.benchmark or get_market(market).benchmark,
         as_of=as_of_date,
+        evaluation_end=request.evaluation_end,
         tickers=tickers,
         min_price=min_price,
         min_avg_dollar_volume=min_adv,
@@ -588,7 +590,11 @@ def _resolve_historical(request: BacktestRequest) -> BacktestRun:
         ),
         fundamental_fetcher=None,
         start_date=as_of_date,
-        end_date=as_of_date,
+        end_date=(
+            request.evaluation_end.date()
+            if isinstance(request.evaluation_end, datetime)
+            else request.evaluation_end or as_of_date
+        ),
         replay_note=replay_note,
     )
 

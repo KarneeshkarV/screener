@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date, datetime
 from typing import Any
 
 import click
@@ -16,6 +17,12 @@ from screener.backtester.workflow import BacktestRequest, resolve_backtest_run
 from screener.commands._options import as_of_option, market_option
 
 
+def _parse_cutoff(value: str) -> date | datetime:
+    if "T" in value:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M")
+    return datetime.strptime(value, "%Y-%m-%d").date()
+
+
 @click.command(name="backtest-historical")
 @market_option(
     default="us",
@@ -25,6 +32,12 @@ from screener.commands._options import as_of_option, market_option
     param_name="as_of",
     required=False,
     help="Signal evaluation date (YYYY-MM-DD). Required unless --from-run is used.",
+)
+@click.option(
+    "--evaluation-end",
+    type=_parse_cutoff,
+    metavar="DATE",
+    help="Inclusive comparison cutoff (YYYY-MM-DD or intraday UTC bar YYYY-MM-DDTHH:MM). Keep idle cash through this date.",
 )
 @click.option(
     "--from-run",
@@ -140,6 +153,19 @@ def backtest_historical(**params: Any) -> None:
     from screener.backtester import historical as historical_engine
 
     result = historical_engine.run_backtest(run.config, run.price_fetcher)
+    mode = (
+        f"requested end {run.config.evaluation_end}"
+        if run.config.evaluation_end
+        else "replay"
+    )
+    marks = result.equity_curve.index
+    window_note = (
+        f"Historical window: {marks[0]} to {marks[-1]} ({len(marks)} marks, {mode})"
+        if len(marks)
+        else "Historical window unavailable"
+    )
+    if not params["output_csv"]:
+        click.echo(window_note)
     generated_report = resolve_report_path(
         params["report_path"],
         params["output_csv"],
@@ -160,7 +186,7 @@ def backtest_historical(**params: Any) -> None:
             result,
             generated_report,
             title="Historical Backtest Tear Sheet",
-            extra_notes=[universe_note],
+            extra_notes=[universe_note, window_note],
         )
     if params["output_csv"]:
         print_ledger_csv(result)
