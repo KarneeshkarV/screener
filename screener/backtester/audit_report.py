@@ -17,6 +17,7 @@ from screener.report_theme import chart_html, line_chart
 _STATUS = {
     "failed": "Failed checks",
     "insufficient_data": "Insufficient data",
+    "unsupported": "Unsupported market replay",
     "review": "Review assumptions",
 }
 _METRICS = {
@@ -53,7 +54,7 @@ def _summary(report: dict[str, Any]) -> dict[str, str]:
         "Observed return": _pct(observed["return"]),
         "Benchmark": _pct(observed["benchmark_return"]),
         "Out-of-sample return": _pct(wf["metrics"].get("total_return"))
-        if wf["adequate"]
+        if wf["integrity_passed"]
         else "N/A",
         "Eligible folds": f"{len(wf['folds'])} / {wf['evidence']['generated_folds']}",
         "Completed paths": f"{replay['completed_iterations']} / {replay['requested_iterations']}",
@@ -155,7 +156,7 @@ def _observed_chart(audit: BacktestAudit) -> str:
     curve = audit.observed.equity_curve
     if curve.empty or not audit.report["coverage"]["stock_marks"]:
         return '<p class="empty">No observed marks.</p>'
-    returns = curve / audit.observed.config.initial_capital - 1
+    returns = curve / curve.iloc[0] - 1
     series = [{"name": "Strategy", "values": returns.to_list()}]
     bench = audit.observed.benchmark_curve.reindex(curve.index)
     if (
@@ -216,7 +217,7 @@ def write_audit_html(audit: BacktestAudit, path: Path) -> None:
             f'<p class="callout">Risk estimates N/A. {escape(replay["reason"])}</p>'
         )
     warnings = "".join(f"<li>{escape(note)}</li>" for note in data["warnings"])
-    wf_metrics = wf["metrics"] if wf["adequate"] else {}
+    wf_metrics = wf["metrics"] if wf["integrity_passed"] else {}
     oos = _pairs(
         {
             "Out-of-sample positions": str(wf["evidence"]["oos_trade_count"]),
@@ -232,6 +233,7 @@ def write_audit_html(audit: BacktestAudit, path: Path) -> None:
                 "inputs": inputs,
                 "settings": s,
                 "coverage": coverage,
+                "future_price_cutoffs": data["future_price_cutoffs"],
                 "walk_forward_evidence": wf["evidence"],
                 "open_holdings": data["observed"]["open_holdings"],
             },
@@ -249,7 +251,7 @@ def write_audit_html(audit: BacktestAudit, path: Path) -> None:
   <div class="metrics wide">{counts}</div>
   <section class="panel wide"><h2>Observed cumulative return</h2>{_observed_chart(audit)}</section>
   <section class="panel wide" id="checks"><h2>Evidence checks</h2>
-    <p class="empty">Passing a check establishes only the condition named. The future-price test probes one cutoff.</p>
+    <p class="empty">Passing a check establishes only the condition named. Testing selected cutoffs cannot rule out every future data leak.</p>
     {_checks(data)}
   </section>
   <section class="panel" id="market-replay"><h2>Market replay</h2>
@@ -259,7 +261,8 @@ def write_audit_html(audit: BacktestAudit, path: Path) -> None:
     <p class="empty">Recovery starts at the deepest drawdown and ends on regaining the preceding peak.</p>
   </section>
   <section class="panel" id="walk-forward"><h2>Walk-forward evidence</h2>
-    <p class="empty">One fixed configuration. Fold lengths in calendar days are {s["train_days"]} for training,
+    <p class="empty">This checks minimum data requirements for a fixed configuration. It cannot establish statistical significance.
+    Fold lengths in calendar days are {s["train_days"]} for training,
     {s["embargo_days"]} for the embargo and {s["test_days"]} for testing. Holdings close at the fold boundary.</p>
     {oos}
     <p class="empty">The declared-trial adjustment assumes a 0.5 standard deviation of annual Sharpe across trials.</p>

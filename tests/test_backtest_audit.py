@@ -170,7 +170,9 @@ def test_one_snapshot_reproducible_paths_and_isolated_trials(
     assert report["observed"]["ledger_difference"] == pytest.approx(0, abs=1e-7)
     checks = {r["name"]: r["status"] for r in report["checks"]}
     assert checks["Future prices"] == "pass" and checks["Universe"] == "unknown"
-    assert checks["Walk-forward"] == "pass" and checks["Calendar"] == "unknown"
+    assert (
+        checks["Walk-forward integrity"] == "pass" and checks["Calendar"] == "unknown"
+    )
     assert len(report["scenarios"]) == 4
     assert report["scenarios"][0]["return"] < report["observed"]["return"]
     assert report["scenarios"][1]["final_equity"] == pytest.approx(
@@ -206,7 +208,7 @@ def test_no_trades_and_short_history_cannot_pass_the_evidence_gate(tmp_path):
     ]:
         report = run.report
         assert report["status"] == "insufficient_data"
-        assert not report["walk_forward"]["adequate"]
+        assert not report["walk_forward"]["integrity_passed"]
         replay = report["market_replay"]
         assert not replay["completed_iterations"] and replay["estimates"] is None
         assert "walk-forward" in replay["reason"]
@@ -256,7 +258,9 @@ def test_missing_or_incompatible_inputs_do_not_silently_change_the_sample(kind, 
         s = _settings(block=61)
     report = _audit(frames, cfg=cfg, settings=s).report
     replay = report["market_replay"]
-    assert report["status"] == "insufficient_data" and replay["status"] == "skipped"
+    unsupported = kind in ("split", "missing_volume", "locked")
+    assert report["status"] == ("unsupported" if unsupported else "insufficient_data")
+    assert replay["status"] == "skipped"
     assert reason in replay["reason"] and replay["estimates"] is None
     if kind == "gap":
         assert report["coverage"]["missing_quotes"] == 2
@@ -490,6 +494,24 @@ def test_external_inputs_require_their_own_replay_model(flags):
         _audit(cfg=_config(**flags))
 
 
+@pytest.mark.parametrize("side", ["entry", "exit"])
+def test_partial_signal_failure_cannot_reduce_the_audited_universe(side):
+    frames = _frames()
+    frames["AAA"]["raw_close"] = frames["AAA"].close
+    cfg = _config(**{f"{side}_expr": "raw_close > 0"})
+    with pytest.raises(ValueError, match=f"BBB {side} evaluation failed.*raw_close"):
+        _audit(frames, cfg=cfg)
+
+
+def test_cli_reports_invalid_expression_without_fetching(tmp_path):
+    args = _command(tmp_path)
+    args[args.index("--entry") + 1] = "close >"
+    fetcher = SingleFetch(_frames())
+    run = CliRunner().invoke(cli, args, obj=fetcher)
+    assert run.exit_code == 1 and "Error:" in run.output
+    assert fetcher.calls == 0
+
+
 def test_external_precomputed_signals_are_not_carried_into_market_draws():
     frames = _frames()
     frames["AAA"]["vendor_score"] = 2.5
@@ -562,3 +584,123 @@ def test_future_partial_sales_may_only_change_roundoff_in_a_reconstructed_lot():
     assert audit._same_prefix(baseline, alternate, cutoff)
     alternate.equity_curve.iloc[20] += 0.01
     assert not audit._same_prefix(baseline, alternate, cutoff)
+
+
+@pytest.mark.parametrize("lead", [1, 3, 5, 10, 20])
+@pytest.mark.parametrize("side", ["entry", "exit"])
+def test_future_price_probe_catches_leaks_before_a_fill(monkeypatch, side, lead):
+    from screener.backtester import signal_panel
+
+    original = signal_panel.evaluate_panel_many
+
+    def lookahead(nodes, bars, **kwargs):
+        results = original(nodes, bars, **kwargs)
+        for symbol, frame in bars.items():
+            close = frame.close
+            results[0 if side == "entry" else 1][symbol] = (
+                close.shift(-lead) > close
+            ).to_numpy()
+        return results
+
+    monkeypatch.setattr(signal_panel, "evaluate_panel_many", lookahead)
+    report = _audit(cfg=_config(exit_expr="close < 0")).report
+    assert report["status"] == "failed"
+    assert report["market_replay"]["status"] == "skipped"
+    assert report["market_replay"]["estimates"] is None
+    assert "signals" in report["market_replay"]["reason"]
+    assert report["future_price_cutoffs"]
+
+
+def test_cutoffs_include_decisions_but_do_not_require_same_later_limit_fills():
+    cfg = _config(entry_order_type="limit", entry_limit_bps=70, entry_limit_ttl_bars=3)
+    run = _audit(cfg=cfg)
+    assert run.report["status"] == "review"
+    cutoffs = run.report["future_price_cutoffs"]
+    assert len(cutoffs) == len(set(cutoffs)) == 9
+    assert cutoffs[0] == START.isoformat()
+    assert cutoffs[-1] == run.observed.equity_curve.index[-2].date().isoformat()
+    observed = _audit().observed
+    cutoff = pd.Timestamp(observed.selection.iloc[0]["signal_date"])
+    assert cutoff < pd.Timestamp(observed.trades[0].entry_date)
+    changed = observed.model_copy(deep=True)
+    changed.selection.loc[0, "ticker"] = "LEAK"
+    assert not audit._same_prefix(observed, changed, cutoff)
+
+
+def test_listing_filter_quarantines_invalid_prints_before_price_validation():
+    frames = _frames()
+    frames["AAA"].iloc[:2, 1] = -99
+    evidence = _evidence(listed_on="2024-01-03")
+    report = _audit(frames, cfg=_config(execution_evidence=evidence)).report
+    assert report["status"] == "review"
+    assert any("excluded 2 bars outside" in w for w in report["warnings"])
+
+
+def test_long_hold_and_replay_assumptions_are_visible_in_the_checks():
+    cfg = _config(hold=20, membership_added=(("BBB", START), ("AAA", START)))
+    report = _audit(cfg=cfg).report
+    checks = {row["name"]: row for row in report["checks"]}
+    assert checks["Holding period"]["status"] == "warn"
+    assert "original calendar" in checks["Universe"]["detail"]
+    assert "Dollar turnover" in checks["Replay volume"]["detail"]
+    assert "integrity only" in checks["Walk-forward integrity"]["detail"]
+
+
+@pytest.mark.parametrize("csv", [True, False])
+def test_failed_replay_writes_diagnostics_and_returns_failure(
+    tmp_path, monkeypatch, csv
+):
+    def cannot_execute(self, indices):
+        raise RuntimeError("synthetic path could not execute")
+
+    monkeypatch.setattr(MarketTape, "draw", cannot_execute)
+    args = _command(tmp_path)
+    if csv:
+        args.append("--csv")
+    run = CliRunner().invoke(cli, args, obj=SingleFetch(_frames()))
+    assert run.exit_code == 1
+    report = json.loads((tmp_path / "audit.json").read_text())
+    assert report["status"] == "failed"
+    assert report["market_replay"]["estimates"] is None
+    assert "synthetic path could not execute" in (tmp_path / "audit.html").read_text()
+    if csv:
+        assert run.output.startswith("ticker,rank,signal_date")
+
+
+def test_india_replay_reconciles_dividends_on_partial_whole_share_sales():
+    source = _frames()
+    frames = {"AAA.NS": source["AAA"], "BBB.NS": source["BBB"], "^NSEI": source["SPY"]}
+    for frame in frames.values():
+        frame["dividend"] = 0.0
+        frame.loc[frame.index[::3], "dividend"] = 1.2
+        frame["split_factor"] = frame["raw_split_factor"] = 1.0
+        frame["stock_splits"] = 0.0
+        frame["raw_close"] = frame["close"]
+        frame["dollar_volume"] = frame.close * frame.volume
+    frames["^NSEI"]["volume"] = 0
+    cfg = _config(
+        market="india",
+        tickers=("NSE:AAA", "NSE:BBB"),
+        benchmark="^NSEI",
+        cost_model="india",
+        price_adjustment="splits_only",
+        hold=5,
+        max_exit_volume_participation=0.10,
+        partial_exits=((0.007, 0.5),),
+    )
+    run = _audit(frames, cfg=cfg, settings=_settings(paths=3, method="stationary"))
+    assert run.report["market_replay"]["completed_iterations"] == 3
+    tranches = {}
+    for trade in run.observed.trades:
+        assert trade.shares == int(trade.shares)
+        tranches.setdefault((trade.ticker, trade.open_seq), []).append(trade.shares)
+        bars = frames[trade.ticker.removeprefix("NSE:") + ".NS"]
+        entitled = (bars.index > pd.Timestamp(trade.entry_date)) & (
+            bars.index <= pd.Timestamp(trade.exit_date)
+        )
+        assert trade.dividend_income == pytest.approx(
+            trade.shares * bars.loc[entitled, "dividend"].sum()
+        )
+    partials = [lot for lot in tranches.values() if len(lot) == 2]
+    assert partials and all(lot[0] == sum(lot) // 2 for lot in partials)
+    assert any(lot[1] > lot[0] for lot in partials)

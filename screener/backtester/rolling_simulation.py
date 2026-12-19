@@ -497,6 +497,7 @@ def prepare_rolling_backtest(
     end_date: date,
     earnings_blackout: dict[str, list[date]] | None = None,
     fundamental_fetcher: FundamentalFetcher | None = None,
+    strict_signals: bool = False,
 ) -> PreparedRollingBacktest:
     if cfg.fundamentals_provider and fundamental_fetcher is None:
         raise ValueError("fundamentals_provider requires a resolved FundamentalFetcher")
@@ -524,6 +525,7 @@ def prepare_rolling_backtest(
         end_ts=end_ts,
         warnings=warnings,
         earnings_blackout=earnings_blackout,
+        strict_signals=strict_signals,
     )
 
     early_result: BacktestResult | None = None

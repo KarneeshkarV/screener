@@ -52,10 +52,16 @@ class FrozenPrices:
     def perturb_after(self, cutoff: pd.Timestamp) -> FrozenPrices:
         """Change every future price and volume without changing dates or the prefix."""
         changed = {}
-        for i, (symbol, frame) in enumerate(sorted(self.frames.items())):
+        # A single scale per symbol leaves most future returns unchanged.
+        rng = np.random.default_rng(cutoff.toordinal())
+        for symbol, frame in sorted(self.frames.items()):
             later = frame.index > cutoff
             prices = frame.copy()
-            factor = 1.37 if i % 2 else 0.61
+            shock = rng.uniform(0.20, 0.40, len(frame)) * rng.choice(
+                (-1, 1), len(frame)
+            )
+            factor = 1.0 + shock
+            volume = rng.integers(2, 5, len(frame))
             for col in (
                 *_PRICES,
                 "raw_close",
@@ -66,9 +72,9 @@ class FrozenPrices:
             ):
                 if col in prices:
                     multiplier = (
-                        2.0
+                        volume
                         if col == "volume"
-                        else factor * (2 if col == "dollar_volume" else 1)
+                        else factor * (volume if col == "dollar_volume" else 1)
                     )
                     prices[col] = frame[col].where(~later, frame[col] * multiplier)
             changed[symbol] = prices
@@ -135,11 +141,12 @@ def freeze_daily_prices(
             raise ValueError(
                 f"{symbol} has external signal inputs that cannot be resampled: {sorted(external)}"
             )
-        _validate_bars(symbol, frame)
         # Derived features must be prepared anew by the strategy on each replay.
         frames[symbol] = frame.loc[:, frame.columns.isin(_PRICE_FIELDS)]
     if cfg.execution_evidence:
         frames = cfg.execution_evidence.valid_prices(frames, symbols, warnings)
+    for symbol, frame in frames.items():
+        _validate_bars(symbol, frame)
     return cfg, FrozenPrices(frames)
 
 
@@ -166,6 +173,10 @@ def _continuity_factors(levels: np.ndarray, draws: np.ndarray) -> np.ndarray:
     return np.cumprod(prior / levels[draws])
 
 
+class UnsupportedMarket(ValueError):
+    """A valid observed market that the scenario model cannot resample."""
+
+
 @dataclass(frozen=True)
 class MarketTape:
     prices: FrozenPrices
@@ -182,10 +193,14 @@ class MarketTape:
                 "stock_splits" in window
                 and (window["stock_splits"].iloc[1:].fillna(0) != 0).any()
             ):
-                raise ValueError(f"{symbol} has a split inside the sampled period")
+                raise UnsupportedMarket(
+                    f"{symbol} has a split inside the sampled period"
+                )
             for col in ("split_factor", "raw_split_factor"):
                 if col in window and not window[col].eq(1).all():
-                    raise ValueError(f"{symbol} has unresolved split adjustments")
+                    raise UnsupportedMarket(
+                        f"{symbol} has unresolved split adjustments"
+                    )
             for col in ("raw_close", "adj_close"):
                 if col in window:
                     levels = window[col].to_numpy(dtype=float)
@@ -201,6 +216,7 @@ class MarketTape:
             or (indices >= len(indices)).any()
         ):
             raise ValueError("Expected one valid source index per return")
+        indices = indices.astype(np.intp, copy=False)
         rebuilt = {}
         for symbol, frame in self.prices.frames.items():
             source = frame.loc[self.dates[0] : self.dates[-1]]

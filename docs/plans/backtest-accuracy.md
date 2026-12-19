@@ -110,7 +110,9 @@ Circular sampling remains the default and has a fixed reference result from befo
 Use `backtest-audit` for daily price-driven rolling strategies.
 Freeze a single provider response with warmup and keep a reproducible fingerprint of the data, config, code and dependency lock.
 Use the existing walk-forward implementation with one fixed configuration, flat fold boundaries and the chosen embargo.
-Risk estimates require adequate out-of-sample evidence, valid data, reconciled holdings and an unchanged simulation prefix when later prices change.
+Risk estimates require the existing walk-forward integrity checks, valid data, reconciled holdings and an unchanged simulation prefix when later prices change.
+Report the minimum number of trades and warn when a holding period cannot fit a test fold.
+The integrity check alone cannot establish statistical significance.
 
 For each market path, keep the historical warmup and the first observation fixed.
 Use the same sampled bar indices for every stock and the benchmark.
@@ -127,6 +129,9 @@ Distinguish full-window scenario results from walk-forward outcomes.
 - Confirm the same seed reproduces outcomes and at least one synthetic path changes orders on a signal-dependent fixture.
 - Prevent risk estimates for unresolved holdings, failed accounting, weak out-of-sample evidence and incomplete or unsupported data.
   Supply a reason for each skipped simulation.
+- Alter prices and volume after up to nine predetermined cutoffs.
+  Detect injected entry and exit signals that read 1, 3, 5, 10 or 20 bars into the future.
+  Check decisions before fills and allow future limit fills to change.
 - Check the console, strict JSON and responsive HTML using offline fixtures.
   Reports must distinguish observed results, stress assumptions, evidence gaps and trial counts.
 
