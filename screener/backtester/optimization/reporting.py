@@ -515,11 +515,18 @@ def write_research_html_report(data: Mapping[str, Any], path: Path | str) -> Non
         )
 
     mc_rows = [
-        ("Iterations", monte_carlo.get("iterations")),
+        ("Requested iterations", monte_carlo.get("iterations")),
+        (
+            "Completed iterations",
+            monte_carlo.get("completed_iterations", monte_carlo.get("iterations")),
+        ),
         ("Source", monte_carlo.get("source") or monte_carlo.get("trade_source")),
         ("Method", monte_carlo.get("method")),
         ("Equity bars", monte_carlo.get("equity_bars")),
-        ("Block", monte_carlo.get("block")),
+        (
+            "Requested block",
+            monte_carlo.get("requested_block", monte_carlo.get("block")),
+        ),
         ("OOS trade count", monte_carlo.get("trade_count")),
         (
             "Median return",
@@ -542,6 +549,13 @@ def write_research_html_report(data: Mapping[str, Any], path: Path | str) -> Non
         ),
         ("Risk of ruin", format_unsigned_pct(monte_carlo.get("risk_of_ruin"))),
     ]
+    mc_notice = ""
+    if monte_carlo.get("status") == "skipped":
+        mc_rows = [(key, "N/A" if value == "-" else value) for key, value in mc_rows]
+        reason = html_lib.escape(
+            str(monte_carlo.get("reason") or "Insufficient evidence")
+        )
+        mc_notice = f'<p class="meta"><strong>Simulation skipped.</strong> {reason}</p>'
     mc_table = _html_table(["Metric", "Value"], mc_rows)
 
     integrity_note = str(
@@ -584,7 +598,9 @@ def write_research_html_report(data: Mapping[str, Any], path: Path | str) -> Non
         ),
         (
             "MC 5th-pct return",
-            format_result_value(summary.get("mc_return_p05"), "pct"),
+            "N/A"
+            if summary.get("mc_reason")
+            else format_result_value(summary.get("mc_return_p05"), "pct"),
             _sign_status(summary.get("mc_return_p05")),
         ),
         ("MC source", summary.get("mc_source"), None),
@@ -685,7 +701,7 @@ def write_research_html_report(data: Mapping[str, Any], path: Path | str) -> Non
         (
             '<section class="panel">'
             "<h2>Monte Carlo (OOS equity block bootstrap)</h2>"
-            f"{mc_table}"
+            f"{mc_notice}{mc_table}"
             "</section>"
         ),
         (f'<section class="panel"><h2>Summary</h2>{summary_table}</section>'),

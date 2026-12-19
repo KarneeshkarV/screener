@@ -439,7 +439,9 @@ def _monte_carlo_sections(
 ) -> str:
     if paths.terminal_returns.size == 0:
         return _empty_section(
-            "monte-carlo-paths", "Simulated Equity Paths", "No equity curve data."
+            "monte-carlo-paths",
+            "Simulated Equity Paths",
+            f"Monte Carlo skipped. {mc.skip_reason}. 0 of {mc.iterations:,} iterations completed. Risk estimates N/A.",
         )
     equity = result.equity_curve
     realized_return = float(result.metrics.get("total_return", 0.0))

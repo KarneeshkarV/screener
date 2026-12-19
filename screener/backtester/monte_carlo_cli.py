@@ -149,6 +149,10 @@ def backtest_monte_carlo(**params: Any) -> None:
     except ValueError as exc:
         raise click.ClickException(_flag_message(exc)) from exc
     result.metrics.update(equity_monte_carlo_metrics(mc))
+    if mc.skip_reason:
+        result.warnings.append(
+            f"Monte Carlo skipped: {mc.skip_reason}. Risk estimates N/A."
+        )
 
     generated_report = resolve_report_path(
         params["report_path"],
@@ -167,7 +171,14 @@ def backtest_monte_carlo(**params: Any) -> None:
     if json_path:
         from screener.backtester.optimization.reporting import write_json_report
 
-        write_json_report(mc.model_dump(mode="json"), json_path)
+        write_json_report(
+            {
+                **mc.report_payload(),
+                "requested_block": block,
+                "source": "rolling_equity",
+            },
+            json_path,
+        )
     if params["output_csv"]:
         print_ledger_csv(result)
         return
@@ -179,10 +190,15 @@ def backtest_monte_carlo(**params: Any) -> None:
     )
     if run.universe_note:
         console.print(f"[dim]Universe: {run.universe_note}[/dim]")
-    console.print(
-        f"[dim]Monte Carlo: {mc.iterations:,} iterations, {mc.bars:,} bars, "
-        f"block {mc.block}, seed {mc.seed}[/dim]"
-    )
+    if mc.skip_reason:
+        console.print(
+            f"Monte Carlo: 0 of {mc.iterations:,} iterations completed. Risk estimates N/A."
+        )
+    else:
+        console.print(
+            f"[dim]Monte Carlo: {mc.iterations:,} iterations, {mc.bars:,} bars, "
+            f"block {mc.block}, seed {mc.seed}[/dim]"
+        )
     print_backtest(result, show_ledger=False)
     if generated_report:
         from screener.reporting import windows_report_path
