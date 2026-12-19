@@ -964,6 +964,9 @@ def test_research_report_ruined_oos_equity_skips_monte_carlo_and_returns_fail(
         out_path=tmp_path / "ruined_report",
     )
     assert payload["summary"]["verdict"] == "FAIL: walk-forward OOS equity ruined"
+    assert payload["monte_carlo"]["completed_iterations"] == 0
+    assert payload["monte_carlo"]["risk_of_ruin"] is None
+    assert "ruined" in payload["monte_carlo"]["reason"]
     assert payload["monte_carlo"]["source"] == "none"
 
 

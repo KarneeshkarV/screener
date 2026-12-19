@@ -797,14 +797,17 @@ def optimize_validate(
     table = Table(title="Monte Carlo Validation", show_header=True, header_style="bold")
     table.add_column("Metric")
     table.add_column("Value", justify="right")
-    for key, value in result.model_dump().items():
-        if isinstance(value, float):
+    payload = result.report_payload()
+    for key, value in payload.items():
+        if value is None:
+            table.add_row(key, "N/A")
+        elif isinstance(value, float):
             table.add_row(key, f"{value:.4f}")
         else:
             table.add_row(key, str(value))
     Console().print(table)
     if json_path:
-        write_json_report(result.model_dump(mode="json"), json_path)
+        write_json_report(payload, json_path)
 
 
 def _parse_param_specs(params: tuple[str, ...]) -> dict[str, list[Any]]:
