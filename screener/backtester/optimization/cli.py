@@ -14,7 +14,12 @@ from typing import cast as type_cast
 import click
 from pydantic import ValidationError
 
-from screener.backtester.cli_common import missing_quote_option, resolve_min_filters
+from screener.backtester.cli_common import (
+    execution_options,
+    missing_quote_option,
+    resolve_min_filters,
+)
+from screener.backtester.execution_evidence import ExecutionEvidence
 from screener.backtester.data import PriceFetcher
 from screener.backtester.fundamentals import (
     fundamental_filing_lag_days,
@@ -180,6 +185,9 @@ def _base_config(
     min_avg_dollar_volume: float | None,
     adv_window: int,
     compounding: bool,
+    execution_evidence: ExecutionEvidence | None = None,
+    block_circuit_lock_sells: bool = False,
+    max_exit_volume_participation: float | None = None,
     missing_quote_policy: Literal["assume_delisted", "freeze"] = "assume_delisted",
     risk_free_rate: float = 0.0,
 ) -> BacktestConfig:
@@ -224,6 +232,9 @@ def _base_config(
         avg_dollar_volume_window=int(adv_window),
         reinvest=True,
         missing_quote_policy=missing_quote_policy,
+        execution_evidence=execution_evidence,
+        block_circuit_lock_sells=block_circuit_lock_sells,
+        max_exit_volume_participation=max_exit_volume_participation,
         compounding=bool(compounding),
         risk_free_rate=float(risk_free_rate),
         fundamental_fields=tuple(
@@ -304,6 +315,7 @@ def optimize() -> None:
 def _common_options(fn: Callable[P, R]) -> Callable[P, R]:
     options = [
         market_option(default="us"),
+        execution_options,
         missing_quote_option("rolling"),
         click.option(
             "--start",
@@ -480,6 +492,9 @@ def optimize_grid(**kwargs) -> None:
         adv_window=kwargs["adv_window"],
         compounding=kwargs["compounding"],
         missing_quote_policy=kwargs["missing_quote_policy"],
+        block_circuit_lock_sells=kwargs["block_circuit_lock_sells"],
+        max_exit_volume_participation=kwargs["max_exit_volume_participation"],
+        execution_evidence=kwargs["execution_evidence"],
         risk_free_rate=kwargs["risk_free_rate"],
     )
     cfg, fundamental_fetcher = _optimization_collaborators(
@@ -595,6 +610,9 @@ def optimize_walk_forward(
         adv_window=kwargs["adv_window"],
         compounding=kwargs["compounding"],
         missing_quote_policy=kwargs["missing_quote_policy"],
+        block_circuit_lock_sells=kwargs["block_circuit_lock_sells"],
+        max_exit_volume_participation=kwargs["max_exit_volume_participation"],
+        execution_evidence=kwargs["execution_evidence"],
         risk_free_rate=kwargs["risk_free_rate"],
     )
     try:
@@ -1132,6 +1150,9 @@ def research_report(
         adv_window=kwargs["adv_window"],
         compounding=kwargs["compounding"],
         missing_quote_policy=kwargs["missing_quote_policy"],
+        block_circuit_lock_sells=kwargs["block_circuit_lock_sells"],
+        max_exit_volume_participation=kwargs["max_exit_volume_participation"],
+        execution_evidence=kwargs["execution_evidence"],
         risk_free_rate=kwargs["risk_free_rate"],
     )
     cfg = cfg.validated_update(

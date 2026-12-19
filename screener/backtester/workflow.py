@@ -20,6 +20,7 @@ from screener.backtester.cli_common import (
     validate_sizing,
 )
 from screener.backtester.data import PriceFetcher
+from screener.backtester.execution_evidence import ExecutionEvidence
 from screener.backtester.fundamentals import (
     build_fundamental_fetcher,
     fundamental_filing_lag_days,
@@ -127,6 +128,9 @@ class BacktestRequest:
     limit_fill_mode: str = "trade_through"
     max_volume_participation: float | None = None
     block_circuit_lock_buys: bool = False
+    block_circuit_lock_sells: bool = False
+    max_exit_volume_participation: float | None = None
+    execution_evidence: ExecutionEvidence | None = None
     missing_quote_policy: Literal["assume_delisted", "freeze"] = "assume_delisted"
     delisting_haircut: float = 0.0
     max_position_pct: float | None = None
@@ -200,6 +204,9 @@ def _build_config(
             max_volume_participation=request.max_volume_participation,
             block_circuit_lock_buys=bool(request.block_circuit_lock_buys),
             missing_quote_policy=request.missing_quote_policy,
+            execution_evidence=request.execution_evidence,
+            max_exit_volume_participation=request.max_exit_volume_participation,
+            block_circuit_lock_sells=request.block_circuit_lock_sells,
             delisting_haircut=float(request.delisting_haircut),
             partial_exits=partial_exits,
             top=int(request.top),

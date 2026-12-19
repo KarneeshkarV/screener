@@ -14,10 +14,17 @@ from screener.backtester.core import (
     _fire_partial_exits_at_bar,
     _FrameCache,
     _maybe_credit_dividends,
+    _sell_available,
     _SlotState,
     refresh_exit_liquidity,
 )
-from screener.backtester.fills import FillModel, is_zero_volume_bar
+from screener.backtester.execution_evidence import bar_decision_time
+from screener.backtester.fills import (
+    FillModel,
+    is_zero_volume_bar,
+    sale_capacity,
+    _nominal_price_ratio,
+)
 from screener.backtester.models import BacktestConfig
 from screener.backtester.portfolio import Portfolio
 from screener.backtester.price_frames import _snapped
@@ -106,6 +113,58 @@ def _locate_bar_or_last_prior(
     return None, int(prior_positions[-1])
 
 
+def _begin_sale_bar(
+    state: _SlotState,
+    bars: pd.DataFrame,
+    idx: int,
+    cfg: BacktestConfig,
+    warnings: list[str] | None = None,
+) -> None:
+    if not cfg.constrained_exits or state.sell_bar == idx:
+        return
+    state.sell_bar = idx
+    capacity, reason = sale_capacity(
+        cfg, state.ticker, bars, idx, state.frame_cache, share_scale=state.nominal_ratio
+    )
+    if capacity == 0 and warnings is not None and reason != state.sell_restriction:
+        warnings.append(
+            f"{state.ticker}: {reason} blocked sales on {_bar_label(bars.index[idx], cfg)}"
+        )
+    state.sell_remaining = capacity
+    state.sell_restriction = reason
+
+
+def _settle_delisting(
+    state: _SlotState,
+    bars: pd.DataFrame,
+    day: pd.Timestamp,
+    cfg: BacktestConfig,
+    portfolio: Portfolio,
+) -> bool | None:
+    """None means still listed or no contemporaneous evidence."""
+    evidence = cfg.execution_evidence
+    if evidence is None:
+        return None
+    listing = evidence.delisting_at(state.ticker, day, cfg.market, cfg.interval)
+    if listing is None:
+        return None
+    payment = evidence.payments.get(listing.security_id)
+    now = bar_decision_time(day, cfg.market, cfg.interval)
+    if payment is None or max(payment.available_at, payment.paid_at) > now:
+        portfolio.unresolved_reasons[state.ticker] = (
+            "confirmed delisting awaiting settlement"
+        )
+        return False
+    i = int(bars.index.searchsorted(day, side="right")) - 1
+    scale = _nominal_price_ratio(
+        bars, i, state.frame_cache, default=state.nominal_ratio
+    )
+    portfolio.close(
+        state.ticker, _bar_label(day, cfg), payment.cash_per_share / scale, "settlement"
+    )
+    return True
+
+
 def _close_slot_at_day(
     *,
     slot_id: int,
@@ -119,6 +178,11 @@ def _close_slot_at_day(
     warnings: list[str] | None = None,
     calendar_sessions: pd.DatetimeIndex | None = None,
 ) -> bool:
+    settled = _settle_delisting(state, bars, day, cfg, portfolio)
+    if settled is not None:
+        if settled:
+            slot_states[slot_id] = None
+        return settled
     frame_cache = state.frame_cache
     exact_idx, last_prior_idx = _locate_bar_or_last_prior(bars, day, frame_cache)
     if exact_idx is None:
@@ -130,7 +194,7 @@ def _close_slot_at_day(
             calendar_sessions,
         ):
             return False
-        if cfg.missing_quote_policy == "freeze":
+        if cfg.freeze_quotes:
             if not state.quote_gap and warnings is not None:
                 warnings.append(
                     f"{state.ticker}: holding frozen after three missing sessions on {_bar_label(day, cfg)}"
@@ -158,7 +222,8 @@ def _close_slot_at_day(
         return False
     if not entry_bar:
         _maybe_credit_dividends(portfolio, state, bars, i, cfg)
-    if is_zero_volume_bar(bars, i, frame_cache):
+    _begin_sale_bar(state, bars, i, cfg, warnings)
+    if is_zero_volume_bar(bars, i, frame_cache) and not cfg.constrained_exits:
         if _exit_expr_due(state, i):
             state.exit_expr_pending = True
         return False
@@ -167,7 +232,27 @@ def _close_slot_at_day(
     if position is None:
         slot_states[slot_id] = None
         return True
-    targets_allowed = not entry_bar or state.entry_at_open
+    if state.pending_exit is not None:
+        if state.sell_remaining <= 0:
+            return False
+        # The stop or time condition was triggered earlier. Cross at the next available open.
+        fill = fill_model.exit_price(
+            reason="exit_expr",
+            close=float(bars["open"].iloc[i]),
+            shares=min(position.shares, state.sell_remaining),
+            adv_shares=state.adv_shares,
+            sigma_daily=state.sigma_daily,
+            half_spread=state.half_spread,
+        )
+        closed = _sell_available(
+            state, bars, i, portfolio, _bar_label(day, cfg), fill, state.pending_exit
+        )
+        if closed:
+            slot_states[slot_id] = None
+        return closed
+    targets_allowed = (
+        not entry_bar or state.entry_at_open
+    ) and state.sell_restriction != "zero volume"
     labels = state.session_labels
     session_overdue = labels is not None and labels[i] != labels[state.entry_idx]
     if (
@@ -189,7 +274,7 @@ def _close_slot_at_day(
         i,
         cfg,
         fill_model,
-        shares=position.shares,
+        shares=min(position.shares, state.sell_remaining),
         exit_phase="protection",
         targets_allowed=targets_allowed,
     )
@@ -206,21 +291,19 @@ def _close_slot_at_day(
             i,
             cfg,
             fill_model,
-            shares=position.shares,
+            shares=min(position.shares, state.sell_remaining),
             exit_phase="remaining",
             targets_allowed=targets_allowed,
         )
     if exit_ is None:
         return False
     fill, reason = exit_
-    portfolio.close(
-        ticker=state.ticker,
-        exit_date=_bar_label(day, cfg),
-        exit_price=fill,
-        reason=reason,
+    closed = _sell_available(
+        state, bars, i, portfolio, _bar_label(day, cfg), fill, reason
     )
-    slot_states[slot_id] = None
-    return True
+    if closed:
+        slot_states[slot_id] = None
+    return closed
 
 
 def _close_at_last_bar(
@@ -241,7 +324,7 @@ def _close_at_last_bar(
         reason=reason,
         close=close_price,
         shares=(
-            position.shares
+            min(position.shares, state.sell_remaining)
             if (position := portfolio.get_position(state.ticker)) is not None
             else 0.0
         ),
@@ -249,13 +332,14 @@ def _close_at_last_bar(
         sigma_daily=state.sigma_daily,
         half_spread=state.half_spread,
     )
-    portfolio.close(
-        ticker=state.ticker,
-        exit_date=_bar_label(
-            exit_day if exit_day is not None else bars.index[last_idx], cfg
-        ),
-        exit_price=fill,
-        reason=reason,
+    _sell_available(
+        state,
+        bars,
+        last_idx,
+        portfolio,
+        _bar_label(exit_day if exit_day is not None else bars.index[last_idx], cfg),
+        fill,
+        reason,
     )
 
 
@@ -323,13 +407,15 @@ def _force_close_open_slots(
         if tail.empty:
             continue
         last_bar_ts = pd.Timestamp(tail.index[-1])
-        if cfg.missing_quote_policy == "freeze" and (
+        if cfg.freeze_quotes and (
             (exit_day is not None and last_bar_ts < exit_day)
             or is_zero_volume_bar(
                 bars, int(bars.index.searchsorted(last_bar_ts)), state.frame_cache
             )
         ):
             continue
+        last_idx = int(bars.index.searchsorted(last_bar_ts))
+        _begin_sale_bar(state, bars, last_idx, cfg)
         close_day = (
             exit_day
             if exit_day is not None and pd.Timestamp(exit_day) > last_bar_ts
@@ -338,13 +424,16 @@ def _force_close_open_slots(
         _close_at_last_bar(
             state=state,
             bars=bars,
-            last_idx=int(bars.index.searchsorted(tail.index[-1])),
+            last_idx=last_idx,
             cfg=cfg,
             portfolio=portfolio,
             fill_model=fill_model,
             exit_day=close_day,
         )
-        slot_states[slot_id] = None
+        if portfolio.get_position(state.ticker) is None:
+            slot_states[slot_id] = None
+        elif state.sell_restriction:
+            portfolio.unresolved_reasons[state.ticker] = state.sell_restriction
 
 
 class DayLoop:

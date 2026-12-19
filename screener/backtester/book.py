@@ -58,6 +58,14 @@ def fill_pending_entries(
         bars = bars_by_ticker[order.ticker]
         if day <= pd.Timestamp(order.signal_date):
             continue
+        if cfg.execution_evidence is not None:
+            restriction = cfg.execution_evidence.entry_restriction(
+                order.ticker, day, cfg.market, cfg.interval
+            )
+            if restriction:
+                del pending_orders[slot_id]
+                warnings.append(f"{order.ticker}: rejected entry {restriction}")
+                continue
         frame_cache = caches.frame(order.ticker, bars)
         exact_idx, last_prior_idx = _locate_bar_or_last_prior(bars, day, frame_cache)
         if exact_idx is None:
@@ -196,6 +204,9 @@ BOOK_CONFIG_FIELDS = frozenset(
         "limit_fill_mode",
         "max_volume_participation",
         "block_circuit_lock_buys",
+        "execution_evidence",
+        "block_circuit_lock_sells",
+        "max_exit_volume_participation",
         "missing_quote_policy",
         "delisting_haircut",
         "sizing_rule",

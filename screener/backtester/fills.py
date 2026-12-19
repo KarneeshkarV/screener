@@ -132,6 +132,20 @@ def is_upper_circuit_lock(
     market: str = "india",
     min_gain: float | None = None,
 ) -> bool:
+    return _flat_circuit_bar(
+        bars, idx, arrays, market=market, min_gain=min_gain, direction=1
+    )
+
+
+def _flat_circuit_bar(
+    bars: pd.DataFrame,
+    idx: int,
+    arrays: PriceArrays | None = None,
+    *,
+    market: str = "india",
+    min_gain: float | None = None,
+    direction: int,
+) -> bool:
     if market.lower() != "india":
         return False
     if idx <= 0 or idx >= len(bars):
@@ -166,7 +180,7 @@ def is_upper_circuit_lock(
         and abs(high - close) <= tol
     )
     threshold = 0.0195 if min_gain is None else float(min_gain)
-    return flat and (close / prev_close - 1.0) >= threshold
+    return flat and direction * (close / prev_close - 1.0) >= threshold
 
 
 def _causal_trailing_adv(
@@ -688,3 +702,48 @@ class FillModel:
             sigma_daily=sigma_daily,
             half_spread=half_spread,
         )
+
+
+def sale_capacity(
+    cfg: BacktestConfig,
+    ticker: str,
+    bars: pd.DataFrame,
+    i: int,
+    arrays: PriceArrays | None,
+    *,
+    share_scale: float = 1.0,
+) -> tuple[float, str | None]:
+    """One allowance shared by all sales of a holding on this bar, in ledger shares."""
+    if not cfg.constrained_exits:
+        return math.inf, None
+    known = None
+    if cfg.execution_evidence is not None:
+        known = cfg.execution_evidence.observed_sell_lock(
+            ticker, pd.Timestamp(bars.index[i]).date()
+        )
+    if known is True:
+        return 0.0, "exchange sell restriction"
+    if (
+        known is None
+        and cfg.block_circuit_lock_sells
+        and _flat_circuit_bar(bars, i, arrays, market=cfg.market, direction=-1)
+    ):
+        return 0.0, "lower-circuit stress proxy"
+    if is_zero_volume_bar(bars, i, arrays):
+        return 0.0, "zero volume"
+    if cfg.max_exit_volume_participation is None:
+        return math.inf, None
+    adv = _causal_trailing_adv(bars, i, arrays, cfg.avg_dollar_volume_window)
+    if not adv:
+        return 0.0, "missing or zero trailing volume"
+    volume = _bar_volume(bars, i, arrays)
+    if volume is None:
+        return 0.0, "missing bar volume"
+    # The order uses a prior-volume budget. The tape bounds the realized fill.
+    budget = adv * _volume_price_ratio(bars, i - 1, arrays)
+    traded = volume * _volume_price_ratio(bars, i, arrays)
+    cap = cfg.max_exit_volume_participation * min(budget, traded)
+    if cfg.market.lower() == "india":
+        scale = _nominal_price_ratio(bars, i, arrays, default=share_scale)
+        cap = math.floor(cap / scale + 1e-9) * scale
+    return cap, "exit participation limit"

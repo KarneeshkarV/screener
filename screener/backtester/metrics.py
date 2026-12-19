@@ -106,7 +106,8 @@ _RESULT_VIEW_ORDER: tuple[tuple[str, str, MetricKind], ...] = (
     ("expectancy", "Expectancy", "pct"),
     ("winning_trades", "Winning Trades", "count"),
     ("losing_trades", "Losing Trades", "count"),
-    ("delisted_exits", "Delisted Exits", "count"),
+    ("delisted_exits", "Assumed Delisting Exits", "count"),
+    ("confirmed_settlements", "Confirmed Cash Settlements", "count"),
     ("mc_iterations", "MC Iterations", "int"),
     ("mc_block", "MC Block (bars)", "int"),
     ("mc_median_return", "MC Median Return", "pct"),
@@ -909,6 +910,9 @@ def compute_metrics(
         "delisted_exits": sum(1 for t in trades if t.exit_reason == "delisted"),
         "invested_return": _invested_return(trades),
     }
+    settlements = sum(t.exit_reason == "settlement" for t in trades)
+    if settlements:
+        metrics["confirmed_settlements"] = settlements
     if unresolved:
         held_value = sum(lot.marked_value for lot in unresolved)
         metrics.update(
