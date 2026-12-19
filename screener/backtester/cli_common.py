@@ -574,6 +574,16 @@ def _opt_block_circuit_lock_buys(mode: str) -> OptionDecorator:
     )
 
 
+def missing_quote_option(mode: str) -> OptionDecorator:
+    return click.option(
+        "--missing-quote-policy",
+        type=click.Choice(["assume_delisted", "freeze"]),
+        default="assume_delisted",
+        show_default=True,
+        help="After three missed sessions assume a sale at the last mark, or freeze the holding until trading resumes.",
+    )
+
+
 def _opt_delisting_haircut(mode: str) -> OptionDecorator:
     return click.option(
         "--delisting-haircut",
@@ -688,6 +698,7 @@ _OPTION_BUILDERS: dict[str, OptionBuilder] = {
     "max-volume-participation": _opt_max_volume_participation,
     "block-circuit-lock-buys": _opt_block_circuit_lock_buys,
     "delisting-haircut": _opt_delisting_haircut,
+    "missing-quote-policy": missing_quote_option,
     "partial-exit": _opt_partial_exit,
     "price-adjustment": _opt_price_adjustment,
     "interval": _opt_interval,

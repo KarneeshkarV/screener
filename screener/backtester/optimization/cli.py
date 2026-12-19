@@ -8,13 +8,13 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from functools import wraps
 from pathlib import Path
-from typing import Any, ParamSpec, TypeVar
+from typing import Any, Literal, ParamSpec, TypeVar
 from typing import cast as type_cast
 
 import click
 from pydantic import ValidationError
 
-from screener.backtester.cli_common import resolve_min_filters
+from screener.backtester.cli_common import missing_quote_option, resolve_min_filters
 from screener.backtester.data import PriceFetcher
 from screener.backtester.fundamentals import (
     fundamental_filing_lag_days,
@@ -180,6 +180,7 @@ def _base_config(
     min_avg_dollar_volume: float | None,
     adv_window: int,
     compounding: bool,
+    missing_quote_policy: Literal["assume_delisted", "freeze"] = "assume_delisted",
     risk_free_rate: float = 0.0,
 ) -> BacktestConfig:
     from screener.strategies.expressions import resolve_strategy
@@ -222,6 +223,7 @@ def _base_config(
         min_avg_dollar_volume=resolved_min_adv,
         avg_dollar_volume_window=int(adv_window),
         reinvest=True,
+        missing_quote_policy=missing_quote_policy,
         compounding=bool(compounding),
         risk_free_rate=float(risk_free_rate),
         fundamental_fields=tuple(
@@ -302,6 +304,7 @@ def optimize() -> None:
 def _common_options(fn: Callable[P, R]) -> Callable[P, R]:
     options = [
         market_option(default="us"),
+        missing_quote_option("rolling"),
         click.option(
             "--start",
             "start_arg",
@@ -476,6 +479,7 @@ def optimize_grid(**kwargs) -> None:
         min_avg_dollar_volume=kwargs["min_avg_dollar_volume"],
         adv_window=kwargs["adv_window"],
         compounding=kwargs["compounding"],
+        missing_quote_policy=kwargs["missing_quote_policy"],
         risk_free_rate=kwargs["risk_free_rate"],
     )
     cfg, fundamental_fetcher = _optimization_collaborators(
@@ -590,6 +594,7 @@ def optimize_walk_forward(
         min_avg_dollar_volume=kwargs["min_avg_dollar_volume"],
         adv_window=kwargs["adv_window"],
         compounding=kwargs["compounding"],
+        missing_quote_policy=kwargs["missing_quote_policy"],
         risk_free_rate=kwargs["risk_free_rate"],
     )
     try:
@@ -680,12 +685,18 @@ def _load_trades(path: Path) -> list[Trade]:
     rows: list[dict[str, Any]]
     if path.suffix.lower() == ".json":
         data = json.loads(path.read_text())
+        if isinstance(data, dict) and data.get("unresolved_holdings"):
+            raise ValueError("Cannot validate a ledger with unresolved holdings")
         rows = data.get("trades", data) if isinstance(data, dict) else data
+        if any(row.get("unresolved_holdings") for row in rows):
+            raise ValueError("Cannot validate a ledger with unresolved holdings")
     else:
         with path.open(newline="") as fh:
             reader = csv.DictReader(fh)
             fieldnames = reader.fieldnames or []
             rows = list(reader)
+        if "unresolved_holdings" in fieldnames:
+            raise ValueError("Cannot validate a ledger with unresolved holdings")
         if rows and "open_seq" not in fieldnames:
             LOG.warning(
                 "Trade CSV %s has no 'open_seq' column; partial-exit tranches "
@@ -1120,6 +1131,7 @@ def research_report(
         min_avg_dollar_volume=kwargs["min_avg_dollar_volume"],
         adv_window=kwargs["adv_window"],
         compounding=kwargs["compounding"],
+        missing_quote_policy=kwargs["missing_quote_policy"],
         risk_free_rate=kwargs["risk_free_rate"],
     )
     cfg = cfg.validated_update(

@@ -130,6 +130,13 @@ def _close_slot_at_day(
             calendar_sessions,
         ):
             return False
+        if cfg.missing_quote_policy == "freeze":
+            if not state.quote_gap and warnings is not None:
+                warnings.append(
+                    f"{state.ticker}: holding frozen after three missing sessions on {_bar_label(day, cfg)}"
+                )
+            state.quote_gap = True
+            return False
         return _close_delisted_slot(
             slot_id=slot_id,
             state=state,
@@ -142,6 +149,7 @@ def _close_slot_at_day(
             fill_model=fill_model,
             warnings=warnings,
         )
+    state.quote_gap = False
     i: int = exact_idx
     if i < state.entry_idx:
         return False
@@ -315,6 +323,13 @@ def _force_close_open_slots(
         if tail.empty:
             continue
         last_bar_ts = pd.Timestamp(tail.index[-1])
+        if cfg.missing_quote_policy == "freeze" and (
+            (exit_day is not None and last_bar_ts < exit_day)
+            or is_zero_volume_bar(
+                bars, int(bars.index.searchsorted(last_bar_ts)), state.frame_cache
+            )
+        ):
+            continue
         close_day = (
             exit_day
             if exit_day is not None and pd.Timestamp(exit_day) > last_bar_ts

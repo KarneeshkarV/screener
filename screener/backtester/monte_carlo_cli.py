@@ -137,6 +137,10 @@ def backtest_monte_carlo(**params: Any) -> None:
         end_date=run.end_date,
         fundamental_fetcher=run.fundamental_fetcher,
     )
+    if not result.comparison_eligible:
+        raise click.ClickException(
+            "Cannot resample incomplete equity: " + ", ".join(result.comparison_issues)
+        )
     try:
         mc, mc_paths = simulate_equity_monte_carlo_paths(
             result.equity_curve,

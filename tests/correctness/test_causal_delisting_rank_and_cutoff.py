@@ -305,3 +305,38 @@ def test_historical_intraday_ms_cache_resolves_session_cutoff() -> None:
     assert len(res.trades) == 1
     assert res.trades[0].signal_date == idx[-1].to_pydatetime()
     assert res.trades[0].entry_date == next_idx[0].to_pydatetime()
+
+
+@pytest.mark.parametrize("engine", ["historical", "rolling"])
+def test_missing_quotes_do_not_use_future_resumption_with_partial_sale_and_rotation(
+    engine,
+):
+    def replay(resume):
+        a = _bars(17)
+        a.iloc[2, 1] = 105.0
+        a.iloc[3:, :4] = 130.0
+        a = a.iloc[[0, 1, 2, 12, 13, 14, 15, 16] if resume else [0, 1, 2]]
+        b = _bars(17, volume=500)
+        c = _bars(17, volume=200).drop(b.index[5:8])
+        return _run_engine(
+            engine,
+            {"AAA": a, "BBB": b, "CCC": c},
+            hold=3,
+            top=2,
+            missing_quote_policy="freeze",
+            partial_exits=((0.02, 0.5),),
+        )
+
+    never, returned = replay(False), replay(True)
+    cutoff = never.equity_curve.index[12]
+    pd.testing.assert_series_equal(
+        never.equity_curve.iloc[:12], returned.equity_curve.iloc[:12]
+    )
+
+    def sales(result):
+        return [t for t in result.trades if pd.Timestamp(t.exit_date) < cutoff]
+
+    assert sales(never) == sales(returned)
+    assert any(t.ticker == "AAA" and t.shares == 25 for t in sales(never))
+    assert any(t.ticker == "BBB" for t in sales(never))
+    assert never.unresolved_holdings[0].shares == 25
