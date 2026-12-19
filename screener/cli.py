@@ -122,6 +122,11 @@ _LAZY_COMMANDS: dict[str, tuple[str, str, str]] = {
         "backtest_rolling",
         "Run a true daily rolling backtest over a date window.",
     ),
+    "backtest-audit": (
+        "screener.backtester.audit_cli",
+        "backtest_audit",
+        "Audit a daily strategy and replay it on synchronized market paths.",
+    ),
     "backtest-monte-carlo": (
         "screener.backtester.monte_carlo_cli",
         "backtest_monte_carlo",
