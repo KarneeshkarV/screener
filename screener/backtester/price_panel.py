@@ -189,6 +189,25 @@ def _warn_missing_price_history(
     )
 
 
+def price_fetch_start(
+    inputs: PricePanelInputs, lookback: int, start_ts: pd.Timestamp
+) -> date:
+    from screener.regime import TREND_SLOW_WINDOW
+
+    fetch_lookback = max(
+        lookback,
+        inputs.dynamic_universe_lookback
+        if inputs.dynamic_universe_size is not None
+        else 0,
+        TREND_SLOW_WINDOW if inputs.regime_filter else 0,
+        inputs.avg_dollar_volume_window,
+        inputs.sizing_atr_window,
+        inputs.sizing_vol_window + 1,
+    )
+    warmup_days = _warmup_days_for_interval(fetch_lookback, inputs.interval)
+    return (start_ts - pd.Timedelta(days=warmup_days)).date()
+
+
 def build_price_panel(
     inputs: PricePanelInputs,
     fetcher: PriceFetcher,
@@ -209,20 +228,7 @@ def build_price_panel(
     yf_symbols = list(dict.fromkeys(list(yf_by_tv.values()) + [inputs.benchmark]))
 
     lookback = max(lookback, strategy_required_lookback(inputs.strategy_name, warnings))
-    from screener.regime import TREND_SLOW_WINDOW
-
-    fetch_lookback = max(
-        lookback,
-        inputs.dynamic_universe_lookback
-        if inputs.dynamic_universe_size is not None
-        else 0,
-        TREND_SLOW_WINDOW if inputs.regime_filter else 0,
-        inputs.avg_dollar_volume_window,
-        inputs.sizing_atr_window,
-        inputs.sizing_vol_window + 1,
-    )
-    warmup_days = _warmup_days_for_interval(fetch_lookback, inputs.interval)
-    fetch_start = (start_ts - pd.Timedelta(days=warmup_days)).date()
+    fetch_start = price_fetch_start(inputs, lookback, start_ts)
     fetch_end = end_ts.date()
     price_panel = fetcher.fetch(yf_symbols, fetch_start, fetch_end)
 

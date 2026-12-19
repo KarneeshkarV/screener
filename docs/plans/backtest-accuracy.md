@@ -105,10 +105,35 @@ The alternating-return comparison motivated including stationary sampling in thi
 It also needs a mean block length.
 Circular sampling remains the default and has a fixed reference result from before the change.
 
+## 6. Recompute orders on synthetic markets and audit the evidence
+
+Use `backtest-audit` for daily price-driven rolling strategies.
+Freeze a single provider response with warmup and keep a reproducible fingerprint of the data, config, code and dependency lock.
+Use the existing walk-forward implementation with one fixed configuration, flat fold boundaries and the chosen embargo.
+Risk estimates require adequate out-of-sample evidence, valid data, reconciled holdings and an unchanged simulation prefix when later prices change.
+
+For each market path, keep the historical warmup and the first observation fixed.
+Use the same sampled bar indices for every stock and the benchmark.
+Reconstruct relative open, high, low and close prices and sample matching volume.
+Run the rolling engine again for every path, including ranking, fills, sizing, reinvestment and costs.
+Report path counts and reasons when assumptions prevent a valid replay.
+Keep incomplete paths out of risk conclusions without silently discarding failed iterations.
+Distinguish full-window scenario results from walk-forward outcomes.
+
+**Acceptance tests**
+
+- Recover the original prices and ledger when the identity sequence is supplied.
+  Repeated and reordered blocks must preserve price gaps, intrabar ranges, volume and cross-asset alignment.
+- Confirm the same seed reproduces outcomes and at least one synthetic path changes orders on a signal-dependent fixture.
+- Prevent risk estimates for unresolved holdings, failed accounting, weak out-of-sample evidence and incomplete or unsupported data.
+  Supply a reason for each skipped simulation.
+- Check the console, strict JSON and responsive HTML using offline fixtures.
+  Reports must distinguish observed results, stress assumptions, evidence gaps and trial counts.
+
 ## Release checks
 
 Capture a baseline with [backtest_delta.py](../../scripts/backtest_delta.py) before implementation and compare its 48 cases after each engine change.
 Require unchanged legacy trades and metrics, with separate fixtures for new policies.
 Run focused tests per change, then lint, type checks and the full offline suite.
 Inspect changed reports at desktop and mobile widths.
-Defer full market-path simulation and a new audit command until these checks pass.
+Start phase 6 after the earlier checks pass.
