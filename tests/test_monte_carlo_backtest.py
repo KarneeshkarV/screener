@@ -436,6 +436,8 @@ def test_cli_reports_monte_carlo_rows(tmp_path):
     assert payload["completed_iterations"] == 50
     assert payload["source"] == "rolling_equity"
     assert payload["block"] == 5
+    assert [row["block"] for row in payload["sensitivity"]] == [5, 20, 60]
+    assert payload["bootstrap_method"] == "circular"
 
 
 def test_cli_weekend_only_window_reports_no_data(tmp_path):
