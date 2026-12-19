@@ -413,6 +413,74 @@ Other lengths can change the simulated distribution.
 Predeclare the primary settings and use this comparison to assess dependence on them.
 These scenarios cannot establish future profitability.
 
+### `backtest-audit`
+
+Audit one fixed daily strategy with a single snapshot of prices and warmup bars.
+Use the same rolling window, universe, signal, sizing and execution options as `backtest-rolling`.
+
+```bash
+uv run screener backtest-audit -m us --tickers AAPL,MSFT --benchmark SPY \
+  --start 2024-01-02 --end 2024-12-31 --entry 'close > sma(close, 20)' --hold 10 \
+  --market-paths 100 --block 20 --seed 42 --json audit.json --report audit.html
+```
+
+The report checks price coverage and reconciles terminal equity with the ledger.
+For every observed stock session except the last, the audit changes later price moves, candle shapes and volume.
+It checks that entry signals, exit signals, filters and ranks through that session stay the same, even when no stock signalled.
+It also reruns orders, fills and equity on up to nine evenly spaced dates plus sampled signal dates, up to 32 dates in total.
+The report lists signal checks in `future_signal_cutoffs` and portfolio checks in `future_execution_cutoffs`.
+JSON retains `future_price_cutoffs` as an alias for the portfolio checks.
+The audit prepares the full signal panel once per cutoff.
+With linear-time indicators, doubling the session count can quadruple the time for these checks.
+In a single-threaded check, a five-stock SMA audit with 255 sessions and two replay paths took about 15 seconds with all 254 signal checks and 6 seconds with 32 sampled checks.
+These times include 32 portfolio checks in both runs.
+The probe keeps bar dates fixed, so it cannot detect leaks based only on the presence of future bars.
+This can detect some future data leaks.
+It cannot prove that the input data was available at each decision.
+The NSE adjustment preserves exact ties between an exchange print and the close.
+The audit restores the bound and logs a warning if a high is one floating-point step below the open or close, or a low is one step above either price.
+Larger violations, other invalid bars and signal errors stop the audit before replay.
+Each stress run starts from the observed settings.
+The four scenarios add 10 basis points of slippage per side, double capital, cap entry and exit participation at 5%, or freeze holdings during quote gaps.
+The participation scenario keeps stricter existing caps and freezes holdings during quote gaps.
+Sales require positive volume on the current bar and a positive trailing average volume.
+Compare it with the freeze scenario to see how much of the difference may come from missing quotes.
+Use `--stress-bps`, `--capital-multiple` and `--stress-participation` to change the assumptions.
+
+**Walk-forward evidence** uses one fixed configuration and a temporary trial register.
+The defaults are 126 training days, 42 test days and no embargo, in calendar days.
+Each fold starts flat.
+The walk-forward check verifies data integrity.
+The default minimum is one completed position per training fold and one across the combined test folds, with at least two test returns.
+Use `--min-trades` to raise the position requirement.
+Meeting this minimum cannot establish statistical significance.
+Prior strategy selection can still bias results.
+Use `--effective-trials` to disclose the number of prior searches for a separate deflated Sharpe estimate.
+This assumes a standard deviation of 0.5 for annual Sharpe across trials.
+
+**Market replay** keeps the warmup and first bar fixed.
+Each draw samples the same dates for every stock and the benchmark, including overnight gaps, intraday ranges and corresponding volume.
+The engine rebuilds prices relative to the preceding close and reruns signals, ranks, orders, costs and sizing.
+Membership remains on the original calendar.
+Share volume follows each sampled bar, while dollar turnover changes with the rebuilt price.
+The default runs 100 complete rolling simulations in sequence with circular blocks.
+Use `--bootstrap-method stationary` for variable lengths.
+Reported frequencies describe full-window scenarios and are separate from the walk-forward test results.
+
+Replay requires a complete common calendar, reconciled holdings and passing walk-forward integrity checks.
+Use observed sessions for weekday endpoints, including near holidays.
+Missing prices, split transitions and dated sell restrictions on sampled symbols can prevent replay.
+Zero-volume stock bars require frozen holdings.
+The audit supports price-driven strategies only.
+It cannot resample external signals, fundamentals, earnings, sectors or options.
+
+The JSON and HTML explain skipped estimates.
+If one path fails, the audit stops and withholds the estimates for the whole sample.
+A `review` status means that all paths completed and assumptions still need review.
+`insufficient_data` indicates missing evidence, while `unsupported` identifies an execution or corporate action that cannot be resampled.
+A `failed` check or incomplete simulation returns exit code 1 after writing the requested reports.
+Use the input, code and configuration fingerprints to compare runs.
+
 ### Position sizing (`--sizing`)
 
 Both backtest commands accept rule-based per-entry position sizing.

@@ -12,9 +12,9 @@ from screener.backtester.cli_common import (
     write_tearsheet,
 )
 from screener.backtester.display import print_backtest, print_ledger_csv
-from screener.backtester.rolling import rolling_run_options
+from screener.backtester.rolling import rolling_request, rolling_run_options
 from screener.backtester.rolling_simulation import run_rolling_backtest
-from screener.backtester.workflow import BacktestRequest, resolve_backtest_run
+from screener.backtester.workflow import resolve_backtest_run
 
 __all__ = ["backtest_monte_carlo"]
 
@@ -122,20 +122,7 @@ def backtest_monte_carlo(**params: Any) -> None:
     except ValueError as exc:
         raise click.UsageError(f"{_flag_message(exc)}.") from exc
 
-    ctx = click.get_current_context()
-    request = BacktestRequest(
-        mode="rolling",
-        context_obj=ctx.obj,
-        adv_window_was_explicit=(
-            ctx.get_parameter_source("adv_window")
-            == click.core.ParameterSource.COMMANDLINE
-        ),
-        point_in_time_was_explicit=(
-            ctx.get_parameter_source("point_in_time")
-            is not click.core.ParameterSource.DEFAULT
-        ),
-        **params,
-    )
+    request = rolling_request(params)
     run = resolve_backtest_run(request)
     assert run.start_date is not None and run.end_date is not None
     result = run_rolling_backtest(

@@ -105,10 +105,44 @@ The alternating-return comparison motivated including stationary sampling in thi
 It also needs a mean block length.
 Circular sampling remains the default and has a fixed reference result from before the change.
 
+## 6. Recompute orders on synthetic markets and audit the evidence
+
+Use `backtest-audit` for daily price-driven rolling strategies.
+Freeze a single provider response with warmup and keep a reproducible fingerprint of the data, config, code and dependency lock.
+Use the existing walk-forward implementation with one fixed configuration, flat fold boundaries and the chosen embargo.
+Risk estimates require the existing walk-forward integrity checks, valid data, reconciled holdings and an unchanged simulation prefix when later prices change.
+Report the minimum number of trades and warn when a holding period cannot fit a test fold.
+The integrity check alone cannot establish statistical significance.
+
+For each market path, keep the historical warmup and the first observation fixed.
+Use the same sampled bar indices for every stock and the benchmark.
+Reconstruct relative open, high, low and close prices and sample matching volume.
+Run the rolling engine again for every path, including ranking, fills, sizing, reinvestment and costs.
+Report path counts and reasons when assumptions prevent a valid replay.
+Keep incomplete paths out of risk conclusions without silently discarding failed iterations.
+Distinguish full-window scenario results from walk-forward outcomes.
+
+**Acceptance tests**
+
+- Recover the original prices and ledger when the identity sequence is supplied.
+  Repeated and reordered blocks must preserve price gaps, intrabar ranges, volume and cross-asset alignment.
+- Confirm the same seed reproduces outcomes and at least one synthetic path changes orders on a signal-dependent fixture.
+- Prevent risk estimates for unresolved holdings, failed accounting, weak out-of-sample evidence and incomplete or unsupported data.
+  Supply a reason for each skipped simulation.
+- Alter price moves, candle shapes and volume after each observed session with a later bar.
+  Check signals, filters and ranks at every cutoff, including dates when future data suppresses a signal or a frequent signal hides a rare one.
+  Rerun orders, sales and equity at up to nine scheduled cutoffs plus sampled signal dates, up to 32 in total.
+  Detect injected entry and exit signals that read 1, 3, 5, 10 or 20 bars into the future.
+  Check decisions before fills and allow future limit fills to change.
+- Preserve exact NSE price ties, flag one-step rounding corrections on input and reject larger range errors.
+- Show the effective buy and sell participation caps, the gap policy and both current and trailing volume requirements.
+- Check the console, strict JSON and responsive HTML using offline fixtures.
+  Reports must distinguish observed results, stress assumptions, evidence gaps and trial counts.
+
 ## Release checks
 
 Capture a baseline with [backtest_delta.py](../../scripts/backtest_delta.py) before implementation and compare its 48 cases after each engine change.
 Require unchanged legacy trades and metrics, with separate fixtures for new policies.
 Run focused tests per change, then lint, type checks and the full offline suite.
 Inspect changed reports at desktop and mobile widths.
-Defer full market-path simulation and a new audit command until these checks pass.
+Start phase 6 after the earlier checks pass.
