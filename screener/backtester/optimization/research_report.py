@@ -489,10 +489,10 @@ def run_research_report(
         if not mc_reasons:
             if walk_forward.insufficient_data:
                 mc_reasons.append("walk-forward OOS evidence inadequate")
-            elif n_returns < 2:
-                mc_reasons.append("At least two out-of-sample returns are required")
-            else:
+            elif oos_equity is None or oos_equity.empty:
                 mc_reasons.append("OOS equity unavailable for block bootstrap")
+            else:
+                mc_reasons.append("At least two out-of-sample returns are required")
         if not ruined:
             insufficient_data = True
         monte_carlo = EquityMonteCarloResult.zeroed(
