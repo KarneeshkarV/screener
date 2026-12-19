@@ -46,6 +46,11 @@ def apply_nse_exchange_prices(panel: dict[str, pd.DataFrame], archive: Path) -> 
         out = bars.copy()
         scale = exchange.close / bars.close
         for column in ("open", "high", "low"):
-            out[column] = bars[column].where(~valid, exchange[column] / scale)
+            # A round trip through the scale can put a tied high below the
+            # adjusted close (or a tied low above it) by one floating-point step.
+            adjusted = (exchange[column] / scale).mask(
+                exchange[column] == exchange.close, bars.close
+            )
+            out[column] = bars[column].where(~valid, adjusted)
         out["raw_close"] = bars.raw_close.where(~valid, exchange.close)
         panel[ticker] = out

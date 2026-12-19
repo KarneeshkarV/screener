@@ -284,6 +284,8 @@ def _scenarios(window: _Window, prices: FrozenPrices) -> list[dict[str, Any]]:
     friction = CompositeSlippage(
         models=(cfg.slippage_model, FixedBpsSlippage(bps=s.stress_bps))
     )
+    buy_limit = min(cfg.max_volume_participation or 1, s.participation)
+    sell_limit = min(cfg.max_exit_volume_participation or 1, s.participation)
     return [
         _observation(
             f"+{s.stress_bps:g} bps per side",
@@ -296,15 +298,12 @@ def _scenarios(window: _Window, prices: FrozenPrices) -> list[dict[str, Any]]:
             ),
         ),
         _observation(
-            f"Participation up to {s.participation:.2%}",
+            f"Participation caps (buy {buy_limit:.2%}, sell {sell_limit:.2%}) "
+            "- freeze on gaps, block zero-volume sales",
             window.run(
                 prices,
-                max_volume_participation=min(
-                    cfg.max_volume_participation or 1, s.participation
-                ),
-                max_exit_volume_participation=min(
-                    cfg.max_exit_volume_participation or 1, s.participation
-                ),
+                max_volume_participation=buy_limit,
+                max_exit_volume_participation=sell_limit,
             ),
         ),
         _observation(
@@ -514,11 +513,11 @@ def _check_coverage(
         )
 
 
-def _probe_cutoffs(prepared: PreparedRollingBacktest) -> list[pd.Timestamp]:
-    """Check a fixed grid plus signal dates, without selecting on realized PnL."""
+def _execution_cutoffs(prepared: PreparedRollingBacktest) -> set[pd.Timestamp]:
+    """Sample full portfolio reruns only. Signal checks cover every earlier bar."""
     dates = prepared.master_dates[:-1]
-    if len(dates) < 2:
-        return []
+    if not dates:
+        return set()
     base = {
         dates[i] for i in np.linspace(0, len(dates) - 1, min(len(dates), 9), dtype=int)
     }
@@ -534,7 +533,7 @@ def _probe_cutoffs(prepared: PreparedRollingBacktest) -> list[pd.Timestamp]:
     count = min(32 - len(base), len(extra))
     if count:
         base.update(extra[i] for i in np.linspace(0, len(extra) - 1, count, dtype=int))
-    return sorted(base)
+    return base
 
 
 def _check_causality(
@@ -543,41 +542,47 @@ def _check_causality(
     prices: FrozenPrices,
     prepared: PreparedRollingBacktest,
     observed: BacktestResult,
-) -> list[date]:
-    cutoffs = _probe_cutoffs(prepared)
-    if not cutoffs:
+) -> tuple[list[date], list[date]]:
+    signal_dates: list[date] = []
+    execution_dates: list[date] = []
+    rerun = _execution_cutoffs(prepared)
+    if not rerun:
         checks.add(
             "Future prices",
             "unknown",
             "Too few observations to test a prefix",
             block=True,
         )
-        return []
-    tested = []
-    for cutoff in cutoffs:
-        tested.append(cutoff.date())
+        return signal_dates, execution_dates
+    # Even a suppressed signal can depend on tomorrow's price. Sampling only
+    # observed signals can also let an active ticker hide another's rare signal.
+    for cutoff in prepared.master_dates[:-1]:
+        signal_dates.append(cutoff.date())
         alternative = window.prepare(prices.perturb_after(cutoff), window.cfg)
         if not _same_signals(prepared, alternative, cutoff):
             change = "entry, exit or ranking signals"
-        elif not _same_prefix(
-            observed, run_prepared_rolling_backtest(alternative, window.cfg), cutoff
-        ):
-            change = "orders, sales or equity"
-        else:
+        elif cutoff not in rerun:
             continue
+        else:
+            execution_dates.append(cutoff.date())
+            replay = run_prepared_rolling_backtest(alternative, window.cfg)
+            if _same_prefix(observed, replay, cutoff):
+                continue
+            change = "orders, sales or equity"
         checks.add(
             "Future prices",
             "fail",
             f"Changing later bars changed {change} through {cutoff.date()}",
             block=True,
         )
-        return tested
+        return signal_dates, execution_dates
     checks.add(
         "Future prices",
         "pass",
-        f"Changing later bars preserved signals, orders, sales and equity at {len(tested)} cutoffs",
+        f"Changing later bars preserved signals and ranks at {len(signal_dates)} cutoffs "
+        f"and orders, sales and equity at {len(execution_dates)} cutoffs",
     )
-    return tested
+    return signal_dates, execution_dates
 
 
 def _check_execution(
@@ -738,7 +743,9 @@ def run_backtest_audit(
     warnings.extend(observed.warnings)
     checks = _Checks()
     _check_coverage(checks, window, observed, dates, coverage)
-    cutoffs = _check_causality(checks, window, prices, prepared, observed)
+    signal_dates, execution_dates = _check_causality(
+        checks, window, prices, prepared, observed
+    )
     scenarios = _check_execution(
         checks, window, prices, observed, has_quotes=bool(coverage["stock_marks"])
     )
@@ -785,7 +792,8 @@ def run_backtest_audit(
         "schema_version": 1,
         "status": status,
         "checks": checks.rows,
-        "future_price_cutoffs": cutoffs,
+        "future_signal_cutoffs": signal_dates,
+        "future_price_cutoffs": execution_dates,
         "warnings": list(dict.fromkeys(warnings)),
         "settings": settings.model_dump(),
         "inputs": {

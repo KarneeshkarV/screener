@@ -164,11 +164,14 @@ def freeze_daily_prices(
     if cfg.execution_evidence:
         frames = cfg.execution_evidence.valid_prices(frames, symbols, warnings)
     for symbol, frame in frames.items():
-        _validate_bars(symbol, frame)
+        _validate_bars(symbol, frame, rounding_warnings=warnings)
     return cfg, FrozenPrices(frames)
 
 
-def _validate_bars(symbol: str, frame: pd.DataFrame) -> None:
+def _validate_bars(
+    symbol: str, frame: pd.DataFrame, *, rounding_warnings: list[str] | None = None
+) -> None:
+    """Repair one-step rounding on private input frames only. Draws must be exact."""
     if not set(OHLCV_COLUMNS).issubset(frame):
         raise ValueError(f"{symbol} requires open, high, low, close and volume")
     values = frame[OHLCV_COLUMNS].to_numpy(dtype=float)
@@ -179,10 +182,26 @@ def _validate_bars(symbol: str, frame: pd.DataFrame) -> None:
     ):
         raise ValueError(f"{symbol} has invalid prices or volume")
     opening, high, low, close, _ = values.T
-    if (high < np.maximum(opening, close)).any() or (
-        low > np.minimum(opening, close)
-    ).any():
+    upper, lower = np.maximum(opening, close), np.minimum(opening, close)
+    short_high, raised_low = high < upper, low > lower
+    affected = short_high | raised_low
+    if not affected.any():
+        return
+    if (
+        rounding_warnings is None
+        or (high < np.nextafter(upper, -np.inf)).any()
+        or (low > np.nextafter(lower, np.inf)).any()
+    ):
         raise ValueError(f"{symbol} has an inconsistent OHLC range")
+    if short_high.any():
+        frame.loc[short_high, "high"] = upper[short_high]
+    if raised_low.any():
+        frame.loc[raised_low, "low"] = lower[raised_low]
+    count = int(affected.sum())
+    rounding_warnings.append(
+        f"Corrected OHLC rounding by one floating-point step on {count} "
+        f"{symbol} {'bar' if count == 1 else 'bars'}, first on {frame.index[affected][0].date()}."
+    )
 
 
 def _continuity_factors(levels: np.ndarray, draws: np.ndarray) -> np.ndarray:

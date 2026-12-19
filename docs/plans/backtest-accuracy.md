@@ -129,9 +129,13 @@ Distinguish full-window scenario results from walk-forward outcomes.
 - Confirm the same seed reproduces outcomes and at least one synthetic path changes orders on a signal-dependent fixture.
 - Prevent risk estimates for unresolved holdings, failed accounting, weak out-of-sample evidence and incomplete or unsupported data.
   Supply a reason for each skipped simulation.
-- Alter price moves, candle shapes and volume after nine scheduled cutoffs and sampled signal dates, with up to 32 checks.
+- Alter price moves, candle shapes and volume after each observed session with a later bar.
+  Compare signals and ranks at every cutoff, including suppressed signals and rare signals alongside frequent ones.
+  Rerun orders, sales and equity at up to nine scheduled cutoffs plus sampled signal dates, up to 32 in total.
   Detect injected entry and exit signals that read 1, 3, 5, 10 or 20 bars into the future.
   Check decisions before fills and allow future limit fills to change.
+- Preserve exact NSE price ties, flag one-step rounding corrections on input and reject larger range errors.
+- Show the effective buy and sell participation caps and the associated gap and zero-volume rules.
 - Check the console, strict JSON and responsive HTML using offline fixtures.
   Reports must distinguish observed results, stress assumptions, evidence gaps and trial counts.
 
