@@ -274,10 +274,20 @@ class _ReserveRotationSource:
                 if reserve is not None and reserve not in self.reserve_queue:
                     self.reserve_queue.append(reserve)
 
+    def _at_comparison_end(self, day: pd.Timestamp) -> bool:
+        return (
+            self.cfg.evaluation_end is not None
+            and self._last_day is not None
+            and day >= self._last_day
+        )
+
     def before_exits(self, day: pd.Timestamp) -> None:
-        self._fill_pending(day, at_close=False)
+        if not self._at_comparison_end(day):
+            self._fill_pending(day, at_close=False)
 
     def after_exits(self, day: pd.Timestamp, freed_slots: list[FreedSlot]) -> None:
+        if self._at_comparison_end(day):
+            return
         cfg = self.cfg
         portfolio = self.portfolio
         self._fill_pending(day, at_close=True)
@@ -507,6 +517,7 @@ def _run_event_driven_sim(
     warnings: list[str],
     caches: _RunCaches | None = None,
     benchmark: pd.Series | None = None,
+    master_dates: list[pd.Timestamp] | None = None,
 ) -> list[pd.Timestamp]:
     if caches is None:
         caches = _RunCaches()
@@ -587,9 +598,10 @@ def _run_event_driven_sim(
         )
 
     horizon_end = _historical_horizon_end(as_of_ts, cfg)
-    master_dates = _master_calendar(
-        bars_by_tv, as_of_ts, horizon_end, benchmark=benchmark
-    )
+    if master_dates is None:
+        master_dates = _master_calendar(
+            bars_by_tv, as_of_ts, horizon_end, benchmark=benchmark
+        )
     calendar_sessions = calendar_sessions_for(master_dates) if master_dates else None
 
     day_loop = DayLoop(
@@ -663,6 +675,8 @@ def _resolve_signal_bar(
 
 
 def _historical_horizon_end(as_of: pd.Timestamp, cfg: BacktestConfig) -> pd.Timestamp:
+    if cfg.evaluation_end is not None:
+        return _session_cutoff(cfg.evaluation_end)
     return as_of + pd.Timedelta(days=max(cfg.hold * 3 + 60, 90))
 
 
@@ -689,7 +703,79 @@ def _rolling_only_gate_warnings(cfg: BacktestConfig) -> list[str]:
     ]
 
 
-def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
+def _comparison_calendar(
+    cfg: BacktestConfig,
+    bars: dict[str, pd.DataFrame],
+    benchmark: pd.Series,
+    signal: pd.Timestamp,
+    cutoff: pd.Timestamp,
+    exchange_calendar: pd.DatetimeIndex | None,
+    warnings: list[str],
+    lookback: int,
+) -> tuple[list[pd.Timestamp], list[str]]:
+    """Use the same marks for invested and idle runs, independent of orders."""
+    issues: list[str] = []
+    if exchange_calendar is not None:
+        if (
+            exchange_calendar.tz is not None
+            or not exchange_calendar.is_monotonic_increasing
+            or not exchange_calendar.is_unique
+            or exchange_calendar.hasnans
+            or signal not in exchange_calendar
+        ):
+            raise ValueError(
+                f"exchange_calendar must be sorted, unique, naive and include the resolved signal bar {signal}"
+            )
+        dates = exchange_calendar[
+            (exchange_calendar > signal) & (exchange_calendar <= cutoff)
+        ]
+        for ticker, frame in bars.items():
+            if (
+                not frame.empty
+                and not frame.index[frame.index > signal].isin(dates).all()
+            ):
+                raise ValueError(f"{ticker}: bar outside the exchange calendar")
+    else:
+        warnings.append(
+            "Historical comparison uses observed stock and benchmark bars without an exchange calendar"
+        )
+        stocks = pd.DatetimeIndex(_master_calendar(bars, signal, cutoff))
+        marks = benchmark.index[
+            (benchmark.index > signal) & (benchmark.index <= cutoff)
+        ]
+        dates = stocks.union(pd.DatetimeIndex(marks)).sort_values()
+        expected = pd.offsets.BDay().rollback(cutoff.normalize())
+        if dates.empty or dates[-1].normalize() < expected:
+            issues.append(
+                "no observation at the requested end (holiday or incomplete coverage). Check the last trading session"
+            )
+        elif isinstance(cfg.evaluation_end, datetime) and dates[-1] < cutoff:
+            issues.append("missing requested final bar")
+    if dates.empty:
+        issues.append("no evaluation bars after the signal")
+    calendar = dates.insert(0, signal)
+    values = benchmark.reindex(calendar).to_numpy(dtype=float)
+    if not (np.isfinite(values) & (values > 0)).all():
+        issues.append("incomplete benchmark coverage")
+    history = [
+        int(frame.index.searchsorted(signal, side="right"))
+        for frame in bars.values()
+        if signal in frame.index
+    ]
+    if not history:
+        issues.append("no stock quote at the signal")
+    elif max(history) <= lookback:
+        issues.append("insufficient lookback for every stock at the signal")
+    warnings.extend(f"Comparison ineligible: {issue}" for issue in issues)
+    return list(dates), issues
+
+
+def run_backtest(
+    cfg: BacktestConfig,
+    fetcher: PriceFetcher,
+    *,
+    exchange_calendar: pd.DatetimeIndex | None = None,
+) -> BacktestResult:
     warnings: list[str] = []
     as_of_ts = pd.Timestamp(cfg.as_of)
     warnings.extend(_rolling_only_gate_warnings(cfg))
@@ -722,8 +808,22 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
         as_of_ts
         - pd.Timedelta(days=_warmup_days_for_interval(fetch_lookback, cfg.interval))
     ).date()
-    end = _historical_horizon_end(as_of_ts, cfg).date()
-    price_panel = fetcher.fetch(yf_symbols, start, end)
+    cutoff = _historical_horizon_end(as_of_ts, cfg)
+    end = cutoff.date()
+    if exchange_calendar is not None and cfg.evaluation_end is None:
+        raise ValueError("exchange_calendar requires evaluation_end")
+    # Date-bounded providers (including StubPriceFetcher) may stop at midnight.
+    fetch_end = (
+        end + pd.Timedelta(days=1)
+        if cfg.evaluation_end is not None and cfg.interval != "1d"
+        else end
+    )
+    price_panel = fetcher.fetch(yf_symbols, start, fetch_end)
+    if cfg.evaluation_end is not None:
+        price_panel = {
+            symbol: frame.loc[frame.index <= cutoff] if not frame.empty else frame
+            for symbol, frame in price_panel.items()
+        }
 
     if cfg.price_adjustment == "splits_only":
         from screener.backtester.data import (
@@ -760,7 +860,28 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
         entry_order_type=cfg.entry_order_type,
     )
 
-    signal_bar = _resolve_signal_bar(bars_by_tv, _session_cutoff(cfg.as_of))
+    benchmark = _benchmark_series_from_panel(price_panel, cfg.benchmark)
+    signal_cutoff = _session_cutoff(cfg.as_of)
+    signal_bar = _resolve_signal_bar(bars_by_tv, signal_cutoff)
+    comparison_dates = None
+    comparison_issues: list[str] = []
+    if cfg.evaluation_end is not None:
+        reference = (
+            exchange_calendar if exchange_calendar is not None else benchmark.index
+        )
+        known = reference[reference <= signal_cutoff]
+        if len(known) and (signal_bar is None or known[-1] > signal_bar):
+            signal_bar = pd.Timestamp(known[-1])
+        comparison_dates, comparison_issues = _comparison_calendar(
+            cfg,
+            bars_by_tv,
+            benchmark,
+            signal_bar or as_of_ts,
+            cutoff,
+            exchange_calendar,
+            warnings,
+            lookback,
+        )
     if signal_bar is not None:
         as_of_ts = signal_bar
 
@@ -779,13 +900,13 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
     )
     warnings.extend(sel_warnings)
 
-    if selection.empty:
+    if selection.empty and comparison_dates is None:
         return no_trades_result(
             cfg,
             calendar=pd.date_range(
                 as_of_ts, as_of_ts + pd.Timedelta(days=cfg.hold * 2), freq="B"
             ),
-            benchmark=_benchmark_series_from_panel(price_panel, cfg.benchmark),
+            benchmark=benchmark,
             warnings=warnings,
             selection=selection,
         )
@@ -801,7 +922,6 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
         whole_shares=cfg.market.lower() == "india",
     )
 
-    benchmark = _benchmark_series_from_panel(price_panel, cfg.benchmark)
     master_dates = _run_event_driven_sim(
         portfolio=portfolio,
         actives_df=actives_df,
@@ -815,10 +935,11 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
         warnings=warnings,
         caches=caches,
         benchmark=benchmark,
+        master_dates=comparison_dates,
     )
 
     trades = portfolio.closed_trades()
-    if trades:
+    if trades and comparison_dates is None:
         last_exit = max(pd.Timestamp(trade.exit_date) for trade in trades)
         master_dates = [d for d in master_dates if d <= last_exit]
     date_set: set[pd.Timestamp] = set(master_dates)
@@ -880,6 +1001,7 @@ def run_backtest(cfg: BacktestConfig, fetcher: PriceFetcher) -> BacktestResult:
         metrics=metrics,
         warnings=warnings,
         selection=selection,
+        comparison_issues=comparison_issues,
     )
 
 
