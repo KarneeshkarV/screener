@@ -192,3 +192,46 @@ def test_unresolved_positions_appear_in_report_but_not_ledger(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "unresolved holdings" in captured.err
     assert "AAA" not in captured.out
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_open_partial_sale_does_not_establish_risk_or_closed_trade_metrics(
+    engine, tmp_path
+):
+    from screener.backtester.display import trades_dataframe
+    from screener.backtester.tearsheet import render_tearsheet
+
+    stock = _bars(5)
+    stock.iloc[2, 1] = 111.0
+    stock.iloc[3:, :4] = 104.0
+    result = _run(engine, stock, partial_exits=((0.1, 0.5),), commission_bps=50)
+    assert len(result.trades) == 1
+    metrics = result.metrics
+    assert (
+        metrics["trade_count"] == metrics["winning_trades"] == metrics["hit_rate"] == 0
+    )
+    assert not any(key.startswith("regime_") for key in metrics)
+    assert all(
+        pd.isna(metrics[k])
+        for k in ("sharpe", "cagr", "sortino", "max_drawdown", "psr", "beta")
+    )
+    assert metrics["fees_pct_net_pnl"] == pytest.approx(
+        metrics["total_fees"] / (metrics["final_equity"] - 10000)
+    )
+    ledger = tmp_path / "partial.csv"
+    trades_dataframe(result).to_csv(ledger, index=False)
+    validated = CliRunner().invoke(
+        cli, ["optimize", "validate", "--trades", str(ledger)]
+    )
+    assert validated.exit_code != 0 and "unresolved holdings" in validated.output
+    report = render_tearsheet(result, tmp_path / "partial.html").read_text()
+    assert "Unavailable while positions remain unresolved" in report
+    assert "trade-ledger-table" in report
+
+
+def test_historical_freeze_respects_comparison_cutoff():
+    data = {"AAA": _bars(9).iloc[[0, 1, 2, 8]], "SPY": _bars(9)}
+    cfg = _cfg(hold=20, missing_quote_policy="freeze", evaluation_end=date(2024, 1, 10))
+    r = run_backtest(cfg, StubPriceFetcher(data))
+    assert not r.trades and r.unresolved_holdings[0].mark_date == date(2024, 1, 3)
+    assert r.equity_curve.index[-1].date() == cfg.evaluation_end

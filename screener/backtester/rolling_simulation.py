@@ -28,6 +28,7 @@ from screener.backtester.day_loop import (
 from screener.backtester.fills import FillModel, signal_reference_price
 from screener.backtester.fundamentals import FundamentalFetcher
 from screener.backtester.metrics import (
+    completed_trades,
     compute_cost_metrics,
     compute_metrics,
     compute_regime_metrics,
@@ -427,12 +428,16 @@ def _assemble_results(
     metrics["unique_tickers"] = len(
         {t.ticker for t in trades} | {lot.ticker for lot in unresolved}
     )
-    metrics.update(compute_regime_metrics(benchmark, trades))
+    metrics.update(
+        compute_regime_metrics(benchmark, completed_trades(trades, unresolved))
+    )
     metrics.update(
         compute_cost_metrics(
             portfolio.fees_paid,
             cfg.initial_capital,
-            sum(float(t.pnl) for t in trades),
+            float(equity.iloc[-1]) - cfg.initial_capital
+            if unresolved
+            else sum(float(t.pnl) for t in trades),
         )
     )
 

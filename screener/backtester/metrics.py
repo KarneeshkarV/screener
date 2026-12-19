@@ -432,6 +432,15 @@ def _position_intervals(
     return entries, exits
 
 
+def completed_trades(
+    trades: list[Trade], unresolved: tuple[UnresolvedHolding, ...]
+) -> list[Trade]:
+    if not unresolved:
+        return trades
+    held = {(lot.ticker, lot.open_seq) for lot in unresolved}
+    return [t for t in trades if (t.ticker, t.open_seq) not in held]
+
+
 def _exposure(
     equity_index: pd.DatetimeIndex,
     trades: Iterable[Trade],
@@ -443,9 +452,6 @@ def _exposure(
         return 0.0
     changes = np.zeros(len(equity_index) + 1, dtype=np.int64)
     if unresolved:
-        # An earlier partial sale and the remaining shares occupy one slot.
-        held = {(lot.ticker, lot.open_seq) for lot in unresolved}
-        trades = [t for t in trades if (t.ticker, t.open_seq) not in held]
         for lot in unresolved:
             changes[int(equity_index.searchsorted(pd.Timestamp(lot.entry_date)))] += 1
     entry_stamps, exit_stamps = _position_intervals(trades)
@@ -863,6 +869,7 @@ def compute_metrics(
     )
     rf = float(risk_free_rate)
     alpha, beta = _alpha_beta(paired_daily, paired_bench, periods_per_year, rf)
+    trades = completed_trades(trades, unresolved)
     hit_rate = positive_pnl_rate(trades)
     bench_return = (
         float(benchmark.iloc[-1] / benchmark.iloc[0] - 1.0)
@@ -927,6 +934,24 @@ def compute_metrics(
         metrics["avg_capital_exposure"] = float(capital_exposure.mean())
         metrics["max_capital_exposure"] = float(capital_exposure.max())
     metrics.update(_trade_return_stats(trades))
+    if unresolved:
+        for key in (
+            "sharpe",
+            "sortino",
+            "calmar",
+            "psr",
+            "dsr",
+            "cagr",
+            "calendar_cagr",
+            "alpha_annual",
+            "beta",
+            "vol_annual",
+            "max_drawdown",
+            "max_drawdown_duration_days",
+            "expected_shortfall_95",
+        ):
+            if key in metrics:
+                metrics[key] = float("nan")
     return metrics
 
 

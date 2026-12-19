@@ -725,7 +725,9 @@ def walk_forward_optimize(
             skipped_fold_details.append(
                 {
                     "window": window.model_dump(mode="json"),
-                    "reason": "unresolved_test_holdings",
+                    "reason": "unresolved_test_holdings"
+                    if test_result.unresolved_holdings
+                    else "ineligible_test_window",
                     "issues": test_result.comparison_issues,
                     "halted": True,
                 }

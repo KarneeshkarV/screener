@@ -132,7 +132,8 @@ def _print_backtest_agent(
 
     trades = trades_dataframe(result)
     path = agentio.spill(trades, f"backtest-{cfg.market}")
-    _print_ticker_attribution(trades, out)
+    if not result.unresolved_holdings:
+        _print_ticker_attribution(trades, out)
     out.print(f"trades: {len(trades)} rows -> {path}")
     if show_ledger:
         agentio.render_table(_ledger_table(result), out)
@@ -195,19 +196,28 @@ _SERIALIZED_EQUITY_TRADE_COLUMNS = [
 
 
 def trades_dataframe(result: BacktestResult) -> pd.DataFrame:
-    if not result.trades:
-        return pd.DataFrame(columns=_LEGACY_EMPTY_EQUITY_TRADE_COLUMNS)
     rows = [
         trade.model_dump()
         for trade in sorted(result.trades, key=lambda item: item.rank)
     ]
-    return pd.DataFrame(rows).reindex(columns=_SERIALIZED_EQUITY_TRADE_COLUMNS)
+    columns = (
+        _SERIALIZED_EQUITY_TRADE_COLUMNS if rows else _LEGACY_EMPTY_EQUITY_TRADE_COLUMNS
+    )
+    frame = pd.DataFrame(rows).reindex(columns=columns)
+    if result.unresolved_holdings:
+        frame["unresolved_holdings"] = len(result.unresolved_holdings)
+    return frame
 
 
 def print_ledger_csv(result: BacktestResult) -> None:
     if result.comparison_issues:
         print(
-            "Ledger excludes open holdings. " + ", ".join(result.comparison_issues),
+            (
+                "Ledger excludes open holdings. "
+                if result.unresolved_holdings
+                else "Ineligible comparison. "
+            )
+            + ", ".join(result.comparison_issues),
             file=sys.stderr,
         )
     df = trades_dataframe(result)
