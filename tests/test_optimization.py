@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import date
 
 import numpy as np
@@ -201,6 +202,21 @@ def test_optimize_validate_rejects_ruin_threshold_before_reading_trades(
 
     assert res.exit_code == 2
     assert "--ruin-threshold must be a fraction" in res.output
+
+
+def test_validate_empty_ledger_has_no_risk_estimate(tmp_path):
+    ledger = tmp_path / "empty.csv"
+    ledger.write_text("ticker,open_seq,entry_date,exit_date,pnl,return_pct\n")
+    output = tmp_path / "validation.json"
+    run = CliRunner().invoke(
+        cli, ["optimize", "validate", "--trades", str(ledger), "--json", str(output)]
+    )
+    assert run.exit_code == 0, run.output
+    assert "N/A" in run.output
+    data = json.loads(output.read_text())
+    assert data["status"] == "skipped"
+    assert data["risk_of_ruin"] is None
+    assert data["completed_iterations"] == 0
 
 
 def test_optimize_validate_reads_an_intraday_ledger(tmp_path):
