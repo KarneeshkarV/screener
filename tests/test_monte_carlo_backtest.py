@@ -433,6 +433,8 @@ def test_cli_reports_monte_carlo_rows(tmp_path):
     assert "MC Median Return" in res.output
     payload = json.loads(json_path.read_text())
     assert payload["iterations"] == 50
+    assert payload["completed_iterations"] == 50
+    assert payload["source"] == "rolling_equity"
     assert payload["block"] == 5
 
 
@@ -455,12 +457,20 @@ def test_cli_weekend_only_window_reports_no_data(tmp_path):
             "10",
             "--report",
             str(tmp_path / "weekend.html"),
+            "--json",
+            str(tmp_path / "weekend.json"),
         ],
         obj=_stub_fetcher(),
     )
 
     assert res.exit_code == 0, res.output
-    assert "Monte Carlo: 10 iterations, 0 bars, block 0" in res.output
+    assert "Monte Carlo: 0 of 10 iterations completed" in res.output
+    assert "MC Risk of Ruin" not in res.output
+    assert "Risk estimates N/A" in (tmp_path / "weekend.html").read_text()
+    payload = json.loads((tmp_path / "weekend.json").read_text())
+    assert payload["completed_iterations"] == 0 and payload["reason"]
+    assert payload["risk_of_ruin"] is None
+    assert payload["requested_block"] == 20
 
 
 def test_cli_report_has_a_monte_carlo_tab_with_the_paths(tmp_path):
@@ -821,3 +831,24 @@ def test_strided_bands_pick_the_same_iterations_across_chunks(monkeypatch):
         reference_paths[::5].astype(np.float32), _BAND_PERCENTILES, axis=0
     )
     assert np.array_equal(paths.bands[:, 1:], expected)
+
+
+def test_report_distinguishes_measured_zero_from_missing_estimates():
+    from screener.backtester.optimization.monte_carlo import simulate_monte_carlo
+
+    curve = pd.Series([100.0] * 10)
+    measured = simulate_equity_monte_carlo(
+        curve, iterations=10, block=2
+    ).report_payload()
+    assert measured["risk_of_ruin"] == measured["return_p05"] == 0.0
+    assert measured["completed_iterations"] == 10
+    assert measured["reason"] is None
+    for skipped in (
+        simulate_monte_carlo([], iterations=10),
+        simulate_equity_monte_carlo(curve.iloc[:2], iterations=10, block=2),
+    ):
+        report = skipped.report_payload()
+        assert report["completed_iterations"] == 0
+        assert report["status"] == "skipped"
+        assert report["reason"] and report["risk_of_ruin"] is None
+        assert report["probability_of_profit"] is None

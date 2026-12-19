@@ -12,6 +12,18 @@ from screener.backtester.metrics import bar_returns, group_position_trades
 from screener.backtester.models import Trade
 
 
+_ESTIMATES = (
+    "median_return",
+    "return_p05",
+    "return_p95",
+    "median_drawdown",
+    "drawdown_p05",
+    "worst_drawdown",
+    "probability_of_profit",
+    "risk_of_ruin",
+)
+
+
 class MonteCarloOutcome(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -26,20 +38,30 @@ class MonteCarloOutcome(BaseModel):
     worst_drawdown: float
     probability_of_profit: float
     risk_of_ruin: float
+    skip_reason: str | None = None
+
+    @property
+    def completed_iterations(self) -> int:
+        return self.iterations if self.skip_reason is None else 0
+
+    def report_payload(self) -> dict[str, Any]:
+        """Encode unavailable estimates as null, keeping legacy numeric API fields."""
+        data = self.model_dump(mode="json", exclude={"skip_reason"})
+        data.update(
+            schema_version=2,
+            status="skipped" if self.skip_reason is not None else "completed",
+            reason=self.skip_reason,
+            requested_iterations=self.iterations,
+            completed_iterations=self.completed_iterations,
+        )
+        if self.skip_reason is not None:
+            for key in _ESTIMATES:
+                data[key] = None
+        return data
 
     @classmethod
     def zeroed(cls, **fields: Any) -> Self:
-        return cls(
-            median_return=0.0,
-            return_p05=0.0,
-            return_p95=0.0,
-            median_drawdown=0.0,
-            drawdown_p05=0.0,
-            worst_drawdown=0.0,
-            probability_of_profit=0.0,
-            risk_of_ruin=0.0,
-            **fields,
-        )
+        return cls.model_validate({**fields, **dict.fromkeys(_ESTIMATES, 0.0)})
 
 
 class MonteCarloResult(MonteCarloOutcome): ...
@@ -247,6 +269,7 @@ def simulate_monte_carlo(
     )
     if returns.size == 0:
         return MonteCarloResult.zeroed(
+            skip_reason="No closed positions to resample",
             iterations=iterations,
             seed=seed,
             initial_capital=initial_capital,
@@ -293,6 +316,7 @@ def _empty_equity_result(
     *, iterations: int, seed: int, ruin_threshold: float, initial_capital: float
 ) -> EquityMonteCarloResult:
     return EquityMonteCarloResult.zeroed(
+        skip_reason="At least two equity returns are required",
         iterations=iterations,
         seed=seed,
         block=0,
@@ -522,6 +546,8 @@ def _simulate_equity_monte_carlo(
 
 
 def equity_monte_carlo_metrics(result: EquityMonteCarloResult) -> dict[str, float]:
+    if result.skip_reason is not None:
+        return {"mc_iterations": 0}
     return {
         "mc_iterations": result.iterations,
         "mc_block": result.block,
