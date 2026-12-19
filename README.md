@@ -425,7 +425,10 @@ uv run screener backtest-audit -m us --tickers AAPL,MSFT --benchmark SPY \
 ```
 
 The report checks price coverage and reconciles terminal equity with the ledger.
-It changes future prices and volume at up to nine cutoffs, then compares signals, ranks, orders, fills and equity through each cutoff.
+It changes future price moves, candle shapes and volume, then compares signals, ranks, orders, fills and equity through each cutoff.
+It checks up to nine evenly spaced dates and additional entry and exit signal dates, with a limit of 32 cutoffs.
+The report lists the dates tested.
+The probe keeps bar dates fixed, so it cannot detect leaks based only on the presence of future bars.
 This can detect some future data leaks.
 It cannot prove that the input data was available at each decision.
 Invalid input bars and signal errors stop the audit before replay.

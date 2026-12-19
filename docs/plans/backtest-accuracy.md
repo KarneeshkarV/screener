@@ -129,7 +129,7 @@ Distinguish full-window scenario results from walk-forward outcomes.
 - Confirm the same seed reproduces outcomes and at least one synthetic path changes orders on a signal-dependent fixture.
 - Prevent risk estimates for unresolved holdings, failed accounting, weak out-of-sample evidence and incomplete or unsupported data.
   Supply a reason for each skipped simulation.
-- Alter prices and volume after up to nine predetermined cutoffs.
+- Alter price moves, candle shapes and volume after nine scheduled cutoffs and sampled signal dates, with up to 32 checks.
   Detect injected entry and exit signals that read 1, 3, 5, 10 or 20 bars into the future.
   Check decisions before fills and allow future limit fills to change.
 - Check the console, strict JSON and responsive HTML using offline fixtures.

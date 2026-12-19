@@ -52,31 +52,49 @@ class FrozenPrices:
     def perturb_after(self, cutoff: pd.Timestamp) -> FrozenPrices:
         """Change every future price and volume without changing dates or the prefix."""
         changed = {}
-        # A single scale per symbol leaves most future returns unchanged.
         rng = np.random.default_rng(cutoff.toordinal())
         for symbol, frame in sorted(self.frames.items()):
             later = frame.index > cutoff
-            prices = frame.copy()
-            shock = rng.uniform(0.20, 0.40, len(frame)) * rng.choice(
-                (-1, 1), len(frame)
+            if not later.any():
+                changed[symbol] = frame
+                continue
+            # Reverse the next move and candle direction. A common scale would
+            # preserve both candle color and the position of the close in its range.
+            close = frame["close"].to_numpy(dtype=float)
+            prior = np.r_[close[0], close[:-1]]
+            shock = rng.uniform(0.20, 0.40, len(frame))
+            new_close = prior * np.where(close > prior, 1 - shock, 1 + shock)
+            up = close > frame["open"].to_numpy(dtype=float)
+            body = rng.uniform(0.02, 0.08, len(frame))
+            new_open = new_close * np.where(up, 1 + body, 1 - body)
+            upper = (close - frame["low"]) > (frame["high"] - close)
+            # The long wick exceeds the body plus the short wick. This puts
+            # the new close in the other half of the high-low range.
+            long_wick = new_close * rng.uniform(0.11, 0.16, len(frame))
+            short_wick = new_close * rng.uniform(0.005, 0.02, len(frame))
+            volume = frame["volume"].to_numpy(dtype=float)
+            volume_scale = np.where(
+                volume < np.r_[volume[0], volume[:-1]],
+                rng.uniform(1.5, 3.0, len(frame)),
+                rng.uniform(0.3, 0.8, len(frame)),
             )
-            factor = 1.0 + shock
-            volume = rng.integers(2, 5, len(frame))
-            for col in (
-                *_PRICES,
-                "raw_close",
-                "adj_close",
-                "dividend",
-                "volume",
-                "dollar_volume",
-            ):
-                if col in prices:
-                    multiplier = (
-                        volume
-                        if col == "volume"
-                        else factor * (volume if col == "dollar_volume" else 1)
-                    )
-                    prices[col] = frame[col].where(~later, frame[col] * multiplier)
+            updates = {
+                "close": new_close,
+                "open": new_open,
+                "high": np.maximum(new_close, new_open)
+                + np.where(upper, long_wick, short_wick),
+                "low": np.minimum(new_close, new_open)
+                - np.where(upper, short_wick, long_wick),
+                "volume": volume * volume_scale,
+            }
+            scale = new_close / close
+            for col in ("raw_close", "adj_close", "dividend", "dollar_volume"):
+                if col in frame:
+                    factor = scale * volume_scale if col == "dollar_volume" else scale
+                    updates[col] = frame[col].to_numpy(dtype=float) * factor
+            prices = frame.copy()
+            for col, values in updates.items():
+                prices[col] = frame[col].where(~later, values)
             changed[symbol] = prices
         return FrozenPrices(changed)
 

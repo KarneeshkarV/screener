@@ -616,7 +616,7 @@ def test_cutoffs_include_decisions_but_do_not_require_same_later_limit_fills():
     run = _audit(cfg=cfg)
     assert run.report["status"] == "review"
     cutoffs = run.report["future_price_cutoffs"]
-    assert len(cutoffs) == len(set(cutoffs)) == 9
+    assert len(set(cutoffs)) == len(cutoffs) and 9 < len(cutoffs) <= 32
     assert cutoffs[0] == START.isoformat()
     assert cutoffs[-1] == run.observed.equity_curve.index[-2].date().isoformat()
     observed = _audit().observed
@@ -704,3 +704,65 @@ def test_india_replay_reconciles_dividends_on_partial_whole_share_sales():
     partials = [lot for lot in tranches.values() if len(lot) == 2]
     assert partials and all(lot[0] == sum(lot) // 2 for lot in partials)
     assert any(lot[1] > lot[0] for lot in partials)
+
+
+@pytest.mark.parametrize(
+    "leak", ["tomorrow_green", "later_green", "upper_half", "sparse", "volume"]
+)
+def test_probe_changes_future_candle_shape_and_uses_signal_dates(monkeypatch, leak):
+    from screener.backtester import signal_panel
+
+    original = signal_panel.evaluate_panel_many
+
+    def lookahead(nodes, bars, **kwargs):
+        results = original(nodes, bars, **kwargs)
+        for symbol, frame in bars.items():
+            if leak == "sparse":
+                # These signal days fall between the nine regularly spaced cutoffs.
+                gate = np.arange(len(frame)) % 17 == 2
+                signal = gate & (frame.close.shift(-1) > frame.close)
+            elif leak == "upper_half":
+                signal = ((frame.close - frame.low) > (frame.high - frame.close)).shift(
+                    -1, fill_value=False
+                )
+            elif leak == "volume":
+                signal = frame.volume.shift(-1) < frame.volume
+            else:
+                lead = 3 if leak == "later_green" else 1
+                signal = frame.close.shift(-lead) > frame.open.shift(-lead)
+            results[0][symbol] = signal.to_numpy()
+        return results
+
+    monkeypatch.setattr(signal_panel, "evaluate_panel_many", lookahead)
+    report = _audit().report
+    assert report["status"] == "failed"
+    assert "signals" in report["market_replay"]["reason"]
+    assert report["market_replay"]["estimates"] is None
+
+
+def test_perturbation_keeps_valid_bars_and_adjustments_and_only_changes_the_future():
+    prices = _frames()
+    for frame in prices.values():
+        frame["raw_close"] = frame.close * 1.5
+        frame["adj_close"] = frame.close * 0.9
+        frame["dollar_volume"] = frame.raw_close * frame.volume
+    snapshot = FrozenPrices(prices)
+    cutoff = prices["AAA"].index[30]
+    changed = snapshot.perturb_after(cutoff)
+    for ticker, frame in changed.frames.items():
+        original = prices[ticker]
+        pd.testing.assert_frame_equal(
+            original.loc[:cutoff], frame.loc[:cutoff], check_dtype=False
+        )
+        later = frame.index > cutoff
+        assert (frame.high >= frame[["open", "close"]].max(axis=1)).all()
+        assert (frame.low <= frame[["open", "close"]].min(axis=1)).all()
+        assert (frame.low > 0).all()
+        assert ((frame.close > frame.open) != (original.close > original.open))[
+            later
+        ].all()
+        assert (frame.volume > original.volume)[later].any()
+        assert (frame.volume < original.volume)[later].any()
+        np.testing.assert_allclose(frame.raw_close, frame.close * 1.5)
+        np.testing.assert_allclose(frame.adj_close, frame.close * 0.9)
+        np.testing.assert_allclose(frame.dollar_volume, frame.raw_close * frame.volume)
