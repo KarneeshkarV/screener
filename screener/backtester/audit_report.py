@@ -235,7 +235,7 @@ def write_audit_html(audit: BacktestAudit, path: Path) -> None:
                 "settings": s,
                 "coverage": coverage,
                 "future_signal_cutoffs": data["future_signal_cutoffs"],
-                "future_price_cutoffs": data["future_price_cutoffs"],
+                "future_execution_cutoffs": data["future_execution_cutoffs"],
                 "walk_forward_evidence": wf["evidence"],
                 "open_holdings": data["observed"]["open_holdings"],
             },
@@ -271,7 +271,7 @@ def write_audit_html(audit: BacktestAudit, path: Path) -> None:
     {folds}
   </section>
   <section class="panel wide" id="scenarios"><h2>Execution and capacity scenarios</h2>
-    <p class="empty">Each scenario starts from the observed settings. Participation caps also freeze holdings during quote gaps and block sales on zero-volume bars. Open holdings use their last price.</p>
+    <p class="empty">Each scenario starts from the observed settings. Participation caps freeze holdings during quote gaps. Sales then require positive volume on the current bar and a positive trailing average. Open holdings use their last price.</p>
     {scenarios}
   </section>
   <section class="panel wide"><h2>Data and assumptions</h2><ul class="warnings">{warnings}</ul>

@@ -659,9 +659,34 @@ def test_daily_signal_probe_catches_sparse_leak_among_frequent_signals(
     report = _audit(cfg=_config(entry_expr="close > 0", exit_expr="close < 0")).report
     assert report["status"] == "failed"
     assert report["future_signal_cutoffs"][-1] == day
-    assert day not in report["future_price_cutoffs"]
+    assert day not in report["future_execution_cutoffs"]
     assert report["market_replay"]["estimates"] is None
     assert "signals" in report["market_replay"]["reason"]
+
+
+@pytest.mark.parametrize("field", ["filter", "rank_score", "dollar_volume"])
+def test_probe_catches_leak_in_candidate_inputs_without_an_order(monkeypatch, field):
+    from screener.backtester import signal_panel
+
+    build = signal_panel._build_rolling_candidate_matrices
+    day = pd.Timestamp("2024-01-11")
+
+    def with_leak(bars, entries, filters, *args, **kwargs):
+        close = bars["AAA"].close
+        leak = (close.index == day) & (close.shift(-1) > close)
+        if field == "filter":
+            filters = {**filters, "AAA": leak}
+        else:
+            bars = {**bars, "AAA": bars["AAA"].assign(**{field: leak.astype(float)})}
+        return build(bars, entries, filters, *args, **kwargs)
+
+    monkeypatch.setattr(signal_panel, "_build_rolling_candidate_matrices", with_leak)
+    run = _audit(cfg=_config(entry_expr="close < 0"))
+    assert not run.observed.trades
+    assert run.report["status"] == "failed"
+    assert run.report["future_signal_cutoffs"][-1] == day.date().isoformat()
+    assert run.report["market_replay"]["estimates"] is None
+    assert "signals" in run.report["market_replay"]["reason"]
 
 
 def test_cutoffs_include_decisions_but_do_not_require_same_later_limit_fills(
@@ -678,7 +703,8 @@ def test_cutoffs_include_decisions_but_do_not_require_same_later_limit_fills(
     cfg = _config(entry_order_type="limit", entry_limit_bps=70, entry_limit_ttl_bars=3)
     run = _audit(cfg=cfg)
     assert run.report["status"] == "review"
-    cutoffs = run.report["future_price_cutoffs"]
+    cutoffs = run.report["future_execution_cutoffs"]
+    assert run.report["future_price_cutoffs"] == cutoffs
     assert run.report["future_signal_cutoffs"] == [
         d.date().isoformat() for d in run.observed.equity_curve.index[:-1]
     ]
@@ -745,7 +771,7 @@ def test_participation_stress_discloses_freeze_even_when_the_limit_never_binds(
     assert participation["return"] == freeze["return"] == -0.5
     name = participation["name"]
     assert "2.00%" in name and "5.00%" in name
-    assert "freeze" in name.lower() and "zero-volume" in name.lower()
+    assert "freeze" in name and "positive current and trailing volume" in name
     target = tmp_path / "stress.html"
     write_audit_html(run, target)
     assert name in target.read_text()

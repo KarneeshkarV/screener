@@ -79,7 +79,10 @@ from screener.backtester.workflow import resolve_backtest_run
     type=click.FloatRange(0, 1, min_open=True),
     default=0.05,
     show_default=True,
-    help="Cap entry and exit participation. Also freeze holdings during quote gaps and block zero-volume sales.",
+    help=(
+        "Cap entry and exit participation. Freeze holdings during quote gaps. "
+        "Sales require positive current and trailing volume."
+    ),
 )
 @click.option("--json", "json_path", type=click.Path(dir_okay=False, path_type=Path))
 def backtest_audit(json_path: Path | None, **params: Any) -> None:

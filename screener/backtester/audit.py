@@ -299,7 +299,7 @@ def _scenarios(window: _Window, prices: FrozenPrices) -> list[dict[str, Any]]:
         ),
         _observation(
             f"Participation caps (buy {buy_limit:.2%}, sell {sell_limit:.2%}) "
-            "- freeze on gaps, block zero-volume sales",
+            "- freeze on gaps, require positive current and trailing volume to sell",
             window.run(
                 prices,
                 max_volume_participation=buy_limit,
@@ -560,7 +560,7 @@ def _check_causality(
         signal_dates.append(cutoff.date())
         alternative = window.prepare(prices.perturb_after(cutoff), window.cfg)
         if not _same_signals(prepared, alternative, cutoff):
-            change = "entry, exit or ranking signals"
+            change = "signals, filters or ranks"
         elif cutoff not in rerun:
             continue
         else:
@@ -579,7 +579,7 @@ def _check_causality(
     checks.add(
         "Future prices",
         "pass",
-        f"Changing later bars preserved signals and ranks at {len(signal_dates)} cutoffs "
+        f"Changing later bars preserved signals, filters and ranks at {len(signal_dates)} cutoffs "
         f"and orders, sales and equity at {len(execution_dates)} cutoffs",
     )
     return signal_dates, execution_dates
@@ -793,6 +793,8 @@ def run_backtest_audit(
         "status": status,
         "checks": checks.rows,
         "future_signal_cutoffs": signal_dates,
+        "future_execution_cutoffs": execution_dates,
+        # Existing schema v1 consumers use this key for the full reruns.
         "future_price_cutoffs": execution_dates,
         "warnings": list(dict.fromkeys(warnings)),
         "settings": settings.model_dump(),
