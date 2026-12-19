@@ -356,6 +356,13 @@ It accepts every flag that defines a `backtest-rolling` run (window, universe, s
 
 The `MC ...` rows join the realized run's metrics in both the terminal table and the tear-sheet: median/p05/p95 return, the drawdown percentiles, the probability of ending in profit, and the risk of ruin.
 
+Monte Carlo JSON schema version 2 includes `status`, `reason`, `requested_iterations` and `completed_iterations`.
+The original `iterations` field is the requested count.
+A skipped simulation reports zero completed iterations and null estimates, including in the research report summary.
+A completed simulation can measure zero risk in the sampled paths.
+Use `report_payload()` for this distinction in Python.
+The raw numeric fields on empty result objects remain zero for compatibility.
+
 The tear-sheet also gets a **Monte Carlo** tab that `backtest-rolling` does not have.
 It shows the fan of simulated equity paths with p05/median/p95 bands and the realized run drawn over them, the terminal-return and max-drawdown distributions with the realized value marked on each, an outcome-percentile table (p01 to p99), and a run summary (iterations, bars, block, seed, probability of profit, risk of ruin and the threshold that defines it).
 

@@ -527,6 +527,8 @@ def test_research_report_uses_oos_equity_block_bootstrap(tmp_path, monkeypatch):
     assert list(captured["equity"].values) == list(oos_equity.values)
     assert captured["kwargs"]["block"] == 5
     assert payload["monte_carlo"]["trade_count"] == 1
+    assert payload["monte_carlo"]["completed_iterations"] == 2
+    assert payload["monte_carlo"]["status"] == "completed"
     assert payload["monte_carlo"]["source"] == "walk_forward_oos_equity"
     assert payload["monte_carlo"]["method"] == "equity_block_bootstrap"
     assert "oos_trades" not in payload["walk_forward"]
@@ -1358,7 +1360,7 @@ def test_parameter_stability_filters_nan_and_inf():
     assert by_name["hold"]["best_value"] == 10
 
 
-def test_mc_block_too_large_is_insufficient(tmp_path, monkeypatch):
+def test_mc_block_too_large_is_insufficient(tmp_path, monkeypatch, capsys):
     import screener.backtester.optimization.research_report as rr
 
     cfg = _config()
@@ -1420,6 +1422,18 @@ def test_mc_block_too_large_is_insufficient(tmp_path, monkeypatch):
     assert payload["summary"]["insufficient_data"] is True
     assert payload["monte_carlo"]["source"] == "none"
     assert "mc_block" in str(payload["monte_carlo"]["reason"])
+    mc = json.loads((tmp_path / "mc_block.json").read_text())["monte_carlo"]
+    assert mc["schema_version"] == 2 and mc["status"] == "skipped"
+    assert mc["requested_iterations"] == 10 and mc["completed_iterations"] == 0
+    assert mc["risk_of_ruin"] is None and mc["return_p05"] is None
+    assert payload["summary"]["mc_probability_of_profit"] is None
+    assert payload["summary"]["mc_return_p05"] is None
+    html = (tmp_path / "mc_block.html").read_text()
+    assert "Risk of ruin</td><td>N/A" in html
+    assert "mc_block" in html
+    console = _plain(capsys.readouterr().out)
+    assert "Monte Carlo skipped" in console
+    assert "risk_of_ruin: 0.00%" not in console
     assert payload["summary"]["verdict"].startswith("INSUFFICIENT DATA")
 
 

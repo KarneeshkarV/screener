@@ -216,13 +216,13 @@ def _verdict(
     insufficient_data: bool,
     overfit_flag: bool,
     degradation: float,
-    mc_return_p05: float,
+    mc_return_p05: float | None,
     oos_metric: float | None,
     ruined: bool = False,
 ) -> str:
     if ruined:
         return "FAIL: walk-forward OOS equity ruined"
-    if insufficient_data:
+    if insufficient_data or mc_return_p05 is None:
         return INSUFFICIENT_DATA_VERDICT
     if (
         oos_metric is None
@@ -471,7 +471,7 @@ def run_research_report(
         insufficient_data = True
         can_run_mc = False
         mc_reasons.append(
-            f"mc_block ({int(mc_block)}) >= available OOS returns ({n_returns})"
+            f"mc_block ({int(mc_block)}) must be shorter than the {n_returns} available out-of-sample returns"
         )
 
     if can_run_mc:
@@ -489,9 +489,14 @@ def run_research_report(
         if not mc_reasons:
             if walk_forward.insufficient_data:
                 mc_reasons.append("walk-forward OOS evidence inadequate")
+            elif n_returns < 2:
+                mc_reasons.append("At least two out-of-sample returns are required")
             else:
                 mc_reasons.append("OOS equity unavailable for block bootstrap")
+        if not ruined:
+            insufficient_data = True
         monte_carlo = EquityMonteCarloResult.zeroed(
+            skip_reason="; ".join(mc_reasons),
             iterations=int(mc_iterations),
             seed=int(mc_seed),
             initial_capital=float(cfg.initial_capital),
@@ -499,21 +504,30 @@ def run_research_report(
             bars=0,
             ruin_threshold=float(ruin_threshold),
         )
+    mc_data = monte_carlo.report_payload()
     console.print(
         f"OOS equity bars: {equity_bars}  "
         f"OOS trades: {position_count(walk_forward.oos_trades)}  "
-        f"MC source: {mc_source}  method: {mc_method}  "
-        f"MC p05 return: {format_result_value(monte_carlo.return_p05, 'pct')}  "
-        f"P(profit): {format_unsigned_pct(monte_carlo.probability_of_profit)}  "
-        f"risk_of_ruin: {format_unsigned_pct(monte_carlo.risk_of_ruin)}"
+        f"MC source: {mc_source}  method: {mc_method}"
     )
+    if monte_carlo.skip_reason:
+        console.print(
+            f"Monte Carlo skipped: {monte_carlo.skip_reason}. "
+            f"0 of {mc_iterations:,} iterations completed. Risk estimates N/A."
+        )
+    else:
+        console.print(
+            f"MC p05 return: {format_result_value(monte_carlo.return_p05, 'pct')}  "
+            f"P(profit): {format_unsigned_pct(monte_carlo.probability_of_profit)}  "
+            f"risk_of_ruin: {format_unsigned_pct(monte_carlo.risk_of_ruin)}"
+        )
     timings["monte_carlo_seconds"] = _stage_done(console, started)
 
     verdict = _verdict(
         insufficient_data=insufficient_data,
         overfit_flag=walk_forward.overfit_flag,
         degradation=degradation,
-        mc_return_p05=float(monte_carlo.return_p05),
+        mc_return_p05=mc_data["return_p05"],
         oos_metric=oos_metric,
         ruined=ruined,
     )
@@ -600,14 +614,13 @@ def run_research_report(
         },
         "walk_forward": wf_payload,
         "monte_carlo": {
-            **monte_carlo.model_dump(mode="json"),
+            **mc_data,
             "source": mc_source,
             "method": mc_method,
             "equity_bars": equity_bars,
             "oos_return_count": n_returns,
             "trade_count": position_count(walk_forward.oos_trades),
             "requested_block": int(mc_block),
-            "reason": "; ".join(mc_reasons) if mc_reasons else None,
             "trade_source": mc_source,
         },
         "summary": {
@@ -624,12 +637,12 @@ def run_research_report(
             "fold_boundary_policy": FOLD_BOUNDARY_POLICY,
             "capital_policy": CAPITAL_POLICY,
             "holding_period_warnings": all_hold_warnings,
-            "mc_return_p05": float(monte_carlo.return_p05),
-            "mc_median_return": float(monte_carlo.median_return),
-            "mc_probability_of_profit": float(monte_carlo.probability_of_profit),
+            "mc_return_p05": mc_data["return_p05"],
+            "mc_median_return": mc_data["median_return"],
+            "mc_probability_of_profit": mc_data["probability_of_profit"],
             "mc_source": mc_source,
             "mc_method": mc_method,
-            "mc_reason": "; ".join(mc_reasons) if mc_reasons else None,
+            "mc_reason": monte_carlo.skip_reason,
             "verdict": verdict,
         },
         "timings": timings,
@@ -676,7 +689,9 @@ def _print_final_summary(
     )
     table.add_row(
         "MC 5th-pct return",
-        format_result_value(summary.get("mc_return_p05"), "pct"),
+        "N/A"
+        if summary.get("mc_reason")
+        else format_result_value(summary.get("mc_return_p05"), "pct"),
     )
     table.add_row("MC source", str(summary.get("mc_source", "")))
     table.add_row("MC method", str(summary.get("mc_method", "")))
