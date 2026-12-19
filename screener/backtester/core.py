@@ -443,6 +443,7 @@ class _SlotState:
     rank_exit: bool = False
     entry_at_open: bool = True
     exit_expr_pending: bool = False
+    quote_gap: bool = False
 
     def __post_init__(self) -> None:
         if self.target_levels:

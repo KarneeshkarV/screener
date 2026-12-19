@@ -77,6 +77,7 @@ class BacktestConfig(BaseModel):
     limit_fill_mode: Literal["touch", "trade_through"] = "trade_through"
     max_volume_participation: float | None = Field(default=None, gt=0.0, le=1.0)
     block_circuit_lock_buys: bool = False
+    missing_quote_policy: Literal["assume_delisted", "freeze"] = "assume_delisted"
     delisting_haircut: float = Field(default=0.0, ge=0.0, le=1.0)
     partial_exits: tuple[tuple[float, float], ...] = ()
 
@@ -283,6 +284,28 @@ class EquityLedgerTrade(LifecycleTrade):
 Trade: TypeAlias = EquityLedgerTrade
 
 
+class UnresolvedHolding(BaseModel):
+    """A remaining lot marked through the cutoff without a sale or cash credit."""
+
+    model_config = ConfigDict(frozen=True)
+
+    ticker: str
+    open_seq: int
+    entry_date: date | datetime
+    entry_price: float
+    entry_cost: float
+    shares: float
+    dividend_income: float
+    mark_date: date | datetime
+    mark_price: float
+    stale_sessions: int
+    reason: str
+
+    @property
+    def marked_value(self) -> float:
+        return self.shares * self.mark_price
+
+
 class BacktestResult(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -294,7 +317,8 @@ class BacktestResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     selection: pd.DataFrame = Field(default_factory=pd.DataFrame)
     comparison_issues: list[str] = Field(default_factory=list)
+    unresolved_holdings: tuple[UnresolvedHolding, ...] = ()
 
     @property
     def comparison_eligible(self) -> bool:
-        return not self.comparison_issues
+        return not self.comparison_issues and not self.unresolved_holdings

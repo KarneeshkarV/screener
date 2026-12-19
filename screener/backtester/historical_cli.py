@@ -109,6 +109,7 @@ def _parse_cutoff(value: str) -> date | datetime:
     "limit-fill-mode",
     "max-volume-participation",
     "block-circuit-lock-buys",
+    "missing-quote-policy",
     "delisting-haircut",
 )
 @click.option(

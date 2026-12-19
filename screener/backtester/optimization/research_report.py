@@ -567,6 +567,7 @@ def run_research_report(
     payload: dict[str, Any] = {
         "config": {
             "market": cfg.market,
+            "missing_quote_policy": cfg.missing_quote_policy,
             "strategy_name": cfg.strategy_name,
             "entry_expr": cfg.entry_expr,
             "exit_expr": cfg.exit_expr,

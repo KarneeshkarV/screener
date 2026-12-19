@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterable, Sequence
 
 import pandas as pd
@@ -204,5 +205,10 @@ def trades_dataframe(result: BacktestResult) -> pd.DataFrame:
 
 
 def print_ledger_csv(result: BacktestResult) -> None:
+    if result.comparison_issues:
+        print(
+            "Ledger excludes open holdings. " + ", ".join(result.comparison_issues),
+            file=sys.stderr,
+        )
     df = trades_dataframe(result)
     print(df.to_csv(index=False), end="")

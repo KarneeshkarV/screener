@@ -186,6 +186,7 @@ _RUN_OPTION_DECORATORS: tuple[OptionDecorator, ...] = (
         "limit-fill-mode",
         "max-volume-participation",
         "block-circuit-lock-buys",
+        "missing-quote-policy",
         "delisting-haircut",
         "partial-exit",
         "price-adjustment",

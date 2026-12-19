@@ -8,7 +8,12 @@ from typing import Any, Literal, cast, overload
 import numpy as np
 import pandas as pd
 
-from screener.backtester.models import BacktestConfig, BacktestResult, Trade
+from screener.backtester.models import (
+    BacktestConfig,
+    BacktestResult,
+    Trade,
+    UnresolvedHolding,
+)
 from screener.format import fmt_money, fmt_pct, is_missing
 from screener.regime import classify_regimes
 
@@ -64,6 +69,11 @@ class ResultView(Sequence[ResultViewRow]):
 _RESULT_VIEW_ORDER: tuple[tuple[str, str, MetricKind], ...] = (
     ("starting_equity", "Starting Capital", "money"),
     ("final_equity", "Final Equity", "money"),
+    ("unresolved_positions", "Unresolved Holdings", "count"),
+    ("unresolved_mark_equity", "Value of Unresolved Holdings", "money"),
+    ("zero_recovery_equity", "Equity With Zero Recovery", "money"),
+    ("unrealized_pnl", "Unrealized PnL", "money"),
+    ("unresolved_dividends", "Dividends on Unresolved Holdings", "money"),
     ("total_return", "Total Return", "pct"),
     ("invested_return", "Invested Return", "pct"),
     ("cagr", "CAGR", "pct"),
@@ -423,12 +433,21 @@ def _position_intervals(
 
 
 def _exposure(
-    equity_index: pd.DatetimeIndex, trades: Iterable[Trade], slot_count: int
+    equity_index: pd.DatetimeIndex,
+    trades: Iterable[Trade],
+    slot_count: int,
+    unresolved: tuple[UnresolvedHolding, ...] = (),
 ) -> float:
     trades = list(trades)
-    if not trades or len(equity_index) == 0:
+    if (not trades and not unresolved) or len(equity_index) == 0:
         return 0.0
     changes = np.zeros(len(equity_index) + 1, dtype=np.int64)
+    if unresolved:
+        # An earlier partial sale and the remaining shares occupy one slot.
+        held = {(lot.ticker, lot.open_seq) for lot in unresolved}
+        trades = [t for t in trades if (t.ticker, t.open_seq) not in held]
+        for lot in unresolved:
+            changes[int(equity_index.searchsorted(pd.Timestamp(lot.entry_date)))] += 1
     entry_stamps, exit_stamps = _position_intervals(trades)
     entries = pd.DatetimeIndex(entry_stamps)
     exits = pd.DatetimeIndex(exit_stamps)
@@ -829,6 +848,7 @@ def compute_metrics(
     risk_free_rate: float = 0.0,
     holdings_value: pd.Series | None = None,
     benchmark_marks: pd.Series | None = None,
+    unresolved: tuple[UnresolvedHolding, ...] = (),
 ) -> dict:
     daily = bar_returns(equity)
     paired_daily, paired_bench = _paired_returns(
@@ -873,13 +893,24 @@ def compute_metrics(
         "hit_rate": hit_rate,
         "alpha_annual": alpha,
         "beta": beta,
-        "exposure": _exposure(cast(pd.DatetimeIndex, equity.index), trades, slot_count),
+        "exposure": _exposure(
+            cast(pd.DatetimeIndex, equity.index), trades, slot_count, unresolved
+        ),
         "risk_free_rate": rf,
         "benchmark_return": bench_return,
         "trade_count": position_count(trades),
         "delisted_exits": sum(1 for t in trades if t.exit_reason == "delisted"),
         "invested_return": _invested_return(trades),
     }
+    if unresolved:
+        held_value = sum(lot.marked_value for lot in unresolved)
+        metrics.update(
+            unresolved_positions=len(unresolved),
+            unresolved_mark_equity=held_value,
+            zero_recovery_equity=final_equity - held_value,
+            unrealized_pnl=sum(lot.marked_value - lot.entry_cost for lot in unresolved),
+            unresolved_dividends=sum(lot.dividend_income for lot in unresolved),
+        )
     if n_trials > 1:
         metrics["dsr"] = _dsr(
             daily,

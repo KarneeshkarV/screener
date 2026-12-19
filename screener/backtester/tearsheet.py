@@ -528,6 +528,28 @@ def render_tearsheet(
     monthly = frames["monthly"]
 
     sections: list[str] = []
+    if result.unresolved_holdings:
+        lots = pd.DataFrame(
+            [
+                {
+                    "Ticker": lot.ticker,
+                    "Reason": lot.reason,
+                    "Shares": f"{lot.shares:,.4f}",
+                    "Last mark": str(lot.mark_date),
+                    "Stale sessions": lot.stale_sessions,
+                    "Marked value": f"{lot.marked_value:,.2f}",
+                }
+                for lot in result.unresolved_holdings
+            ]
+        )
+        sections.append(
+            '<section class="panel wide" id="open-holdings"><h2>Unresolved holdings</h2>'
+            '<p class="empty">Final equity includes these marks. No sale proceeds were credited. '
+            f"Equity with zero recovery: {result.metrics['zero_recovery_equity']:,.2f}.</p>"
+            '<div class="table-wrap">'
+            + table_html(lots, "open-holdings-table")
+            + "</div></section>"
+        )
     if sizing_comparison is not None:
         sections.append(_sizing_comparison_html(*sizing_comparison))
     ledger_html = (
