@@ -69,11 +69,21 @@ Regenerate older `india_pit/prices` files to include the nominal close.
 Option expiry uses the nominal close for intrinsic value when settlement and chain spot prices are absent.
 
 Both equity engines count distinct market sessions, including benchmark sessions with no stock bars.
-After three completed missing sessions, pending entries expire and holdings close at the last mark less the configured delisting haircut.
+After three completed missing sessions, pending entries expire.
+The default `--missing-quote-policy assume_delisted` closes holdings at the last mark less the configured delisting haircut.
 A gap can be a suspension or a data error, not a confirmed delisting.
 A later resumption does not cancel this assumption retroactively.
 If the run ends earlier, terminal liquidation uses the last mark on the final simulation date, without a delisting haircut.
 A zero-volume bar is an observation, not a fill opportunity.
+
+With `--missing-quote-policy freeze`, missing prints retain the shares, slot and invested capital.
+A reopening allows execution at observable prices.
+The terminal rule also keeps holdings open if the last simulation bar is missing or has zero volume.
+The ledger contains completed sales only.
+The report lists any remaining shares, mark age, their last value, dividends, and equity if those shares recover nothing.
+The mark is a valuation assumption.
+Unresolved positions invalidate optimization scores and rolling equity bootstraps.
+Walk-forward testing stops when a fold cannot close its holdings and reports insufficient evidence.
 
 ## Fixed-data replay
 

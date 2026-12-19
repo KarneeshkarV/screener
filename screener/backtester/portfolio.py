@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from screener.backtester.costs import CostModel, FlatCommission, Side, bps_fraction
-from screener.backtester.models import Position, Trade
+from screener.backtester.models import Position, Trade, UnresolvedHolding
 from screener.ledger import ExitReason
 
 _Stamp = Union[date, datetime]
@@ -412,6 +412,55 @@ class Portfolio:
     def closed_trades(self) -> list[Trade]:
         return list(self._closed)
 
+    def unresolved_holdings(
+        self,
+        calendar: pd.DatetimeIndex,
+        price_panel: Mapping[str, pd.DataFrame],
+        warnings: list[str],
+        comparison_issues: list[str],
+    ) -> tuple[UnresolvedHolding, ...]:
+        if not self._open:
+            return ()
+        sessions = calendar.normalize().unique()
+        pending = []
+        for (ticker, seq), position in self._open.items():
+            frame = price_panel[ticker]
+            marks = frame.loc[
+                pd.Timestamp(position.entry_date) : calendar[-1], "close"
+            ].dropna()
+            last = (
+                pd.Timestamp(marks.index[-1])
+                if len(marks)
+                else pd.Timestamp(position.entry_date)
+            )
+            price = float(marks.iloc[-1]) if len(marks) else position.entry_fill
+            pending.append(
+                UnresolvedHolding(
+                    ticker=ticker,
+                    open_seq=seq,
+                    entry_date=position.entry_date,
+                    entry_price=position.entry_fill,
+                    entry_cost=position.slot_capital,
+                    shares=position.shares,
+                    dividend_income=position.dividend_income,
+                    mark_date=last.date()
+                    if not isinstance(position.entry_date, datetime)
+                    else last.to_pydatetime(),
+                    mark_price=price,
+                    stale_sessions=len(sessions)
+                    - int(sessions.searchsorted(last.normalize(), side="right")),
+                    reason="missing quote" if last < calendar[-1] else "untradable bar",
+                )
+            )
+        comparison_issues.append("unresolved holdings at the end of the run")
+        for lot in pending:
+            warnings.append(
+                f"{lot.ticker}: unresolved at run end ({lot.reason}), "
+                f"{lot.shares:g} shares marked at {lot.mark_price:g} on {lot.mark_date} "
+                f"({lot.stale_sessions} stale sessions). No cash released. Risk estimates unavailable."
+            )
+        return tuple(pending)
+
     def cash(self) -> float:
         return self._cash
 
@@ -422,19 +471,22 @@ def build_portfolio_curve(
     price_panel: dict[str, pd.DataFrame],
     initial_capital: float,
     price_adjustment: str = "full",
+    *,
+    unresolved: tuple[UnresolvedHolding, ...] = (),
 ) -> pd.DataFrame:
     credit_dividends = price_adjustment != "full"
-    trades = list(trades)
-    events: list[tuple[pd.Timestamp, int, int, Trade]] = []
-    for seq, t in enumerate(trades):
-        events.append((pd.Timestamp(t.entry_date), 1, seq, t))
-        events.append((pd.Timestamp(t.exit_date), 0, seq, t))
+    lots: list[Trade | UnresolvedHolding] = [*trades, *unresolved]
+    events: list[tuple[pd.Timestamp, int, int, float]] = []
+    for seq, t in enumerate(lots):
+        events.append((pd.Timestamp(t.entry_date), 1, seq, -t.entry_cost))
+        if not isinstance(t, UnresolvedHolding):
+            events.append((pd.Timestamp(t.exit_date), 0, seq, t.exit_value))
     events.sort(key=lambda e: (e[0], e[1], e[2]))
 
     dividend_cash_by_day: dict[pd.Timestamp, float] = {}
     if credit_dividends:
         dividend_series_by_ticker: dict[str, pd.Series] = {}
-        for t in trades:
+        for t in lots:
             series = dividend_series_by_ticker.get(t.ticker)
             if series is None:
                 frame = price_panel.get(t.ticker)
@@ -444,7 +496,11 @@ def build_portfolio_curve(
                 series = dividends.loc[np.isfinite(dividends) & (dividends > 0)]
                 dividend_series_by_ticker[t.ticker] = series
             entry_ts = pd.Timestamp(t.entry_date)
-            exit_ts = pd.Timestamp(t.exit_date)
+            exit_ts = (
+                calendar[-1]
+                if isinstance(t, UnresolvedHolding)
+                else pd.Timestamp(t.exit_date)
+            )
             if series.index.is_monotonic_increasing:
                 left = int(series.index.searchsorted(entry_ts, side="right"))
                 right = int(series.index.searchsorted(exit_ts, side="right"))
@@ -465,7 +521,7 @@ def build_portfolio_curve(
     aligned_close: dict[str, np.ndarray] = {}
     mtm = np.zeros(len(calendar), dtype=float)
     for _seq, trade in sorted(
-        enumerate(trades), key=lambda item: (pd.Timestamp(item[1].entry_date), item[0])
+        enumerate(lots), key=lambda item: (pd.Timestamp(item[1].entry_date), item[0])
     ):
         arr = aligned_close.get(trade.ticker)
         if arr is None:
@@ -487,12 +543,12 @@ def build_portfolio_curve(
                     arr[has_value] = values[positions[has_value]]
             aligned_close[trade.ticker] = arr
         entry_ts = pd.Timestamp(trade.entry_date)
-        exit_ts = pd.Timestamp(trade.exit_date)
         lo = int(calendar.searchsorted(entry_ts, side="left"))
-        if exit_ts <= entry_ts:
-            hi = lo
-        else:
-            hi = int(calendar.searchsorted(exit_ts, side="left"))
+        hi = (
+            len(calendar)
+            if isinstance(trade, UnresolvedHolding)
+            else int(calendar.searchsorted(pd.Timestamp(trade.exit_date), side="left"))
+        )
         if lo >= hi:
             continue
         prices = arr[lo:hi]
@@ -508,11 +564,7 @@ def build_portfolio_curve(
 
     for day_idx, day in enumerate(calendar):
         while ev_idx < len(events) and events[ev_idx][0] <= day:
-            _, kind, _seq2, trade = events[ev_idx]
-            if kind == 1:
-                cash -= trade.entry_cost
-            else:
-                cash += trade.exit_value
+            cash += events[ev_idx][3]
             ev_idx += 1
 
         while (

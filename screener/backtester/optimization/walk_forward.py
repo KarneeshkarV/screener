@@ -719,6 +719,20 @@ def walk_forward_optimize(
             end_date=window.test_end,
             **fundamental_execution_kwargs(fundamental_fetcher),
         )
+        if not test_result.comparison_eligible:
+            # The next fold requires cash. A stale mark cannot fund its entries.
+            missing_eligible_folds += len(windows) - idx
+            skipped_fold_details.append(
+                {
+                    "window": window.model_dump(mode="json"),
+                    "reason": "unresolved_test_holdings"
+                    if test_result.unresolved_holdings
+                    else "ineligible_test_window",
+                    "issues": test_result.comparison_issues,
+                    "halted": True,
+                }
+            )
+            break
         fold_equity = _prepare_daily_equity(test_result.equity_curve)
         if fold_equity.empty:
             last_equity_ts = _append_idle_range(

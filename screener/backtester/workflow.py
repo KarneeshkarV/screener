@@ -127,6 +127,7 @@ class BacktestRequest:
     limit_fill_mode: str = "trade_through"
     max_volume_participation: float | None = None
     block_circuit_lock_buys: bool = False
+    missing_quote_policy: Literal["assume_delisted", "freeze"] = "assume_delisted"
     delisting_haircut: float = 0.0
     max_position_pct: float | None = None
 
@@ -198,6 +199,7 @@ def _build_config(
             ),
             max_volume_participation=request.max_volume_participation,
             block_circuit_lock_buys=bool(request.block_circuit_lock_buys),
+            missing_quote_policy=request.missing_quote_policy,
             delisting_haircut=float(request.delisting_haircut),
             partial_exits=partial_exits,
             top=int(request.top),
