@@ -450,7 +450,12 @@ def _monte_carlo_sections(
         return _empty_section(
             "monte-carlo-paths",
             "Simulated Equity Paths",
-            f"Monte Carlo skipped. {mc.skip_reason}. 0 of {mc.iterations:,} iterations completed. Risk estimates N/A.",
+            f"Monte Carlo skipped. {mc.skip_reason}. 0 of {mc.iterations:,} iterations completed. Risk estimates N/A."
+            + (
+                " Block comparisons require a completed primary estimate."
+                if mc.sensitivity_reason
+                else ""
+            ),
         )
     equity = result.equity_curve
     realized_return = float(result.metrics.get("total_return", 0.0))
@@ -503,7 +508,8 @@ def _monte_carlo_sections(
         '<h2>Monte Carlo Summary</h2><div class="table-wrap">'
         '<table class="data-table" id="monte-carlo-summary-table">'
         f"<tr><th>Iterations</th><td>{mc.iterations:,}</td></tr>"
-        f"<tr><th>Bars per path</th><td>{mc.bars:,}</td></tr>"
+        f"<tr><th>Interval</th><td>{html.escape(result.config.interval)}</td></tr>"
+        f"<tr><th>Returns per path</th><td>{mc.bars:,}</td></tr>"
         f"<tr><th>Block (bars)</th><td>{mc.block}</td></tr>"
         f"<tr><th>Seed</th><td>{mc.seed}</td></tr>"
         f"<tr><th>Paths retained</th><td>{paths.paths.shape[0]:,}</td></tr>"

@@ -24,9 +24,9 @@ def test_alternating_returns_keep_the_primary_estimate_fixed():
     result = mc.simulate_equity_monte_carlo(
         equity, **kwargs, sensitivity_blocks=(1, 5, 20, 40, 200)
     )
-    assert result.model_dump(exclude={"sensitivity"}) == primary.model_dump(
-        exclude={"sensitivity"}
-    )
+    assert result.model_dump(
+        exclude={"sensitivity", "requested_sensitivity_blocks"}
+    ) == primary.model_dump(exclude={"sensitivity", "requested_sensitivity_blocks"})
     assert result.bootstrap_method == "circular" and result.bars == 200
     assert primary.return_p05 == pytest.approx(primary.return_p95, abs=1e-12)
     rows = result.sensitivity
@@ -117,6 +117,7 @@ def test_ineligible_primary_cannot_be_replaced_by_shorter_comparisons():
         _equity(2), iterations=4, method="stationary", sensitivity_blocks=(1, 2)
     )
     assert r.skip_reason and not r.sensitivity and r.bootstrap_method == "stationary"
+    assert r.skip_reason in r.report_payload()["sensitivity_reason"]
 
 
 def test_cli_writes_method_context_and_skipped_length(tmp_path):
@@ -167,3 +168,82 @@ def test_cli_invalid_lengths_rejected_before_fetch(arg):
         cli, ["backtest-monte-carlo", "--sensitivity-blocks", arg]
     )
     assert output.exit_code == 2 and "--sensitivity-blocks" in output.output
+
+
+def test_circular_primary_matches_pre_sensitivity_revision_af195a0():
+    # Captured directly from af195a0 with the same fixed input and RNG seed.
+    primary = mc.simulate_equity_monte_carlo(
+        _equity(88, drift=0.0007, seed=11),
+        iterations=347,
+        block=7,
+        seed=17,
+        ruin_threshold=0.93,
+    )
+    assert primary.return_p05 == pytest.approx(-0.08263667002252516, abs=1e-14)
+    assert primary.drawdown_p05 == pytest.approx(-0.14700065424704564, abs=1e-14)
+    assert primary.probability_of_profit == pytest.approx(0.729106628242075, abs=1e-14)
+    assert primary.risk_of_ruin == pytest.approx(0.2334293948126801, abs=1e-14)
+
+
+@pytest.mark.parametrize("block", [5, 20])
+def test_stationary_runs_have_the_requested_mean_and_uniform_starts(block):
+    n, rows = 250, 4000
+    indices = bootstrap.sample_return_indices(
+        np.random.default_rng(207), n=n, rows=rows, block=block, method="stationary"
+    )
+    breaks = np.count_nonzero(np.diff(indices, axis=1) % n != 1)
+    # Boundary truncation slightly reduces the average length of complete and final runs.
+    assert indices.size / (rows + breaks) == pytest.approx(block, rel=0.1)
+    bins = np.bincount(indices[:, 0] // 25, minlength=10)
+    assert np.all(np.abs(bins - rows / 10) < rows / 10 * 0.2)
+
+
+def test_disable_comparisons_skips_extra_rows_and_tables(tmp_path):
+    report = tmp_path / "no-comparison.html"
+    payload = tmp_path / "no-comparison.json"
+    output = CliRunner().invoke(
+        cli,
+        [
+            "backtest-monte-carlo",
+            "--tickers",
+            "AAA,BBB",
+            "--entry",
+            "close > 0",
+            "--start",
+            "2024-01-02",
+            "--end",
+            "2024-03-01",
+            "--iterations",
+            "11",
+            "--sensitivity-blocks",
+            "none",
+            "--json",
+            str(payload),
+            "--report",
+            str(report),
+        ],
+        obj=_stub_fetcher(),
+    )
+    assert output.exit_code == 0, output.output
+    data = json.loads(payload.read_text())
+    assert data["sensitivity"] == data["requested_sensitivity_blocks"] == []
+    assert data["sensitivity_reason"] is None
+    assert "Block sensitivity" not in output.output + report.read_text()
+
+
+@pytest.mark.parametrize(
+    "flag,invalid", [("--mc-method", "gaussian"), ("--mc-sensitivity-blocks", "5,5")]
+)
+def test_research_rejects_invalid_options_before_fetch(flag, invalid, tmp_path):
+    run = CliRunner().invoke(
+        cli,
+        [
+            "optimize",
+            "research-report",
+            flag,
+            invalid,
+            "--out",
+            str(tmp_path / "invalid"),
+        ],
+    )
+    assert run.exit_code == 2 and flag in run.output
