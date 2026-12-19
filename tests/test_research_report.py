@@ -597,6 +597,11 @@ def test_cli_zero_trade_research_report_is_insufficient(tmp_path):
     assert payload["monte_carlo"]["method"] == "equity_block_bootstrap"
     assert payload["monte_carlo"]["source"] == "none"
     assert payload["monte_carlo"]["sensitivity"] == []
+    assert "Primary estimate skipped" in payload["monte_carlo"]["sensitivity_reason"]
+    assert (
+        payload["monte_carlo"]["return_count"]
+        == payload["monte_carlo"]["oos_return_count"]
+    )
     assert "PASS" not in payload["summary"]["verdict"]
     plain = _plain(res.output)
     assert "INSUFFICIENT DATA" in plain

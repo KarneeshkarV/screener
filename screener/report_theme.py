@@ -166,6 +166,11 @@ main {{ max-width: 1440px; margin: 0 auto; padding: 20px 32px 48px; }}
 .panel {{ padding: 18px; min-width: 0; }}
 .panel > .hint {{ margin: -8px 0 12px; color: var(--muted); font-size: 12px; }}
 .wide {{ grid-column: 1 / -1; }}
+.sensitivity-grid {{
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: var(--gap);
+}}
 .chart-grid {{
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

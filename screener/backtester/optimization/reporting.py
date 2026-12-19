@@ -526,7 +526,10 @@ def write_research_html_report(data: Mapping[str, Any], path: Path | str) -> Non
         ("Method", monte_carlo.get("method")),
         ("Bootstrap", monte_carlo.get("bootstrap_method")),
         ("Interval", monte_carlo.get("interval")),
-        ("Returns", monte_carlo.get("oos_return_count")),
+        (
+            "Returns",
+            monte_carlo.get("return_count", monte_carlo.get("oos_return_count")),
+        ),
         ("Seed", monte_carlo.get("seed")),
         ("Equity bars", monte_carlo.get("equity_bars")),
         (
@@ -562,6 +565,8 @@ def write_research_html_report(data: Mapping[str, Any], path: Path | str) -> Non
             str(monte_carlo.get("reason") or "Insufficient evidence")
         )
         mc_notice = f'<p class="meta"><strong>Simulation skipped.</strong> {reason}</p>'
+        if monte_carlo.get("sensitivity_reason"):
+            mc_notice += '<p class="meta">Block comparisons require a completed primary estimate.</p>'
     mc_table = _html_table(["Metric", "Value"], mc_rows)
 
     integrity_note = str(

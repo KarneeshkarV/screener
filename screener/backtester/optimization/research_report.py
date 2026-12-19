@@ -448,7 +448,10 @@ def run_research_report(
     )
     timings["walk_forward_seconds"] = _stage_done(console, started)
 
-    started = _banner(console, "Stage 3/3 — Monte Carlo (OOS equity block bootstrap)")
+    started = _banner(
+        console,
+        f"Stage 3/3 - Monte Carlo (OOS equity, {mc_bootstrap_method} bootstrap)",
+    )
     if progress:
         progress("monte_carlo")
     oos_equity = walk_forward.oos_equity
@@ -514,6 +517,7 @@ def run_research_report(
             initial_capital=float(cfg.initial_capital),
             block=0,
             bootstrap_method=mc_bootstrap_method,
+            requested_sensitivity_blocks=tuple(mc_sensitivity_blocks),
             bars=0,
             ruin_threshold=float(ruin_threshold),
         )
@@ -641,6 +645,7 @@ def run_research_report(
             "interval": cfg.interval,
             "method": mc_method,
             "equity_bars": equity_bars,
+            "return_count": n_returns,
             "oos_return_count": n_returns,
             "trade_count": position_count(walk_forward.oos_trades),
             "requested_block": int(mc_block),

@@ -332,6 +332,19 @@ class EquityMonteCarloResult(MonteCarloOutcome):
     ruin_threshold: float
     bootstrap_method: BootstrapMethod = "circular"
     sensitivity: tuple[BlockSensitivity, ...] = ()
+    requested_sensitivity_blocks: tuple[int, ...] = ()
+
+    @property
+    def sensitivity_reason(self) -> str | None:
+        if self.skip_reason and self.requested_sensitivity_blocks:
+            return f"Primary estimate skipped. {self.skip_reason}"
+        return None
+
+    def report_payload(self) -> dict[str, Any]:
+        return {
+            **super().report_payload(),
+            "sensitivity_reason": self.sensitivity_reason,
+        }
 
 
 def _with_sensitivity(
@@ -488,6 +501,7 @@ def _simulate_equity_monte_carlo(
             block=0,
             bars=0,
             bootstrap_method=method,
+            requested_sensitivity_blocks=tuple(sensitivity_blocks),
             ruin_threshold=ruin_threshold,
             initial_capital=initial_capital,
         )
@@ -544,6 +558,7 @@ def _simulate_equity_monte_carlo(
         block=block,
         bars=n,
         bootstrap_method=method,
+        requested_sensitivity_blocks=tuple(sensitivity_blocks),
         ruin_threshold=ruin_threshold,
         initial_capital=initial_capital,
         median_return=float(np.median(terminal_returns)),

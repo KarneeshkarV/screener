@@ -28,6 +28,8 @@ def _values(row: Mapping[str, Any]) -> list[str]:
 def print_sensitivity(
     console: Console, mc: EquityMonteCarloResult, interval: str
 ) -> None:
+    if mc.sensitivity_reason:
+        console.print("Block comparisons require a completed primary estimate.")
     if not mc.sensitivity:
         return
     table = Table(
@@ -66,7 +68,5 @@ def sensitivity_html(rows: Sequence[Mapping[str, Any]]) -> str:
         '<section class="panel wide" id="monte-carlo-sensitivity"><h2>Block sensitivity</h2>'
         '<p class="empty">Each comparison uses the same returns, method, seed and iteration count. '
         "The primary estimate stays fixed. Stationary blocks use the requested length as a mean.</p>"
-        '<div style="display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))">'
-        + "".join(cards)
-        + "</div></section>"
+        '<div class="sensitivity-grid">' + "".join(cards) + "</div></section>"
     )
