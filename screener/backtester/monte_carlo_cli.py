@@ -6,7 +6,11 @@ from typing import Any
 import click
 
 from screener import agentio
-from screener.backtester.cli_common import resolve_report_path, write_tearsheet
+from screener.backtester.cli_common import (
+    bootstrap_options,
+    resolve_report_path,
+    write_tearsheet,
+)
 from screener.backtester.display import print_backtest, print_ledger_csv
 from screener.backtester.rolling import rolling_run_options
 from screener.backtester.rolling_simulation import run_rolling_backtest
@@ -33,6 +37,7 @@ def _flag_message(error: ValueError) -> str:
 
 @click.command(name="backtest-monte-carlo")
 @rolling_run_options
+@bootstrap_options()
 @click.option(
     "--iterations",
     "mc_iterations",
@@ -48,9 +53,8 @@ def _flag_message(error: ValueError) -> str:
     default=20,
     show_default=True,
     help=(
-        "Length in bars of each resampled block. Blocks keep the short-horizon "
-        "autocorrelation that drives drawdown; 1 makes the draw i.i.d. and "
-        "understates it."
+        "Primary block length in bars, or the mean for stationary draws. "
+        "Use 1 for independent sampling."
     ),
 )
 @click.option(
@@ -96,6 +100,10 @@ def backtest_monte_carlo(**params: Any) -> None:
         validate_equity_monte_carlo_flags,
     )
 
+    from screener.backtester.optimization.sensitivity import print_sensitivity
+
+    method = params.pop("mc_bootstrap_method")
+    blocks = params.pop("mc_sensitivity_blocks")
     iterations = params.pop("mc_iterations")
     block = params.pop("mc_block")
     seed = params.pop("mc_seed")
@@ -145,6 +153,8 @@ def backtest_monte_carlo(**params: Any) -> None:
         mc, mc_paths = simulate_equity_monte_carlo_paths(
             result.equity_curve,
             iterations=iterations,
+            method=method,
+            sensitivity_blocks=blocks,
             block=block,
             seed=seed,
             ruin_threshold=ruin_threshold,
@@ -180,6 +190,8 @@ def backtest_monte_carlo(**params: Any) -> None:
                 **mc.report_payload(),
                 "requested_block": block,
                 "source": "rolling_equity",
+                "return_count": max(len(result.equity_curve) - 1, 0),
+                "interval": run.config.interval,
             },
             json_path,
         )
@@ -194,6 +206,7 @@ def backtest_monte_carlo(**params: Any) -> None:
     )
     if run.universe_note:
         console.print(f"[dim]Universe: {run.universe_note}[/dim]")
+    console.print(f"Rolling equity - {method} bootstrap, {run.config.interval} bars")
     if mc.skip_reason:
         console.print(
             f"Monte Carlo: 0 of {mc.iterations:,} iterations completed. Risk estimates N/A."
@@ -203,6 +216,7 @@ def backtest_monte_carlo(**params: Any) -> None:
             f"[dim]Monte Carlo: {mc.iterations:,} iterations, {mc.bars:,} bars, "
             f"block {mc.block}, seed {mc.seed}[/dim]"
         )
+    print_sensitivity(console, mc, run.config.interval)
     print_backtest(result, show_ledger=False)
     if generated_report:
         from screener.reporting import windows_report_path

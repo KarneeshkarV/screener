@@ -19,6 +19,7 @@ from screener.backtester.metrics import (
     result_view_columns,
 )
 from screener.backtester.optimization.grid import GridSearchResult
+from screener.backtester.optimization.sensitivity import sensitivity_html
 from screener.backtester.optimization.walk_forward import (
     CAPITAL_POLICY,
     FOLD_BOUNDARY_POLICY,
@@ -66,6 +67,7 @@ _REPORT_CSS = """
       background: color-mix(in oklab, var(--status-critical) 16%, var(--surface));
     }
     .callout { margin: 0 0 10px; }
+    .callout, .meta, .verdict { overflow-wrap: anywhere; }
     .meta { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
     .status-good td {
       background: color-mix(in oklab, var(--status-good) 16%, var(--surface));
@@ -522,6 +524,10 @@ def write_research_html_report(data: Mapping[str, Any], path: Path | str) -> Non
         ),
         ("Source", monte_carlo.get("source") or monte_carlo.get("trade_source")),
         ("Method", monte_carlo.get("method")),
+        ("Bootstrap", monte_carlo.get("bootstrap_method")),
+        ("Interval", monte_carlo.get("interval")),
+        ("Returns", monte_carlo.get("oos_return_count")),
+        ("Seed", monte_carlo.get("seed")),
         ("Equity bars", monte_carlo.get("equity_bars")),
         (
             "Requested block",
@@ -704,6 +710,7 @@ def write_research_html_report(data: Mapping[str, Any], path: Path | str) -> Non
             f"{mc_notice}{mc_table}"
             "</section>"
         ),
+        sensitivity_html(monte_carlo.get("sensitivity", ())),
         (f'<section class="panel"><h2>Summary</h2>{summary_table}</section>'),
     ]
     body = f"{header}\n<main>\n" + "\n".join(sections) + "\n</main>"

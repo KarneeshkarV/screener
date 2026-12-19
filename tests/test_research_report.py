@@ -254,6 +254,10 @@ def test_cli_research_report_offline(tmp_path):
             "12",
             "--mc-iterations",
             "40",
+            "--mc-method",
+            "stationary",
+            "--mc-sensitivity-blocks",
+            "5,20,70",
             "--workers",
             "1",
             "--metric",
@@ -270,7 +274,19 @@ def test_cli_research_report_offline(tmp_path):
     assert "Stage 3/3" in plain
     assert "Research Report Summary" in plain
     assert Path(str(out) + ".json").exists()
-    assert Path(str(out) + ".html").exists()
+    html = Path(str(out) + ".html").read_text()
+    assert "Block sensitivity" in html
+    data = json.loads(Path(str(out) + ".json").read_text())
+    mc = data["monte_carlo"]
+    assert mc["interval"] == "1d" and mc["bootstrap_method"] == "stationary"
+    assert mc["method"] == "equity_stationary_bootstrap"
+    assert [r["block"] for r in mc["sensitivity"]] == [5, 20, 70]
+    assert mc["sensitivity"][-1]["reason"]
+    assert (
+        data["summary"]["mc_return_p05"]
+        == mc["return_p05"]
+        == mc["sensitivity"][1]["return_p05"]
+    )
 
 
 def test_cli_optimize_research_report_alias(tmp_path):
@@ -580,6 +596,7 @@ def test_cli_zero_trade_research_report_is_insufficient(tmp_path):
     assert payload["summary"]["verdict"].startswith("INSUFFICIENT DATA")
     assert payload["monte_carlo"]["method"] == "equity_block_bootstrap"
     assert payload["monte_carlo"]["source"] == "none"
+    assert payload["monte_carlo"]["sensitivity"] == []
     assert "PASS" not in payload["summary"]["verdict"]
     plain = _plain(res.output)
     assert "INSUFFICIENT DATA" in plain

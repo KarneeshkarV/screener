@@ -215,6 +215,8 @@ def test_validate_empty_ledger_has_no_risk_estimate(tmp_path):
     assert "N/A" in run.output
     data = json.loads(output.read_text())
     assert data["status"] == "skipped"
+    assert data["source"] == "trade_ledger"
+    assert data["method"] == "position_bootstrap"
     assert data["risk_of_ruin"] is None
     assert data["completed_iterations"] == 0
 

@@ -373,9 +373,17 @@ uv run screener backtest-monte-carlo -m us --years 2 --strategy rs_breakout --it
 It accepts every flag that defines a `backtest-rolling` run (window, universe, signals, costs, sizing, `--interval`), plus:
 
 - `--iterations` (default 5000) synthetic equity paths.
-- `--block` (default 20) bars per resampled block. Blocks keep the short-horizon autocorrelation that drives drawdown; `--block 1` makes the draw i.i.d. and understates it.
+- `--block` (default 20) sets the primary length in bars.
+  A length of 1 samples returns independently.
+- `--bootstrap-method circular` uses fixed blocks that can wrap from the last return to the first.
+  The optional `stationary` method starts a new block with probability `1 / block` after each draw.
+  Its block length is a mean and it also wraps.
+- `--sensitivity-blocks 5,20,60` compares the same method and seed across these lengths by default.
+  Use `none` to skip this extra work.
+  A length at least as large as the return sample is skipped with a reason.
 - `--seed` (default 42) so a run is reproducible, and `--ruin-threshold` (default 0.5, in `(0, 1]`) for the fraction of starting capital that counts as ruin.
-- `--paths` (default 1000) simulated paths kept for the report's fan chart and percentile bands. Higher is smoother but costs memory and HTML size; `0` skips the chart.
+- `--paths` (default 1000) controls the number of individual paths retained for the fan chart.
+  Use `0` to keep the bands and realized curve alone.
 - `--json` to write the raw result next to the usual HTML tear-sheet.
 
 The `MC ...` rows join the realized run's metrics in both the terminal table and the tear-sheet: median/p05/p95 return, the drawdown percentiles, the probability of ending in profit, and the risk of ruin.
@@ -390,9 +398,20 @@ The raw numeric fields on empty result objects remain zero for compatibility.
 The tear-sheet also gets a **Monte Carlo** tab that `backtest-rolling` does not have.
 It shows the fan of simulated equity paths with p05/median/p95 bands and the realized run drawn over them, the terminal-return and max-drawdown distributions with the realized value marked on each, an outcome-percentile table (p01 to p99), and a run summary (iterations, bars, block, seed, probability of profit, risk of ruin and the threshold that defines it).
 
-The equity curve is resampled rather than the trade list.
-A rolling run holds `--top` positions at once, so its trades overlap in time; chaining them one after another would compound a portfolio that never existed and would misstate the drawdown.
-`screener optimize validate` still bootstraps trades, because it scores a trade ledger on its own.
+The rolling command resamples realized equity returns, including overlapping positions, fees and sizing.
+The JSON source is `rolling_equity`.
+Use `optimize research-report --mc-method stationary --mc-sensitivity-blocks 5,20,60` to apply the same comparison to eligible walk-forward out-of-sample equity.
+Its source is `walk_forward_oos_equity` when the evidence checks pass.
+Only the selected primary block affects the verdict.
+A skipped primary run cannot be replaced by a shorter block in the comparison.
+The `optimize validate` command uses the separate `trade_ledger` position bootstrap.
+
+Sensitivity reports show the fifth percentiles of terminal return and maximum drawdown, profit probability and ruin probability.
+For a synthetic series of 200 alternating +1% and -1.05% returns, each fixed 20-bar block includes ten of each return.
+Every path therefore compounds to the same terminal value.
+Other lengths can change the simulated distribution.
+Predeclare the primary settings and use this comparison to assess dependence on them.
+These scenarios cannot establish future profitability.
 
 ### Position sizing (`--sizing`)
 

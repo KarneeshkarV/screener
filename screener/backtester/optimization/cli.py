@@ -14,7 +14,9 @@ from typing import cast as type_cast
 import click
 from pydantic import ValidationError
 
+from screener.backtester.bootstrap import BootstrapMethod
 from screener.backtester.cli_common import (
+    bootstrap_options,
     execution_options,
     missing_quote_option,
     resolve_min_filters,
@@ -826,7 +828,12 @@ def optimize_validate(
     table = Table(title="Monte Carlo Validation", show_header=True, header_style="bold")
     table.add_column("Metric")
     table.add_column("Value", justify="right")
-    payload = result.report_payload()
+    payload = {
+        **result.report_payload(),
+        "source": "trade_ledger",
+        "method": "position_bootstrap",
+        "ruin_threshold": ruin_threshold,
+    }
     for key, value in payload.items():
         if value is None:
             table.add_row(key, "N/A")
@@ -976,6 +983,7 @@ def _resolve_universe_tickers(
 @click.option("--mc-iterations", type=int, default=1000, show_default=True)
 @click.option("--mc-seed", type=int, default=42, show_default=True)
 @click.option("--mc-block", type=int, default=20, show_default=True)
+@bootstrap_options(research=True)
 @click.option("--ruin-threshold", type=float, default=0.5, show_default=True)
 @click.option(
     "--out",
@@ -995,6 +1003,8 @@ def research_report(
     mc_iterations: int,
     mc_seed: int,
     mc_block: int,
+    mc_bootstrap_method: BootstrapMethod,
+    mc_sensitivity_blocks: tuple[int, ...],
     ruin_threshold: float,
     out_path: Path,
     **kwargs: Any,
@@ -1203,6 +1213,8 @@ def research_report(
         mc_iterations=mc_iterations,
         mc_seed=mc_seed,
         mc_block=mc_block,
+        mc_bootstrap_method=mc_bootstrap_method,
+        mc_sensitivity_blocks=mc_sensitivity_blocks,
         ruin_threshold=ruin_threshold,
         fundamental_fetcher=fundamental_fetcher,
         universe_warnings=universe_warnings,
