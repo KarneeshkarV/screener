@@ -514,6 +514,29 @@ def _check_coverage(
         )
 
 
+def _probe_cutoffs(prepared: PreparedRollingBacktest) -> list[pd.Timestamp]:
+    """Check a fixed grid plus signal dates, without selecting on realized PnL."""
+    dates = prepared.master_dates[:-1]
+    if len(dates) < 2:
+        return []
+    base = {
+        dates[i] for i in np.linspace(0, len(dates) - 1, min(len(dates), 9), dtype=int)
+    }
+    active: set[pd.Timestamp] = set()
+    matrices = prepared.candidate_matrices
+    if matrices is not None:
+        entry = matrices.signal_mat
+        active.update(entry.index[entry.any(axis=1)])
+    for exits in prepared.exit_signals.values():
+        if isinstance(exits, pd.Series):
+            active.update(exits.index[exits])
+    extra = sorted(active.intersection(dates) - base)
+    count = min(32 - len(base), len(extra))
+    if count:
+        base.update(extra[i] for i in np.linspace(0, len(extra) - 1, count, dtype=int))
+    return sorted(base)
+
+
 def _check_causality(
     checks: _Checks,
     window: _Window,
@@ -521,8 +544,8 @@ def _check_causality(
     prepared: PreparedRollingBacktest,
     observed: BacktestResult,
 ) -> list[date]:
-    dates = prepared.master_dates
-    if len(dates) < 3:
+    cutoffs = _probe_cutoffs(prepared)
+    if not cutoffs:
         checks.add(
             "Future prices",
             "unknown",
@@ -531,10 +554,7 @@ def _check_causality(
         )
         return []
     tested = []
-    # Include the first and penultimate decisions. Bound the extra simulations
-    # for long histories without inspecting returns to choose the cutoffs.
-    for position in np.linspace(0, len(dates) - 2, min(len(dates) - 1, 9), dtype=int):
-        cutoff = dates[position]
+    for cutoff in cutoffs:
         tested.append(cutoff.date())
         alternative = window.prepare(prices.perturb_after(cutoff), window.cfg)
         if not _same_signals(prepared, alternative, cutoff):

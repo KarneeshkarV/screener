@@ -102,9 +102,9 @@ _CSS = """
 main { display: grid; gap: var(--gap); grid-template-columns: repeat(2, minmax(0, 1fr)); }
 main > *, header, .check { overflow-wrap: anywhere; }
 h2 { font-size: 17px; }
-.check { display: grid; grid-template-columns: 80px 160px minmax(0,1fr); gap: 10px;
+.check { display: grid; grid-template-columns: 96px 184px minmax(0,1fr); gap: 10px;
     border-bottom: 1px solid var(--line-soft); padding: 9px 0; font-size: 13px; align-items: baseline; }
-.check .badge { justify-self: start; text-transform: uppercase; }
+.check .badge { justify-self: start; text-transform: uppercase; white-space: nowrap; }
 .badge.unknown { background: var(--surface-2); color: var(--muted); }
 .pair { display: flex; justify-content: space-between; gap: 8px; font-size: 13px;
     border-bottom: 1px solid var(--line-soft); padding: 6px 0; font-variant-numeric: tabular-nums; }
@@ -114,7 +114,7 @@ pre { white-space: pre-wrap; }
 @media(max-width: 800px) {
   main { grid-template-columns: minmax(0,1fr); }
   .metrics .metric:last-child { grid-column: 1 / -1; }
-  .check { grid-template-columns: 80px minmax(0,1fr); gap: 4px; }
+  .check { grid-template-columns: 96px minmax(0,1fr); gap: 4px; }
   .check span:last-child { grid-column: 1 / -1; }
 }
 """
@@ -251,7 +251,7 @@ def write_audit_html(audit: BacktestAudit, path: Path) -> None:
   <div class="metrics wide">{counts}</div>
   <section class="panel wide"><h2>Observed cumulative return</h2>{_observed_chart(audit)}</section>
   <section class="panel wide" id="checks"><h2>Evidence checks</h2>
-    <p class="empty">Passing a check establishes only the condition named. Testing selected cutoffs cannot rule out every future data leak.</p>
+    <p class="empty">Passing a check establishes only the condition named. The future-price probe keeps dates fixed. It cannot detect leaks based only on which dates have quotes.</p>
     {_checks(data)}
   </section>
   <section class="panel" id="market-replay"><h2>Market replay</h2>
