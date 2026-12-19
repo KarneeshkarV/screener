@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import csv
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import click
@@ -10,8 +12,6 @@ from screener.gate_options import ADV_WINDOW_DEFAULT, gate_options
 from screener.markets import MARKETS
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from screener.backtester.slippage import SlippageModel
 
 DEFAULT_BENCHMARK = {name: market.benchmark for name, market in MARKETS.items()}
@@ -572,6 +572,37 @@ def _opt_block_circuit_lock_buys(mode: str) -> OptionDecorator:
         default=False,
         help="Reject India entry fills on flat upper-circuit locked bars.",
     )
+
+
+def execution_options(command: Any) -> Any:
+    from screener.backtester.execution_evidence import load_execution_evidence
+
+    def _read_evidence(
+        ctx: click.Context, param: click.Parameter, value: Path | None
+    ) -> Any:
+        if value is None:
+            return None
+        try:
+            return load_execution_evidence(value)
+        except (ValueError, OSError, csv.Error) as exc:
+            raise click.BadParameter(str(exc)) from exc
+
+    command = click.option(
+        "--max-exit-volume-participation",
+        type=click.FloatRange(min=0.0, max=1.0, min_open=True),
+        help="Limit total sales per bar to a fraction of prior average volume. Carry unsold shares forward.",
+    )(command)
+    command = click.option(
+        "--block-circuit-lock-sells",
+        is_flag=True,
+        help="Stress Indian exits by blocking flat lower-circuit bars. Dated evidence overrides the proxy.",
+    )(command)
+    return click.option(
+        "--execution-evidence",
+        type=click.Path(exists=True, file_okay=False, path_type=Path),
+        callback=_read_evidence,
+        help="Directory with PIT securities.csv and optional settlements.csv and sell_locks.csv. Enables frozen holdings.",
+    )(command)
 
 
 def missing_quote_option(mode: str) -> OptionDecorator:

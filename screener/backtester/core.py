@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Literal, Protocol, cast
@@ -444,6 +445,11 @@ class _SlotState:
     entry_at_open: bool = True
     exit_expr_pending: bool = False
     quote_gap: bool = False
+    sell_bar: int = -1
+    sell_remaining: float = math.inf
+    sell_restriction: str | None = None
+    pending_exit: ExitReason | None = None
+    partial_remaining: dict[int, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.target_levels:
@@ -775,6 +781,8 @@ def _fire_partial_exits_at_bar(
         pos = portfolio.get_position(state.ticker)
         if pos is None:
             break
+        if state.sell_remaining <= 0:
+            break
         if bar_date is None:
             bar_date = _bar_label(bars.index[i], cfg)
         if tier_idx == -1:
@@ -782,21 +790,28 @@ def _fire_partial_exits_at_bar(
                 reason="target",
                 bar_open=bar_open,
                 level=target_price,
-                shares=pos.shares,
+                shares=min(pos.shares, state.sell_remaining),
                 adv_shares=state.adv_shares,
                 sigma_daily=state.sigma_daily,
                 half_spread=state.half_spread,
             )
-            portfolio.close(state.ticker, bar_date, fill, "target")
+            _sell_available(state, bars, i, portfolio, bar_date, fill, "target")
             break
         exit_share_scale = _nominal_price_ratio(
             bars, i, frame_cache, default=pos.share_scale
         )
-        close_shares = portfolio.partial_exit_shares(
-            pos.shares,
-            state.partial_fractions[tier_idx],
-            share_scale=exit_share_scale,
-        )
+        desired = state.partial_remaining.get(tier_idx)
+        if desired is None:
+            desired = portfolio.partial_exit_shares(
+                pos.shares,
+                state.partial_fractions[tier_idx],
+                share_scale=exit_share_scale,
+            )
+        close_shares = min(desired, state.sell_remaining, pos.shares)
+        if cfg.max_exit_volume_participation is not None and portfolio.whole_shares:
+            close_shares = portfolio.partial_exit_shares(
+                close_shares, 1.0, share_scale=exit_share_scale
+            )
         if close_shares <= 0:
             continue
         fill = fill_model.exit_price(
@@ -808,17 +823,64 @@ def _fire_partial_exits_at_bar(
             sigma_daily=state.sigma_daily,
             half_spread=state.half_spread,
         )
-        portfolio.partial_close(
+        fraction = (
+            close_shares / pos.shares
+            if cfg.max_exit_volume_participation is not None
+            else state.partial_fractions[tier_idx]
+        )
+        sold = portfolio.partial_close(
             ticker=state.ticker,
             exit_date=bar_date,
             exit_price=fill,
             reason="target",
-            fraction=state.partial_fractions[tier_idx],
+            fraction=fraction,
             share_scale=exit_share_scale,
         )
-        state.partial_fired[tier_idx] = True
+        state.sell_remaining = (
+            0.0
+            if math.isclose(state.sell_remaining, sold.shares, rel_tol=1e-12)
+            else max(0.0, state.sell_remaining - sold.shares)
+        )
+        if sold.shares + 1e-9 < desired:
+            state.partial_remaining[tier_idx] = desired - sold.shares
+        else:
+            state.partial_fired[tier_idx] = True
         if state.stop_ref is None or state.stop_ref < state.entry_fill:
             state.stop_ref = state.entry_fill
+
+
+def _sell_available(
+    state: _SlotState,
+    bars: pd.DataFrame,
+    i: int,
+    portfolio: Portfolio,
+    day: date | datetime,
+    fill: float,
+    reason: ExitReason,
+) -> bool:
+    """Consume the remaining bar capacity once. Unfilled market exits stay pending."""
+    position = portfolio.get_position(state.ticker)
+    if position is None:
+        return True
+    if state.sell_remaining >= position.shares:
+        portfolio.close(state.ticker, day, fill, reason)
+        return True
+    if state.sell_remaining > 0:
+        scale = _nominal_price_ratio(
+            bars, i, state.frame_cache, default=position.share_scale
+        )
+        portfolio.partial_close(
+            state.ticker,
+            day,
+            fill,
+            reason,
+            state.sell_remaining / position.shares,
+            share_scale=scale,
+        )
+        state.sell_remaining = 0.0
+    if reason not in ("target", "eod"):
+        state.pending_exit = reason
+    return portfolio.get_position(state.ticker) is None
 
 
 def _check_exit_at_bar(
@@ -887,7 +949,7 @@ def _check_exit_at_bar(
             return _sell("stop", state.stop_ref), "stop"
     if exit_phase == "protection":
         return None
-    if target_hit:
+    if target_hit and state.sell_remaining > 0:
         return _sell("target", state.target_ref), "target"
 
     if state.rank_exit:
@@ -1044,6 +1106,27 @@ def _slippage_model_is_zero(
     if isinstance(model, CompositeSlippage):
         return all(_slippage_model_is_zero(item, 0.0, False) for item in model.models)
     return False
+
+
+def execution_warnings(cfg: BacktestConfig, tickers: Iterable[str]) -> list[str]:
+    warnings = []
+    if cfg.constrained_exits and cfg.missing_quote_policy != "freeze":
+        warnings.append("Exit constraints enable frozen holdings during quote gaps.")
+    if cfg.block_circuit_lock_sells:
+        if cfg.market.lower() == "india":
+            warnings.append(
+                "The lower-circuit stress proxy uses each complete bar where dated sell restrictions are unavailable. "
+                "It cannot establish actual exchange lock status."
+            )
+        else:
+            warnings.append(
+                "The lower-circuit stress proxy applies only to Indian stocks."
+            )
+    if cfg.execution_evidence is not None:
+        warning = cfg.execution_evidence.coverage_warning(tickers)
+        if warning:
+            warnings.append(warning)
+    return warnings
 
 
 def zero_cost_warning(cfg: BacktestConfig) -> str | None:

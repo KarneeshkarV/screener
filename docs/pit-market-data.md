@@ -94,6 +94,39 @@ Keep removed and delisted securities in the security master and price history.
 The loader rejects quote rows before listing or after delisting.
 The loader returns delisting flags and dates so callers can reject unsupported held settlements.
 
+### Execution evidence
+
+`--execution-evidence DIR` reads an extension of the security master for the equity engines.
+It does not load or validate point-in-time universe membership.
+Provide the universe and bars separately.
+The backtester matches each exact strategy ticker to one stable ID.
+Ticker changes and reuse require a consistent mapping before simulation.
+
+- `securities.csv` requires the four master columns above.
+  Add `ticker` when the price symbol differs from the ID, for example `NSE:AAA`.
+  For every `delisted_on`, supply `delisting_available_at`, the time the last listing date became known.
+  The security master timestamp alone cannot establish that time.
+  Missing mappings cause a warning and leave only price-based rules for those symbols.
+- Optional `settlements.csv` has `security_id,available_at,paid_at,cash_per_share`.
+  Supply at most one final payment per delisted ID.
+  Use a finite, non-negative amount per nominal share in the portfolio currency.
+  A documented zero payment writes off the position.
+  Unknown terms leave the position unresolved.
+- Optional `sell_locks.csv` has `security_id,session,available_at,locked`.
+  Provide at most one row per ID and session, with an explicit true or false.
+  A known false overrides the price proxy for the session.
+  A missing row or a late publication cannot override the proxy.
+
+Use ISO dates for listing dates and session labels.
+Use timezone-aware timestamps for availability and payment.
+Daily bars use the scheduled market open, 09:15 in Asia/Kolkata or 09:30 in America/New_York.
+Intraday decisions use the UTC bar timestamp.
+Evidence arriving after the decision waits for the next eligible bar.
+Cash posts only after the last listing session, once the listing, announcement, terms and payment are all available.
+The ledger uses the last known nominal-to-adjusted price ratio to convert the payment.
+A settlement incurs no simulated market slippage or sale commission.
+A later quote that conflicts with a known delisting raises a data error for the held position.
+
 ### universe_sessions.csv
 
 Columns: `session,available_at,member_count`.

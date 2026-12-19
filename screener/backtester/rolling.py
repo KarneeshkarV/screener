@@ -9,6 +9,7 @@ from screener import agentio
 from screener.backtester.cli_common import (
     OptionDecorator,
     backtest_options,
+    execution_options,
     intraday_options,
     resolve_report_path,
     sizing_options,
@@ -167,6 +168,7 @@ _RUN_OPTION_DECORATORS: tuple[OptionDecorator, ...] = (
             "estimator and charge it as slippage (on top of --slippage-model)."
         ),
     ),
+    execution_options,
     backtest_options(
         "rolling",
         "initial-capital",

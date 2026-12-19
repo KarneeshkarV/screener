@@ -85,6 +85,25 @@ The mark is a valuation assumption.
 Unresolved positions invalidate optimization scores and rolling equity bootstraps.
 Walk-forward testing stops when a fold cannot close its holdings and reports insufficient evidence.
 
+## Exit constraints
+
+The optional [execution evidence](pit-market-data.md#execution-evidence) distinguishes payments from assumed delisting sales.
+Any exit constraint enables frozen holdings and prevents stale terminal sales.
+A dated sell restriction blocks all sales, including partial sales and terminal closes.
+Without a dated observation, `--block-circuit-lock-sells` treats a flat Indian OHLC bar down at least 1.95% from the prior close as locked.
+This stress scenario uses the whole bar.
+It cannot establish actual price bands, queue position or tradable depth.
+Zero volume always blocks a sale.
+
+With `--max-exit-volume-participation`, all sales of the position share one budget per bar.
+The budget uses the preceding volume window, converts to ledger units and rounds down to whole nominal shares in India.
+It can exceed realized volume on a thin bar.
+It represents an average-volume constraint rather than an order book simulation.
+An unavailable volume history gives zero capacity.
+A triggered market exit remains pending through locked bars and executes at the next available open with configured costs.
+Limit targets must touch again to sell unsold shares.
+A remaining balance at the end makes the run ineligible for risk estimation.
+
 ## Fixed-data replay
 
 Three previously reviewed configurations were rerun without downloads or parameter selection, from 2022-09-01 through 2026-09-01.
@@ -122,10 +141,10 @@ Full replay files are retained locally under `reports/india_integrity_fix_2026-0
 | Nifty 50 price benchmark mismatch | Remains open | Verified Nifty 500 TRI and appropriate factor/passive benchmarks |
 | Sector normalization mistaken for a risk cap | Eligible normalization fixed; no portfolio cap added | Dated sector/group classifications and portfolio limits |
 | ATR sizing mistaken for an ATR stop | Remains an allocation rule | Define a separate stop policy and measure gap losses |
-| Circuit limits and blocked exits | Remains open | Security-level bands, tradability data, partial-fill and queue assumptions |
+| Circuit limits and blocked exits | Dated restrictions, optional price stress and shared exit capacity | Measured tradability and queue position |
 | Stale exit impact inputs | Fixed | Calibrate impact against actual orders |
 | Same-close expression exits | Fixed for Indian daily runs | Other intervals require separate order-timing rules |
-| Stale marks and assumed tail liquidation | Three elapsed sessions, no future resumption test | Actual suspension, delisting and recovery data |
+| Stale marks and assumed tail liquidation | Optional freezing and dated cash settlements | Actual suspension, delisting and recovery data |
 | Misleading dollar-turnover label in India | CLI identifies market currency and INR | Calibrate order participation to intended capital |
 | Adjusted prices used for execution | Daily NSE prices when available; Indian share sizing uses nominal prices | Full historical exchange and corporate-action coverage |
 | Long holds in short walk-forward folds | Calendar and weekday-fit warnings added | Choose adequate windows or design continuous portfolio validation |
