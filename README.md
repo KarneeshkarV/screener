@@ -347,6 +347,20 @@ Incomplete CSVs carry an `unresolved_holdings` column and cannot be used with `o
 The default `assume_delisted` preserves the three-session liquidation assumption.
 See [missing sessions](docs/india-backtest-integrity.md#trade-date-prices-and-missing-sessions) for the accounting rules.
 
+### Exit constraints
+
+Historical, rolling and optimization commands support three optional controls.
+Each one enables frozen holdings during quote gaps.
+
+- `--execution-evidence DIR` reads [dated listings, settlements and sell restrictions](docs/pit-market-data.md#execution-evidence).
+  Only a confirmed cash settlement releases a delisted holding.
+- `--block-circuit-lock-sells` adds an Indian lower-circuit stress test based on flat down bars.
+  Observed full-session restrictions override this price proxy for fills.
+- `--max-exit-volume-participation 0.10` limits sales to 10% of the lower of trailing average volume and actual bar volume.
+  Unsold shares stay in the portfolio, including at the cutoff.
+
+See [exit constraints](docs/india-backtest-integrity.md#exit-constraints) for the order and fill rules.
+
 ### `backtest-monte-carlo`
 
 Runs the same rolling simulation as `backtest-rolling`, then block-bootstraps the resulting equity curve to show what a typical and a bad run of the same strategy look like.

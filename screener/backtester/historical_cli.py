@@ -7,6 +7,7 @@ import click
 
 from screener.backtester.cli_common import (
     backtest_options,
+    execution_options,
     intraday_options,
     resolve_report_path,
     sizing_options,
@@ -133,6 +134,7 @@ def _parse_cutoff(value: str) -> date | datetime:
     "report",
     "open-report",
 )
+@execution_options
 @intraday_options
 @sizing_options
 def backtest_historical(**params: Any) -> None:

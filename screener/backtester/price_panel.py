@@ -15,6 +15,7 @@ from screener.backtester.core import (
     strategy_required_lookback,
 )
 from screener.backtester.data import PriceFetcher
+from screener.backtester.execution_evidence import ExecutionEvidence
 from screener.backtester.fundamentals import (
     FundamentalFetcher,
     merge_fundamentals_into_bars,
@@ -43,6 +44,7 @@ class PricePanelInputs:
     price_adjustment: Literal["full", "splits_only", "none"]
     strategy_name: str | None
     fundamentals_provider: str | None
+    execution_evidence: ExecutionEvidence | None = None
     membership_added: tuple[tuple[str, date], ...] = ()
     dynamic_universe_lookback: int = 60
     regime_filter: tuple[str, ...] = ()
@@ -72,6 +74,7 @@ class PricePanelInputs:
             sizing_atr_window=cfg.sizing_atr_window,
             sizing_vol_window=cfg.sizing_vol_window,
             entry_order_type=cfg.entry_order_type,
+            execution_evidence=cfg.execution_evidence,
         )
 
 
@@ -223,6 +226,10 @@ def build_price_panel(
     fetch_end = end_ts.date()
     price_panel = fetcher.fetch(yf_symbols, fetch_start, fetch_end)
 
+    if inputs.execution_evidence is not None:
+        price_panel = inputs.execution_evidence.valid_prices(
+            price_panel, yf_by_tv, warnings
+        )
     if inputs.price_adjustment == "splits_only":
         from screener.backtester.data import (
             apply_splits_only_adjustment,
