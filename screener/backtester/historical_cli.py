@@ -14,7 +14,7 @@ from screener.backtester.cli_common import (
 )
 from screener.backtester.display import print_backtest, print_ledger_csv
 from screener.backtester.workflow import BacktestRequest, resolve_backtest_run
-from screener.commands._options import as_of_option, market_option
+from screener.commands._options import market_option
 
 
 def _parse_cutoff(value: str) -> date | datetime:
@@ -28,10 +28,11 @@ def _parse_cutoff(value: str) -> date | datetime:
     default="us",
     help="Market to backtest.",
 )
-@as_of_option(
-    param_name="as_of",
-    required=False,
-    help="Signal evaluation date (YYYY-MM-DD). Required unless --from-run is used.",
+@click.option(
+    "--as-of",
+    type=_parse_cutoff,
+    metavar="DATE",
+    help="Signal date (YYYY-MM-DD) or intraday UTC bar (YYYY-MM-DDTHH:MM). Required unless --from-run is used.",
 )
 @click.option(
     "--evaluation-end",
@@ -164,6 +165,8 @@ def backtest_historical(**params: Any) -> None:
         if len(marks)
         else "Historical window unavailable"
     )
+    if result.comparison_issues:
+        window_note += " - INELIGIBLE: " + ", ".join(result.comparison_issues)
     if not params["output_csv"]:
         click.echo(window_note)
     generated_report = resolve_report_path(

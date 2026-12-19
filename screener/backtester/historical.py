@@ -274,10 +274,20 @@ class _ReserveRotationSource:
                 if reserve is not None and reserve not in self.reserve_queue:
                     self.reserve_queue.append(reserve)
 
+    def _at_comparison_end(self, day: pd.Timestamp) -> bool:
+        return (
+            self.cfg.evaluation_end is not None
+            and self._last_day is not None
+            and day >= self._last_day
+        )
+
     def before_exits(self, day: pd.Timestamp) -> None:
-        self._fill_pending(day, at_close=False)
+        if not self._at_comparison_end(day):
+            self._fill_pending(day, at_close=False)
 
     def after_exits(self, day: pd.Timestamp, freed_slots: list[FreedSlot]) -> None:
+        if self._at_comparison_end(day):
+            return
         cfg = self.cfg
         portfolio = self.portfolio
         self._fill_pending(day, at_close=True)
@@ -701,6 +711,7 @@ def _comparison_calendar(
     cutoff: pd.Timestamp,
     exchange_calendar: pd.DatetimeIndex | None,
     warnings: list[str],
+    lookback: int,
 ) -> tuple[list[pd.Timestamp], list[str]]:
     """Use the same marks for invested and idle runs, independent of orders."""
     issues: list[str] = []
@@ -713,7 +724,7 @@ def _comparison_calendar(
             or signal not in exchange_calendar
         ):
             raise ValueError(
-                "exchange_calendar must be sorted, unique, naive and include the signal bar"
+                f"exchange_calendar must be sorted, unique, naive and include the resolved signal bar {signal}"
             )
         dates = exchange_calendar[
             (exchange_calendar > signal) & (exchange_calendar <= cutoff)
@@ -736,7 +747,7 @@ def _comparison_calendar(
         expected = pd.offsets.BDay().rollback(cutoff.normalize())
         if dates.empty or dates[-1].normalize() < expected:
             issues.append(
-                "no observation at the requested end (holiday or incomplete coverage)"
+                "no observation at the requested end (holiday or incomplete coverage). Check the last trading session"
             )
         elif isinstance(cfg.evaluation_end, datetime) and dates[-1] < cutoff:
             issues.append("missing requested final bar")
@@ -746,8 +757,15 @@ def _comparison_calendar(
     values = benchmark.reindex(calendar).to_numpy(dtype=float)
     if not (np.isfinite(values) & (values > 0)).all():
         issues.append("incomplete benchmark coverage")
-    if not any(signal in frame.index for frame in bars.values()):
+    history = [
+        int(frame.index.searchsorted(signal, side="right"))
+        for frame in bars.values()
+        if signal in frame.index
+    ]
+    if not history:
         issues.append("no stock quote at the signal")
+    elif max(history) <= lookback:
+        issues.append("insufficient lookback for every stock at the signal")
     warnings.extend(f"Comparison ineligible: {issue}" for issue in issues)
     return list(dates), issues
 
@@ -794,7 +812,7 @@ def run_backtest(
     end = cutoff.date()
     if exchange_calendar is not None and cfg.evaluation_end is None:
         raise ValueError("exchange_calendar requires evaluation_end")
-    # Some fetchers interpret an end date as midnight, including intraday feeds.
+    # Date-bounded providers (including StubPriceFetcher) may stop at midnight.
     fetch_end = (
         end + pd.Timedelta(days=1)
         if cfg.evaluation_end is not None and cfg.interval != "1d"
@@ -862,6 +880,7 @@ def run_backtest(
             cutoff,
             exchange_calendar,
             warnings,
+            lookback,
         )
     if signal_bar is not None:
         as_of_ts = signal_bar

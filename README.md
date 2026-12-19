@@ -280,7 +280,10 @@ just backtest -m india --as-of 2026-03-20 --entry "close > 0" --tickers RELIANCE
 ```
 
 Use `--evaluation-end 2026-04-30` to compare runs through the same inclusive date.
-For an intraday cutoff, use a UTC bar timestamp such as `2026-04-30T18:30`.
+For intraday comparisons, both dates accept UTC bar timestamps such as `2026-04-30T18:30`.
+Use the last trading session for a holiday cutoff.
+The final bar permits exits only.
+Comparison mode skips stale stocks when the benchmark has a newer signal bar.
 The comparison includes cash after the last exit and applies the same dates to the benchmark, empty selections and unfilled orders.
 Without this option, a traded replay ends at the final exit.
 

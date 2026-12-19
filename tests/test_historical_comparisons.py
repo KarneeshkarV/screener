@@ -149,3 +149,78 @@ def test_comparison_cli_rejects_invalid_dates_and_prints_observed_window():
         cfg.validated_update({"evaluation_end": datetime(2024, 3, 1, 15)})
     with pytest.raises(ValueError, match="after --as-of"):
         cfg.validated_update({"evaluation_end": date(2023, 12, 20)})
+
+
+@pytest.mark.parametrize("order", ["moo", "moc", "limit"])
+def test_final_comparison_bar_is_exit_only(order):
+    cfg, data = _comparison_data()
+    end = data["AAA"].index[6].date()
+    updates = {"evaluation_end": end, "entry_order_type": order}
+    if order == "limit":
+        updates["entry_limit_bps"] = 0.0
+    result = run_backtest(cfg.validated_update(updates), StubPriceFetcher(data))
+    assert not result.trades and result.comparison_eligible
+    assert len(result.equity_curve) == 2
+
+
+def test_final_bar_blocks_reserve_rotation_and_short_warmup_is_ineligible():
+    cfg, data = _comparison_data()
+    data["BBB"] = _flat_bars(80, price=50)
+    cfg = cfg.validated_update(
+        {
+            "tickers": ("AAA", "BBB"),
+            "stop_loss": 0.05,
+            "reinvest": True,
+            "evaluation_end": data["AAA"].index[8].date(),
+        }
+    )
+    result = run_backtest(cfg, StubPriceFetcher(data))
+    assert [t.ticker for t in result.trades] == ["AAA"]
+    short = run_backtest(
+        cfg.validated_update({"entry_expr": "close > sma(close, 50)"}),
+        StubPriceFetcher(data),
+    )
+    assert not short.comparison_eligible
+    assert "insufficient lookback" in short.comparison_issues[0]
+
+
+def test_intraday_comparison_cli_uses_signal_and_cutoff_timestamps():
+    bars = _flat_bars(12)
+    bars.index = pd.date_range("2024-01-05 14:30", periods=12, freq="15min")
+    result = CliRunner().invoke(
+        cli,
+        [
+            "backtest-historical",
+            "--tickers",
+            "AAA",
+            "--interval",
+            "15m",
+            "--entry",
+            "close > 0",
+            "--as-of",
+            "2024-01-05T14:45",
+            "--evaluation-end",
+            "2024-01-05T16:15",
+        ],
+        obj=StubPriceFetcher({"AAA": bars, "SPY": bars}),
+    )
+    assert result.exit_code == 0, result.output
+    assert "7 marks, requested end" in result.output
+    assert "INELIGIBLE" not in result.output
+
+
+def test_ineligible_grid_cells_have_a_reason_and_no_finite_score(tmp_path):
+    from screener.backtester.optimization.grid import grid_search
+
+    cfg, data = _comparison_data()
+    data.pop("SPY")
+    rows = grid_search(
+        cfg,
+        StubPriceFetcher(data),
+        {"hold": [2, 5]},
+        trial_db_path=tmp_path / "trials.db",
+    )
+    assert len(rows) == 2
+    for row in rows:
+        assert row.score == float("-inf")
+        assert "incomplete benchmark coverage" in row.error
