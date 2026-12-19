@@ -28,7 +28,7 @@ from screener.backtester.workflow import BacktestRequest, resolve_backtest_run
 from screener.commands._options import market_option
 from screener.universes import available_universes
 
-__all__ = ["backtest_rolling", "rolling_run_options"]
+__all__ = ["backtest_rolling", "rolling_run_options", "rolling_request"]
 
 
 def _print_candidates(run: Any) -> None:
@@ -251,6 +251,23 @@ def rolling_run_options(command: Any) -> Any:
     return command
 
 
+def rolling_request(params: dict[str, Any]) -> BacktestRequest:
+    ctx = click.get_current_context()
+    return BacktestRequest(
+        mode="rolling",
+        context_obj=ctx.obj,
+        adv_window_was_explicit=(
+            ctx.get_parameter_source("adv_window")
+            == click.core.ParameterSource.COMMANDLINE
+        ),
+        point_in_time_was_explicit=(
+            ctx.get_parameter_source("point_in_time")
+            is not click.core.ParameterSource.DEFAULT
+        ),
+        **params,
+    )
+
+
 @click.command(name="backtest-rolling")
 @rolling_run_options
 @backtest_options("rolling", "candidates")
@@ -286,20 +303,7 @@ def rolling_run_options(command: Any) -> Any:
 )
 def backtest_rolling(**params: Any) -> None:
     """Run a true daily rolling backtest over a date window."""
-    ctx = click.get_current_context()
-    request = BacktestRequest(
-        mode="rolling",
-        context_obj=ctx.obj,
-        adv_window_was_explicit=(
-            ctx.get_parameter_source("adv_window")
-            == click.core.ParameterSource.COMMANDLINE
-        ),
-        point_in_time_was_explicit=(
-            ctx.get_parameter_source("point_in_time")
-            is not click.core.ParameterSource.DEFAULT
-        ),
-        **params,
-    )
+    request = rolling_request(params)
     run = resolve_backtest_run(request)
     assert run.start_date is not None and run.end_date is not None
     if params["candidates"]:

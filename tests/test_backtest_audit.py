@@ -1,0 +1,564 @@
+"""Daily audit and synchronized market-path fixtures. All providers are offline."""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from click.testing import CliRunner
+
+from screener.backtester import audit, run_rolling_backtest
+from screener.backtester.audit import (
+    AuditSettings,
+    ledger_difference,
+    run_backtest_audit,
+)
+from screener.backtester.audit_report import write_audit_html
+from screener.backtester.market_replay import (
+    FrozenPrices,
+    MarketTape,
+    freeze_daily_prices,
+)
+from screener.cli import cli
+from tests.conftest import StubPriceFetcher, make_bars
+from tests.correctness.test_equity_execution_sizing_pr2 import _bars, _cfg
+from tests.correctness.test_execution_evidence import _evidence
+
+START = date(2024, 1, 9)
+END = date(2024, 4, 3)
+
+
+class SingleFetch(StubPriceFetcher):
+    calls = 0
+
+    def fetch(self, tickers, start, end):
+        self.calls += 1
+        assert self.calls == 1
+        # Deliberately over-return. The snapshot must enforce both date boundaries.
+        return self._data
+
+
+def _frames():
+    return {
+        symbol: make_bars(n=90, seed=i + 1, drift=0.01)
+        for i, symbol in enumerate(("AAA", "BBB", "SPY"))
+    }
+
+
+def _config(**overrides):
+    defaults = dict(
+        tickers=("AAA", "BBB"),
+        entry_expr="close > sma(close, 5)",
+        hold=3,
+        commission_bps=5,
+        slippage_bps=2,
+    )
+    return _cfg(**(defaults | overrides))
+
+
+def _settings(**overrides):
+    return AuditSettings(
+        **(
+            dict(paths=5, block=5, train_days=35, test_days=14, embargo_days=1)
+            | overrides
+        )
+    )
+
+
+def _audit(frames=None, *, cfg=None, settings=None, end=END, **kwargs):
+    return run_backtest_audit(
+        cfg or _config(),
+        SingleFetch(_frames() if frames is None else frames),
+        start_date=START,
+        end_date=end,
+        settings=settings or _settings(),
+        **kwargs,
+    )
+
+
+def _replay(tape, cfg, idx):
+    return run_rolling_backtest(cfg, tape.draw(idx), start_date=START, end_date=END)
+
+
+def test_identity_replay_rebuilds_prices_signals_orders_fees_and_ledger():
+    frames = _frames()
+    for bars in frames.values():
+        bars["raw_close"] = bars.close * 1.01
+        bars["dollar_volume"] = bars.raw_close * bars.volume
+        bars["dividend"] = 0.0
+        bars.loc[bars.index[15], "dividend"] = 0.05
+    cfg, snapshot = freeze_daily_prices(_config(), SingleFetch(frames), START, END, [])
+    original = run_rolling_backtest(cfg, snapshot, start_date=START, end_date=END)
+    tape = MarketTape(snapshot, original.equity_curve.index)
+    idx = np.arange(len(tape.dates) - 1)
+    replay = _replay(tape, cfg, idx)
+    assert replay.trades == original.trades and replay.trades
+    assert replay.metrics["total_fees"] == original.metrics["total_fees"] > 0
+    pd.testing.assert_series_equal(replay.equity_curve, original.equity_curve)
+    pd.testing.assert_frame_equal(replay.selection, original.selection)
+    for symbol, rebuilt in tape.draw(idx).frames.items():
+        pd.testing.assert_frame_equal(
+            rebuilt, snapshot.frames[symbol], check_freq=False
+        )
+    reverse = _replay(tape, cfg, idx[::-1])
+    assert reverse.trades != original.trades
+    assert not reverse.selection.equals(original.selection)
+    assert ledger_difference(reverse) == pytest.approx(0, abs=1e-7)
+    assert snapshot.frames["AAA"].index[-1].date() == END
+    private = snapshot.fetch(["AAA"], START, END)["AAA"]
+    private.iloc[1, 0] = 12345
+    assert not (snapshot.frames["AAA"]["open"] == 12345).any()
+
+
+def test_common_draws_preserve_opening_gaps_ranges_volume_and_cross_asset_shocks():
+    frames = _frames()
+    for i, bars in enumerate(frames.values()):
+        # Each asset gaps by a different amount on the same source day.
+        bars.iloc[8, :4] *= 1.1 + i * 0.05
+        bars["adj_close"] = bars.close * 0.8
+        bars["raw_close"] = bars.close * 1.25
+        bars["dollar_volume"] = bars.raw_close * bars.volume
+        bars["dividend"] = 0.0
+        bars.loc[bars.index[8], "dividend"] = 1.0 + i
+    dates = frames["AAA"].index[5:16]
+    tape = MarketTape(FrozenPrices(frames), dates)
+    idx = np.array([2, 2, 3, 1, 0, 6, 7, 8, 9, 2])
+    drawn = tape.draw(idx)
+    for symbol, frame in frames.items():
+        rebuilt = drawn.frames[symbol]
+        pd.testing.assert_frame_equal(
+            rebuilt.iloc[:6], frame.iloc[:6], check_freq=False
+        )
+        assert rebuilt.index[-1] == dates[-1]
+        base = frame.loc[dates]
+        sample = rebuilt.loc[dates]
+        for col in ["open", "high", "low", "close", "dividend"]:
+            actual = sample[col].values[1:] / sample.close.values[:-1]
+            expected = base[col].values[idx + 1] / base.close.values[idx]
+            np.testing.assert_allclose(actual, expected)
+        np.testing.assert_array_equal(
+            sample.volume.values[1:], base.volume.values[idx + 1]
+        )
+        np.testing.assert_allclose(
+            sample.raw_close * sample.volume, sample.dollar_volume
+        )
+        np.testing.assert_allclose(sample.adj_close, sample.close * 0.8)
+    for bad in [idx[:-1], -idx, idx.astype(float), idx + 1]:
+        with pytest.raises(ValueError, match="source index"):
+            tape.draw(bad)
+
+
+@pytest.mark.parametrize("method", ["circular", "stationary"])
+def test_one_snapshot_reproducible_paths_and_isolated_trials(
+    tmp_path, monkeypatch, method
+):
+    register = tmp_path / "user-trials.db"
+    monkeypatch.setenv("SCREENER_OPTIMIZER_TRIALS_DB", str(register))
+    settings = _settings(method=method, effective_trials=12)
+    frames = _frames()
+    provider = SingleFetch(frames)
+    first = run_backtest_audit(
+        _config(), provider, start_date=START, end_date=END, settings=settings
+    )
+    assert provider.calls == 1 and not register.exists()
+    report = first.report
+    assert report["status"] == "review"
+    assert report["observed"]["ledger_difference"] == pytest.approx(0, abs=1e-7)
+    checks = {r["name"]: r["status"] for r in report["checks"]}
+    assert checks["Future prices"] == "pass" and checks["Universe"] == "unknown"
+    assert checks["Walk-forward"] == "pass" and checks["Calendar"] == "unknown"
+    assert len(report["scenarios"]) == 4
+    assert report["scenarios"][0]["return"] < report["observed"]["return"]
+    assert report["scenarios"][1]["final_equity"] == pytest.approx(
+        2 * report["observed"]["final_equity"]
+    )
+    assert report["walk_forward"]["declared_trials_dsr"] is not None
+    assert report["walk_forward"]["evidence"]["aggregate_dsr_trials"] is None
+    assert len(report["walk_forward"]["folds"]) == 3
+    replay = report["market_replay"]
+    assert replay["status"] == "completed" and replay["completed_iterations"] == 5
+    assert replay["scope"] == "full_observed_window" and replay["method"] == method
+    estimates = replay["estimates"]
+    assert (
+        estimates["return_p05"] <= estimates["median_return"] <= estimates["return_p95"]
+    )
+    assert estimates["worst_drawdown"] <= estimates["drawdown_p05"] <= 0
+    assert 0 <= estimates["risk_of_ruin"] <= 1
+    assert 0 <= estimates["probability_below_benchmark"] <= 1
+    assert json.loads(json.dumps(report, allow_nan=False)) == report
+    for bars in frames.values():
+        bars.loc[bars.index > pd.Timestamp(END), "close"] *= 100
+    assert _audit(frames, settings=settings).report == report
+    changed = _audit(settings=_settings(method=method, seed=70)).report
+    assert changed["market_replay"]["estimates"] != estimates
+    assert changed["inputs"]["price_hash"] == report["inputs"]["price_hash"]
+
+
+def test_no_trades_and_short_history_cannot_pass_the_evidence_gate(tmp_path):
+    for run in [
+        _audit(cfg=_config(entry_expr="close < 0")),
+        _audit(end=date(2024, 1, 18)),
+        _audit({}),
+    ]:
+        report = run.report
+        assert report["status"] == "insufficient_data"
+        assert not report["walk_forward"]["adequate"]
+        replay = report["market_replay"]
+        assert not replay["completed_iterations"] and replay["estimates"] is None
+        assert "walk-forward" in replay["reason"]
+        json.dumps(report, allow_nan=False)
+    file = tmp_path / "short.html"
+    write_audit_html(run, file)
+    assert "Risk estimates N/A" in file.read_text()
+
+
+@pytest.mark.parametrize(
+    "kind,reason",
+    [
+        ("gap", "missing symbol"),
+        ("empty", "missing symbol"),
+        ("benchmark", "missing symbol"),
+        ("early", "weekday boundary"),
+        ("split", "split inside"),
+        ("missing_volume", "Zero-volume"),
+        ("locked", "Dated sell restrictions"),
+        ("oversized", "Block must be shorter"),
+    ],
+)
+def test_missing_or_incompatible_inputs_do_not_silently_change_the_sample(kind, reason):
+    frames = _frames()
+    cfg = _config()
+    s = _settings()
+    if kind == "gap":
+        frames["AAA"] = frames["AAA"].drop(frames["AAA"].index[10:12])
+    elif kind == "empty":
+        frames.pop("AAA")
+    elif kind == "benchmark":
+        frames["SPY"] = frames["SPY"].drop(frames["SPY"].index[34])
+    elif kind == "early":
+        frames = {k: f.iloc[:55] for k, f in frames.items()}
+    elif kind == "split":
+        frames["BBB"]["stock_splits"] = 0.0
+        frames["BBB"].iloc[12, -1] = 2.0
+    elif kind == "missing_volume":
+        frames["AAA"].iloc[40, 4] = 0
+    elif kind == "locked":
+        cfg = _config(
+            execution_evidence=_evidence(
+                locks=[("2024-01-11", True, "2024-01-12T10:00:00Z")]
+            )
+        )
+    elif kind == "oversized":
+        s = _settings(block=61)
+    report = _audit(frames, cfg=cfg, settings=s).report
+    replay = report["market_replay"]
+    assert report["status"] == "insufficient_data" and replay["status"] == "skipped"
+    assert reason in replay["reason"] and replay["estimates"] is None
+    if kind == "gap":
+        assert report["coverage"]["missing_quotes"] == 2
+        assert "AAA" in report["coverage"]["missing"]
+
+
+def test_unresolved_positions_stay_reconciled_and_block_market_estimates():
+    frames = {"AAA": _bars(20), "SPY": _bars(90)}
+    run = _audit(
+        frames,
+        cfg=_config(
+            tickers=("AAA",),
+            entry_expr="close > 0",
+            hold=80,
+            missing_quote_policy="freeze",
+        ),
+    )
+    assert run.observed.unresolved_holdings
+    assert abs(ledger_difference(run.observed)) < 1e-6
+    assert run.report["observed"]["open_holdings"][0]["stale_sessions"] > 0
+    assert run.report["market_replay"]["estimates"] is None
+    assert "Unresolved" in run.report["market_replay"]["reason"]
+
+
+@pytest.mark.parametrize("fault", ["prefix", "accounting", "failed_draw"])
+def test_injected_violations_withhold_estimates_instead_of_selecting_good_paths(
+    monkeypatch, fault
+):
+    if fault == "prefix":
+        original = FrozenPrices.perturb_after
+
+        def corrupt_prefix(self, cutoff):
+            altered = original(self, cutoff)
+            for bars in altered.frames.values():
+                bars.iloc[6:20, :4] *= 2
+            return altered
+
+        monkeypatch.setattr(FrozenPrices, "perturb_after", corrupt_prefix)
+    if fault == "accounting":
+        monkeypatch.setattr(audit, "ledger_difference", lambda result: 10000.0)
+    if fault == "failed_draw":
+        original = MarketTape.draw
+        count = 0
+
+        def fail_second(self, indices):
+            nonlocal count
+            count += 1
+            if count == 2:
+                raise ValueError("synthetic quote gap")
+            return original(self, indices)
+
+        monkeypatch.setattr(MarketTape, "draw", fail_second)
+    report = _audit().report
+    replay = report["market_replay"]
+    assert report["status"] == "failed" and replay["estimates"] is None
+    if fault == "failed_draw":
+        assert count == 2
+        assert replay["status"] == "incomplete" and replay["completed_iterations"] == 1
+        assert "Path 2 failed" in replay["reason"]
+    else:
+        assert replay["status"] == "skipped" and not replay["completed_iterations"]
+
+
+def test_drawdown_recovery_is_measured_from_the_trough():
+    assert audit._recovery_bars(np.array([100, 99, 98, 99, 99, 101, 100])) == 3
+    assert audit._recovery_bars(np.array([100, 90, 97])) is None
+    assert audit._recovery_bars(np.array([100, 103, 104])) == 0
+
+
+def _command(tmp_path: Path) -> list[str]:
+    return [
+        "backtest-audit",
+        "-m",
+        "us",
+        "--tickers",
+        "AAA,BBB",
+        "--entry",
+        "close > sma(close, 5)",
+        "--start",
+        START.isoformat(),
+        "--end",
+        END.isoformat(),
+        "--benchmark",
+        "SPY",
+        "--hold",
+        "3",
+        "--top",
+        "1",
+        "--commission-bps",
+        "5",
+        "--train-days",
+        "35",
+        "--test-days",
+        "14",
+        "--embargo-days",
+        "1",
+        "--effective-trials",
+        "12",
+        "--market-paths",
+        "6",
+        "--block",
+        "5",
+        "--bootstrap-method",
+        "stationary",
+        "--seed",
+        "27",
+        "--report",
+        str(tmp_path / "audit.html"),
+        "--json",
+        str(tmp_path / "audit.json"),
+    ]
+
+
+def test_offline_cli_report_is_consistent_and_reproducible(tmp_path):
+    provider = SingleFetch(_frames())
+    args = _command(tmp_path)
+    run = CliRunner().invoke(cli, args, obj=provider)
+    assert run.exit_code == 0, run.output
+    assert "Review assumptions" in run.output
+    assert "Completed paths  6 / 6" in run.output and provider.calls == 1
+    data = json.loads((tmp_path / "audit.json").read_text())
+    assert data["inputs"]["config"]["top"] == 1
+    assert data["settings"]["seed"] == 27
+    assert data["market_replay"]["method"] == "stationary"
+    assert data["market_replay"]["completed_iterations"] == 6
+    html = (tmp_path / "audit.html").read_text()
+    assert "6 / 6" in html and "Market replay" in html
+    assert data["inputs"]["price_hash"] in html
+    assert "Walk-forward evidence" in html and "Deflated Sharpe" in html
+    csv = CliRunner().invoke(cli, [*args, "--csv"], obj=SingleFetch(_frames()))
+    assert csv.exit_code == 0 and csv.output.startswith("ticker,rank,signal_date")
+    assert "Review assumptions" not in csv.output
+    assert data == json.loads((tmp_path / "audit.json").read_text())
+
+
+def test_cli_no_trade_window_reports_reason_and_null_estimates(tmp_path):
+    args = _command(tmp_path)
+    args[args.index("--entry") + 1] = "close < 0"
+    run = CliRunner().invoke(cli, args, obj=SingleFetch(_frames()))
+    assert run.exit_code == 0, run.output
+    assert "Risk estimates N/A" in run.output
+    data = json.loads((tmp_path / "audit.json").read_text())
+    assert data["status"] == "insufficient_data"
+    assert data["market_replay"]["estimates"] is None
+    assert "Risk estimates N/A" in (tmp_path / "audit.html").read_text()
+
+
+def test_html_escapes_warnings_and_text_fields(tmp_path):
+    test = _audit(universe_note="<script>alert(1)</script>")
+    out = tmp_path / "escaped.html"
+    write_audit_html(test, out)
+    html = out.read_text()
+    assert "<script>alert(1)</script>" not in html
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--market-paths", "0"],
+        ["--block", "0"],
+        ["--seed", "-1"],
+        ["--train-days", "-1"],
+        ["--ruin-threshold", "1.1"],
+        ["--stress-participation", "0"],
+        ["--interval", "5m"],
+    ],
+)
+def test_bad_cli_parameters_do_not_download_data(args, tmp_path):
+    fetcher = SingleFetch(_frames())
+    # Use a minimal command so each tested option appears once.
+    run = CliRunner().invoke(
+        cli,
+        [
+            "backtest-audit",
+            "-m",
+            "us",
+            "--tickers",
+            "AAA",
+            "--entry",
+            "close > 0",
+            "--json",
+            str(tmp_path / "bad.json"),
+            *args,
+        ],
+        obj=fetcher,
+    )
+    assert run.exit_code != 0 and fetcher.calls == 0
+    assert not (tmp_path / "bad.json").exists()
+
+
+def test_cli_rejects_shared_json_and_html_paths(tmp_path):
+    args = _command(tmp_path)
+    args[-1] = args[-3]
+    run = CliRunner().invoke(cli, args, obj=SingleFetch(_frames()))
+    assert run.exit_code == 2 and "different paths" in run.output
+
+
+@pytest.mark.parametrize(
+    "case", ["duplicate", "unordered", "nonfinite", "negative", "range", "missing"]
+)
+def test_invalid_raw_data_fails_before_simulation(case):
+    data = _frames()
+    frame = data["AAA"]
+    if case == "duplicate":
+        data["AAA"] = pd.concat([frame, frame.iloc[[-1]]])
+    elif case == "unordered":
+        data["AAA"] = frame[::-1]
+    elif case == "nonfinite":
+        frame.iloc[22, 1] = np.inf
+    elif case == "negative":
+        frame.iloc[22, 4] = -1
+    elif case == "range":
+        frame.iloc[22, 2] = 500
+    elif case == "missing":
+        data["AAA"] = frame.drop(columns="volume")
+    with pytest.raises(ValueError, match="AAA"):
+        _audit(data)
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        {"fundamentals_provider": "fmp"},
+        {"earnings_blackout_days": 3},
+        {"sector_neutral": True},
+    ],
+)
+def test_external_inputs_require_their_own_replay_model(flags):
+    with pytest.raises(ValueError, match="price-driven"):
+        _audit(cfg=_config(**flags))
+
+
+def test_external_precomputed_signals_are_not_carried_into_market_draws():
+    frames = _frames()
+    frames["AAA"]["vendor_score"] = 2.5
+    with pytest.raises(ValueError, match="external signal inputs.*vendor_score"):
+        _audit(frames, cfg=_config(entry_expr="vendor_score > 0"))
+
+
+def test_missing_prices_do_not_report_fake_zero_returns(tmp_path):
+    frames = _frames()
+    frames.pop("SPY")
+    missing = _audit(frames).report
+    assert missing["observed"]["benchmark_return"] is None
+    assert missing["walk_forward"]["metrics"]["benchmark_return"] is None
+    assert all(row["benchmark_return"] is None for row in missing["scenarios"])
+    empty = _audit({})
+    assert empty.report["observed"]["return"] is None
+    assert not empty.report["scenarios"]
+    file = tmp_path / "empty.html"
+    write_audit_html(empty, file)
+    assert "No observed marks" in file.read_text()
+
+
+def test_untraded_index_volume_and_unrelated_sell_lock_do_not_constrain_orders():
+    frames = _frames()
+    frames["SPY"]["volume"] = 0
+    evidence = _evidence(
+        ticker="ZZZ", locks=[("2024-01-11", True, "2024-01-12T10:00:00Z")]
+    )
+    report = _audit(frames, cfg=_config(execution_evidence=evidence)).report
+    assert report["coverage"]["zero_volume_stock_bars"] == 0
+    assert report["market_replay"]["status"] == "completed"
+
+
+def test_replay_does_not_use_a_frozen_snapshot_to_fetch_extra_symbols():
+    with pytest.raises(ValueError, match="outside"):
+        FrozenPrices(_frames()).fetch(["NOT_CAPTURED"], START, END)
+
+
+def test_future_partial_sales_may_only_change_roundoff_in_a_reconstructed_lot():
+    tickers = tuple("ABCDE")
+    frames = {
+        symbol: make_bars(
+            start="2023-08-01",
+            n=400,
+            seed=10 + i,
+            drift=0.05 + (0.02 * i),
+            open_base=100 + 10 * i,
+        )
+        for i, symbol in enumerate([*tickers, "SPY"])
+    }
+    start = frames["A"].index[75].date()
+    end = frames["A"].index[327].date()
+    cfg = _cfg(
+        tickers=tickers,
+        top=3,
+        entry_expr="close > sma(close, 20)",
+        initial_capital=100000,
+        hold=12,
+        partial_exits=((0.03, 0.33),),
+        stop_loss=0.05,
+        commission_bps=7,
+        slippage_bps=3,
+    )
+    cfg, prices = freeze_daily_prices(cfg, StubPriceFetcher(frames), start, end, [])
+    baseline = run_rolling_backtest(cfg, prices, start_date=start, end_date=end)
+    cutoff = baseline.equity_curve.index[126]
+    alternate = run_rolling_backtest(
+        cfg, prices.perturb_after(cutoff), start_date=start, end_date=end
+    )
+    assert audit._same_prefix(baseline, alternate, cutoff)
+    alternate.equity_curve.iloc[20] += 0.01
+    assert not audit._same_prefix(baseline, alternate, cutoff)
