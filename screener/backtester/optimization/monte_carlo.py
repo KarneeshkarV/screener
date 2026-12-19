@@ -2,12 +2,17 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
+from screener.backtester.bootstrap import (
+    BootstrapMethod,
+    sample_return_indices,
+    validate_block_options,
+)
 from screener.backtester.metrics import bar_returns, group_position_trades
 from screener.backtester.models import Trade
 
@@ -104,11 +109,14 @@ def validate_equity_monte_carlo_flags(
     seed: int,
     keep_paths: int,
     ruin_threshold: float,
+    method: BootstrapMethod = "circular",
+    sensitivity_blocks: Sequence[int] = (),
 ) -> None:
+    validate_block_options(method, sensitivity_blocks)
     if iterations <= 0:
         raise ValueError("iterations must be positive")
-    if block <= 0:
-        raise ValueError("block must be positive")
+    if isinstance(block, bool) or not isinstance(block, int) or block <= 0:
+        raise ValueError("block must be positive and an integer")
     if seed < 0:
         raise ValueError("seed must not be negative")
     if keep_paths < 0:
@@ -306,24 +314,80 @@ def simulate_monte_carlo(
     )
 
 
+class BlockSensitivity(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    block: int
+    status: Literal["completed", "skipped"]
+    reason: str | None = None
+    completed_iterations: int = 0
+    return_p05: float | None = None
+    drawdown_p05: float | None = None
+    probability_of_profit: float | None = None
+    risk_of_ruin: float | None = None
+
+
 class EquityMonteCarloResult(MonteCarloOutcome):
     block: int
     bars: int
     ruin_threshold: float
+    bootstrap_method: BootstrapMethod = "circular"
+    sensitivity: tuple[BlockSensitivity, ...] = ()
+    requested_sensitivity_blocks: tuple[int, ...] = ()
+
+    @property
+    def sensitivity_reason(self) -> str | None:
+        if self.skip_reason and self.requested_sensitivity_blocks:
+            return f"Primary estimate skipped. {self.skip_reason}"
+        return None
+
+    def report_payload(self) -> dict[str, Any]:
+        return {
+            **super().report_payload(),
+            "sensitivity_reason": self.sensitivity_reason,
+        }
 
 
-def _empty_equity_result(
-    *, iterations: int, seed: int, ruin_threshold: float, initial_capital: float
+def _with_sensitivity(
+    equity: pd.Series, primary: EquityMonteCarloResult, blocks: Sequence[int]
 ) -> EquityMonteCarloResult:
-    return EquityMonteCarloResult.zeroed(
-        skip_reason="At least two equity returns are required",
-        iterations=iterations,
-        seed=seed,
-        block=0,
-        bars=0,
-        ruin_threshold=ruin_threshold,
-        initial_capital=initial_capital,
-    )
+    """Keep the primary draw and decision fixed, including when it was skipped."""
+    if primary.skip_reason or not blocks:
+        return primary
+    rows = []
+    for block in blocks:
+        if block >= primary.bars:
+            rows.append(
+                BlockSensitivity(
+                    block=block,
+                    status="skipped",
+                    reason=f"Block must be shorter than {primary.bars} returns",
+                )
+            )
+            continue
+        run = (
+            primary
+            if block == primary.block
+            else simulate_equity_monte_carlo(
+                equity,
+                iterations=primary.iterations,
+                block=block,
+                seed=primary.seed,
+                ruin_threshold=primary.ruin_threshold,
+                method=primary.bootstrap_method,
+            )
+        )
+        rows.append(
+            BlockSensitivity(
+                block=block,
+                status="completed",
+                completed_iterations=run.completed_iterations,
+                return_p05=run.return_p05,
+                drawdown_p05=run.drawdown_p05,
+                probability_of_profit=run.probability_of_profit,
+                risk_of_ruin=run.risk_of_ruin,
+            )
+        )
+    return primary.model_copy(update={"sensitivity": tuple(rows)})
 
 
 _BAND_PERCENTILES = (5, 50, 95)
@@ -341,26 +405,16 @@ class EquityMonteCarloPaths:
     band_iterations: int
 
 
-def _empty_equity_monte_carlo_paths(
-    *, iterations: int, seed: int, ruin_threshold: float, initial_capital: float
-) -> tuple[EquityMonteCarloResult, EquityMonteCarloPaths]:
+def _empty_paths(initial_capital: float) -> EquityMonteCarloPaths:
     empty = np.empty(0, dtype=float)
-    return (
-        _empty_equity_result(
-            iterations=iterations,
-            seed=seed,
-            ruin_threshold=ruin_threshold,
-            initial_capital=initial_capital,
-        ),
-        EquityMonteCarloPaths(
-            initial_capital=initial_capital,
-            paths=np.empty((0, 0), dtype=np.float32),
-            terminal_returns=empty,
-            drawdowns=empty,
-            band_percentiles=_BAND_PERCENTILES,
-            bands=np.empty((len(_BAND_PERCENTILES), 0), dtype=float),
-            band_iterations=0,
-        ),
+    return EquityMonteCarloPaths(
+        initial_capital=initial_capital,
+        paths=np.empty((0, 0), dtype=np.float32),
+        terminal_returns=empty,
+        drawdowns=empty,
+        band_percentiles=_BAND_PERCENTILES,
+        bands=np.empty((len(_BAND_PERCENTILES), 0), dtype=float),
+        band_iterations=0,
     )
 
 
@@ -369,6 +423,8 @@ def simulate_equity_monte_carlo(
     *,
     iterations: int = 5000,
     block: int = 20,
+    method: BootstrapMethod = "circular",
+    sensitivity_blocks: Sequence[int] = (),
     seed: int = 42,
     ruin_threshold: float = 0.5,
 ) -> EquityMonteCarloResult:
@@ -376,12 +432,14 @@ def simulate_equity_monte_carlo(
         equity,
         iterations=iterations,
         block=block,
+        method=method,
+        sensitivity_blocks=sensitivity_blocks,
         seed=seed,
         ruin_threshold=ruin_threshold,
         keep_paths=0,
         collect_chart_data=False,
     )
-    return result
+    return _with_sensitivity(equity, result, sensitivity_blocks)
 
 
 def simulate_equity_monte_carlo_paths(
@@ -389,6 +447,8 @@ def simulate_equity_monte_carlo_paths(
     *,
     iterations: int = 5000,
     block: int = 20,
+    method: BootstrapMethod = "circular",
+    sensitivity_blocks: Sequence[int] = (),
     seed: int = 42,
     ruin_threshold: float = 0.5,
     keep_paths: int = 1000,
@@ -397,13 +457,15 @@ def simulate_equity_monte_carlo_paths(
         equity,
         iterations=iterations,
         block=block,
+        method=method,
+        sensitivity_blocks=sensitivity_blocks,
         seed=seed,
         ruin_threshold=ruin_threshold,
         keep_paths=keep_paths,
         collect_chart_data=True,
     )
     assert paths is not None
-    return result, paths
+    return _with_sensitivity(equity, result, sensitivity_blocks), paths
 
 
 def _simulate_equity_monte_carlo(
@@ -414,6 +476,8 @@ def _simulate_equity_monte_carlo(
     seed: int,
     ruin_threshold: float,
     keep_paths: int,
+    method: BootstrapMethod,
+    sensitivity_blocks: Sequence[int],
     collect_chart_data: bool,
 ) -> tuple[EquityMonteCarloResult, EquityMonteCarloPaths | None]:
     validate_equity_monte_carlo_flags(
@@ -422,56 +486,38 @@ def _simulate_equity_monte_carlo(
         seed=seed,
         keep_paths=keep_paths,
         ruin_threshold=ruin_threshold,
+        method=method,
+        sensitivity_blocks=sensitivity_blocks,
     )
-    if len(equity) == 0:
-        if collect_chart_data:
-            return _empty_equity_monte_carlo_paths(
-                iterations=iterations,
-                seed=seed,
-                ruin_threshold=ruin_threshold,
-                initial_capital=0.0,
-            )
-        return (
-            _empty_equity_result(
-                iterations=iterations,
-                seed=seed,
-                ruin_threshold=ruin_threshold,
-                initial_capital=0.0,
-            ),
-            None,
-        )
-
     _validate_equity_curve(equity)
-    initial_capital = float(equity.iloc[0])
+    initial_capital = float(equity.iloc[0]) if len(equity) else 0.0
     returns = bar_returns(equity).to_numpy(dtype=float)
     n = int(returns.size)
     if n < 2:
-        if collect_chart_data:
-            return _empty_equity_monte_carlo_paths(
-                iterations=iterations,
-                seed=seed,
-                ruin_threshold=ruin_threshold,
-                initial_capital=initial_capital,
-            )
-        return (
-            _empty_equity_result(
-                iterations=iterations,
-                seed=seed,
-                ruin_threshold=ruin_threshold,
-                initial_capital=initial_capital,
-            ),
-            None,
+        empty = EquityMonteCarloResult.zeroed(
+            skip_reason="At least two equity returns are required",
+            iterations=iterations,
+            seed=seed,
+            block=0,
+            bars=0,
+            bootstrap_method=method,
+            requested_sensitivity_blocks=tuple(sensitivity_blocks),
+            ruin_threshold=ruin_threshold,
+            initial_capital=initial_capital,
         )
+        return empty, _empty_paths(initial_capital) if collect_chart_data else None
     if block >= n:
+        detail = (
+            "a block that long rotates the whole curve, so every path repeats the realized result"
+            if method == "circular"
+            else "choose a shorter mean block to allow enough restarts"
+        )
         raise ValueError(
             f"block must be shorter than the {n} resampled bars "
-            f"({len(equity)} bars of equity); a block that long rotates the "
-            f"whole curve, so every path repeats the realized result"
+            f"({len(equity)} bars of equity). {detail}"
         )
 
     rng = np.random.default_rng(seed)
-    draws = -(-n // block)
-    offsets = np.arange(block)
     ruin_level = initial_capital * ruin_threshold
 
     terminal_returns = np.empty(iterations, dtype=float)
@@ -487,15 +533,13 @@ def _simulate_equity_monte_carlo(
         band_stride = 0
         band_iterations = 0
         band_buffer = None
-    wrapped = np.concatenate((returns, returns[: block - 1]))
     ruin_count = 0
     chunk = _chunk_rows(n)
     for lo in range(0, iterations, chunk):
         hi = min(lo + chunk, iterations)
         rows = hi - lo
-        starts = rng.integers(0, n, size=(rows, draws))
-        index = (starts[:, :, None] + offsets).reshape(rows, -1)[:, :n]
-        equity_paths = initial_capital * np.cumprod(1.0 + wrapped[index], axis=1)
+        index = sample_return_indices(rng, n=n, rows=rows, block=block, method=method)
+        equity_paths = initial_capital * np.cumprod(1.0 + returns[index], axis=1)
         terminal_returns[lo:hi] = equity_paths[:, -1] / initial_capital - 1.0
         drawdowns[lo:hi] = _path_drawdowns(equity_paths, initial_capital)
         ruin_count += int(np.count_nonzero(equity_paths.min(axis=1) <= ruin_level))
@@ -513,6 +557,8 @@ def _simulate_equity_monte_carlo(
         seed=seed,
         block=block,
         bars=n,
+        bootstrap_method=method,
+        requested_sensitivity_blocks=tuple(sensitivity_blocks),
         ruin_threshold=ruin_threshold,
         initial_capital=initial_capital,
         median_return=float(np.median(terminal_returns)),

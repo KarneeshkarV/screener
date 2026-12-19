@@ -444,11 +444,18 @@ def _monte_carlo_sections(
     mc: "EquityMonteCarloResult",
     paths: "EquityMonteCarloPaths",
 ) -> str:
+    from screener.backtester.optimization.sensitivity import sensitivity_html
+
     if paths.terminal_returns.size == 0:
         return _empty_section(
             "monte-carlo-paths",
             "Simulated Equity Paths",
-            f"Monte Carlo skipped. {mc.skip_reason}. 0 of {mc.iterations:,} iterations completed. Risk estimates N/A.",
+            f"Monte Carlo skipped. {mc.skip_reason}. 0 of {mc.iterations:,} iterations completed. Risk estimates N/A."
+            + (
+                " Block comparisons require a completed primary estimate."
+                if mc.sensitivity_reason
+                else ""
+            ),
         )
     equity = result.equity_curve
     realized_return = float(result.metrics.get("total_return", 0.0))
@@ -462,11 +469,10 @@ def _monte_carlo_sections(
         )
     )
     summary = (
-        f'<p class="empty">{mc.iterations:,} circular block-bootstrap paths of '
+        f'<p class="empty">{mc.iterations:,} {mc.bootstrap_method} block-bootstrap paths of '
         f"{mc.bars:,} bars, block {mc.block}, seed {mc.seed}. "
-        f"Each path resamples the realized daily equity returns, so it keeps the "
-        f"run's own concurrency, sizing and costs; only the order of the returns "
-        f"changes.{strided}</p>"
+        f"Each path resamples the rolling equity returns at {html.escape(result.config.interval)} intervals. "
+        f"The realized returns include sizing and costs. Signals and orders stay fixed.{strided}</p>"
     )
     return (
         '<section class="panel wide" id="monte-carlo-paths">'
@@ -502,7 +508,8 @@ def _monte_carlo_sections(
         '<h2>Monte Carlo Summary</h2><div class="table-wrap">'
         '<table class="data-table" id="monte-carlo-summary-table">'
         f"<tr><th>Iterations</th><td>{mc.iterations:,}</td></tr>"
-        f"<tr><th>Bars per path</th><td>{mc.bars:,}</td></tr>"
+        f"<tr><th>Interval</th><td>{html.escape(result.config.interval)}</td></tr>"
+        f"<tr><th>Returns per path</th><td>{mc.bars:,}</td></tr>"
         f"<tr><th>Block (bars)</th><td>{mc.block}</td></tr>"
         f"<tr><th>Seed</th><td>{mc.seed}</td></tr>"
         f"<tr><th>Paths retained</th><td>{paths.paths.shape[0]:,}</td></tr>"
@@ -514,6 +521,7 @@ def _monte_carlo_sections(
         f"<tr><th>Ruin threshold</th>"
         f"<td>{mc.ruin_threshold:.2%} of starting capital</td></tr>"
         "</table></div></section>"
+        + sensitivity_html([row.model_dump() for row in mc.sensitivity])
     )
 
 
@@ -718,7 +726,7 @@ def render_tearsheet(
       gap: var(--gap);
     }
     .metrics { grid-column: 1 / -1; }
-    #config-table td { white-space: normal; overflow-wrap: anywhere; }
+    #config-table td, #monte-carlo-summary-table td { white-space: normal; overflow-wrap: anywhere; }
     @media (max-width: 900px) {
       #tab-overview:checked ~ #overview-panel,
       #tab-montecarlo:checked ~ #montecarlo-panel,

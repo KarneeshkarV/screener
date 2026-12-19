@@ -574,6 +574,47 @@ def _opt_block_circuit_lock_buys(mode: str) -> OptionDecorator:
     )
 
 
+def bootstrap_options(*, research: bool = False) -> OptionDecorator:
+    from screener.backtester.bootstrap import DEFAULT_BLOCKS, validate_block_options
+
+    def parse_blocks(
+        ctx: click.Context, param: click.Parameter, value: str
+    ) -> tuple[int, ...]:
+        if value.strip().lower() == "none":
+            return ()
+        try:
+            blocks = tuple(int(text) for text in value.split(","))
+        except ValueError as exc:
+            raise click.BadParameter(
+                "Use comma-separated positive integers or none."
+            ) from exc
+        try:
+            validate_block_options("circular", blocks)
+        except ValueError as exc:
+            raise click.BadParameter(str(exc)) from exc
+        return blocks
+
+    def decorate(command: Any) -> Any:
+        command = click.option(
+            "--mc-sensitivity-blocks" if research else "--sensitivity-blocks",
+            "mc_sensitivity_blocks",
+            default=",".join(map(str, DEFAULT_BLOCKS)),
+            callback=parse_blocks,
+            show_default=True,
+            help="Compare these block lengths in bars. Use none to skip the comparison.",
+        )(command)
+        return click.option(
+            "--mc-method" if research else "--bootstrap-method",
+            "mc_bootstrap_method",
+            type=click.Choice(["circular", "stationary"]),
+            default="circular",
+            show_default=True,
+            help="Use fixed circular blocks or stationary blocks with the given mean length.",
+        )(command)
+
+    return decorate
+
+
 def execution_options(command: Any) -> Any:
     from screener.backtester.execution_evidence import load_execution_evidence
 
