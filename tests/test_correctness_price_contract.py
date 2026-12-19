@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from screener.backtester import data, price_cache, price_frames
+from screener.backtester.nse_prices import apply_nse_exchange_prices
 
 
 def yahoo_frame(index, close):
@@ -71,6 +72,48 @@ def test_pending_split_adjustment_is_idempotent():
     second = price_frames.apply_splits_only_adjustment(first)
     pd.testing.assert_frame_equal(first["AAA"], second["AAA"])
     assert first["AAA"].close.tolist() == [50.0, 50.0, 50.0]
+
+
+def test_nse_adjustment_preserves_exact_exchange_ties(tmp_path):
+    # These two ratios round in opposite directions when a print equal to
+    # the close is divided by the price scale a second time.
+    dates = pd.to_datetime(["2026-09-29", "2026-11-06"])
+    archive = tmp_path / "bhav.parquet"
+    pd.DataFrame(
+        {
+            "date": dates,
+            "symbol": ["TCS", "ICICIBANK"],
+            "series": "EQ",
+            "open": [2032.4, 1571.2],
+            "high": [2085.1, 1571.2],
+            "low": [2032.4, 1504.6],
+            "close": [2032.4, 1571.2],
+        }
+    ).to_parquet(archive)
+    panel = {
+        name: pd.DataFrame(
+            {
+                "open": price,
+                "high": price,
+                "low": price,
+                "close": price,
+                "raw_close": price,
+                "volume": 1000.0,
+            },
+            index=[day],
+        )
+        for name, day, price in (
+            ("TCS.NS", dates[0], 2021.65283203125),
+            ("ICICIBANK.NS", dates[1], 1571.199951171875),
+        )
+    }
+    apply_nse_exchange_prices(panel, archive)
+    first = panel["TCS.NS"].iloc[0]
+    second = panel["ICICIBANK.NS"].iloc[0]
+    assert first.low == first.close == first.open == 2021.65283203125
+    assert second.high == second.close == second.open == 1571.199951171875
+    assert first.high > first.close and second.low < second.close
+    assert first.raw_close == 2032.4 and second.raw_close == 1571.2
 
 
 @pytest.mark.parametrize("auto_adjust", [False, True])

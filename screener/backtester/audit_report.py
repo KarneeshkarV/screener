@@ -109,6 +109,7 @@ h2 { font-size: 17px; }
 .pair { display: flex; justify-content: space-between; gap: 8px; font-size: 13px;
     border-bottom: 1px solid var(--line-soft); padding: 6px 0; font-variant-numeric: tabular-nums; }
 .pair strong { white-space: nowrap; }
+#scenarios .data-table td:first-child { width: 40%; min-width: 160px; white-space: normal; }
 summary { cursor: pointer; font-weight: 600; }
 pre { white-space: pre-wrap; }
 @media(max-width: 800px) {
@@ -233,6 +234,7 @@ def write_audit_html(audit: BacktestAudit, path: Path) -> None:
                 "inputs": inputs,
                 "settings": s,
                 "coverage": coverage,
+                "future_signal_cutoffs": data["future_signal_cutoffs"],
                 "future_price_cutoffs": data["future_price_cutoffs"],
                 "walk_forward_evidence": wf["evidence"],
                 "open_holdings": data["observed"]["open_holdings"],
@@ -268,8 +270,8 @@ def write_audit_html(audit: BacktestAudit, path: Path) -> None:
     <p class="empty">The declared-trial adjustment assumes a 0.5 standard deviation of annual Sharpe across trials.</p>
     {folds}
   </section>
-  <section class="panel wide"><h2>Execution and capacity scenarios</h2>
-    <p class="empty">Each scenario changes the observed run independently. An open lot is marked at its last price.</p>
+  <section class="panel wide" id="scenarios"><h2>Execution and capacity scenarios</h2>
+    <p class="empty">Each scenario starts from the observed settings. Participation caps also freeze holdings during quote gaps and block sales on zero-volume bars. Open holdings use their last price.</p>
     {scenarios}
   </section>
   <section class="panel wide"><h2>Data and assumptions</h2><ul class="warnings">{warnings}</ul>

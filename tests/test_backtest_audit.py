@@ -482,6 +482,31 @@ def test_invalid_raw_data_fails_before_simulation(case):
 
 
 @pytest.mark.parametrize(
+    "field,endpoint,direction", [("high", "close", -1), ("low", "open", 1)]
+)
+def test_snapshot_repairs_only_one_float_step_and_preserves_source(
+    field, endpoint, direction
+):
+    frames = _frames()
+    frame = frames["AAA"]
+    day = frame.index[22]
+    frame.loc[day, ["open", "high", "low", "close"]] = [99, 100, 99, 100]
+    price = frame.at[day, endpoint]
+    error = np.nextafter(price, direction * np.inf)
+    frame.at[day, field] = error
+    warnings = []
+    fetcher = SingleFetch(frames)
+    _, snapshot = freeze_daily_prices(_config(), fetcher, START, END, warnings)
+    assert snapshot.frames["AAA"].at[day, field] == frame.at[day, endpoint]
+    assert fetcher._data["AAA"].at[day, field] == error
+    assert any("AAA" in w and "rounding" in w for w in warnings)
+
+    frame.at[day, field] = np.nextafter(error, direction * np.inf)
+    with pytest.raises(ValueError, match="inconsistent OHLC"):
+        freeze_daily_prices(_config(), SingleFetch(frames), START, END, [])
+
+
+@pytest.mark.parametrize(
     "flags",
     [
         {"fundamentals_provider": "fmp"},
@@ -608,14 +633,56 @@ def test_future_price_probe_catches_leaks_before_a_fill(monkeypatch, side, lead)
     assert report["market_replay"]["status"] == "skipped"
     assert report["market_replay"]["estimates"] is None
     assert "signals" in report["market_replay"]["reason"]
-    assert report["future_price_cutoffs"]
+    assert report["future_signal_cutoffs"]
 
 
-def test_cutoffs_include_decisions_but_do_not_require_same_later_limit_fills():
+@pytest.mark.parametrize(
+    ("side", "day"), [("entry", "2024-01-11"), ("exit", "2024-01-17")]
+)
+def test_daily_signal_probe_catches_sparse_leak_among_frequent_signals(
+    monkeypatch, side, day
+):
+    from screener.backtester import signal_panel
+
+    original = signal_panel.evaluate_panel_many
+
+    # BBB legitimately signals each day. Neither date is in the 32 execution
+    # probes. On the second date tomorrow's decline suppresses the exit entirely.
+    def mixed_signals(nodes, bars, **kwargs):
+        results = original(nodes, bars, **kwargs)
+        close = bars["AAA"].close
+        leak = (close.index == pd.Timestamp(day)) & (close.shift(-1) > close)
+        results[0 if side == "entry" else 1]["AAA"] = leak.to_numpy()
+        return results
+
+    monkeypatch.setattr(signal_panel, "evaluate_panel_many", mixed_signals)
+    report = _audit(cfg=_config(entry_expr="close > 0", exit_expr="close < 0")).report
+    assert report["status"] == "failed"
+    assert report["future_signal_cutoffs"][-1] == day
+    assert day not in report["future_price_cutoffs"]
+    assert report["market_replay"]["estimates"] is None
+    assert "signals" in report["market_replay"]["reason"]
+
+
+def test_cutoffs_include_decisions_but_do_not_require_same_later_limit_fills(
+    monkeypatch,
+):
+    checked = []
+    original = audit._same_prefix
+
+    def track_execution(left, right, cutoff):
+        checked.append(cutoff.date().isoformat())
+        return original(left, right, cutoff)
+
+    monkeypatch.setattr(audit, "_same_prefix", track_execution)
     cfg = _config(entry_order_type="limit", entry_limit_bps=70, entry_limit_ttl_bars=3)
     run = _audit(cfg=cfg)
     assert run.report["status"] == "review"
     cutoffs = run.report["future_price_cutoffs"]
+    assert run.report["future_signal_cutoffs"] == [
+        d.date().isoformat() for d in run.observed.equity_curve.index[:-1]
+    ]
+    assert checked == cutoffs
     assert len(set(cutoffs)) == len(cutoffs) and 9 < len(cutoffs) <= 32
     assert cutoffs[0] == START.isoformat()
     assert cutoffs[-1] == run.observed.equity_curve.index[-2].date().isoformat()
@@ -644,6 +711,47 @@ def test_long_hold_and_replay_assumptions_are_visible_in_the_checks():
     assert "original calendar" in checks["Universe"]["detail"]
     assert "Dollar turnover" in checks["Replay volume"]["detail"]
     assert "integrity only" in checks["Walk-forward integrity"]["detail"]
+
+
+def test_participation_stress_discloses_freeze_even_when_the_limit_never_binds(
+    tmp_path,
+):
+    from io import StringIO
+    from rich.console import Console
+    from screener.backtester.audit_report import print_audit
+
+    stock = _bars(12, volume=10_000_000)
+    stock.iloc[7:, :4] *= 0.5
+    stock = stock.drop(stock.index[3:7])
+    other = _bars(12, price=20, volume=10_000_000)
+    cfg = _cfg(
+        tickers=("AAA", "BBB"),
+        entry_expr="close > 80",
+        hold=20,
+        max_volume_participation=0.02,
+        avg_dollar_volume_window=1,
+    )
+    run = run_backtest_audit(
+        cfg,
+        SingleFetch({"AAA": stock, "BBB": other, "SPY": other}),
+        start_date=cfg.as_of,
+        end_date=other.index[-1].date(),
+        settings=_settings(paths=1, train_days=5, test_days=4, block=2),
+    )
+    report = run.report
+    participation, freeze = report["scenarios"][2:]
+    # Only 100 shares were held. The 5% sale limit allows 500,000.
+    assert report["observed"]["return"] == 0
+    assert participation["return"] == freeze["return"] == -0.5
+    name = participation["name"]
+    assert "2.00%" in name and "5.00%" in name
+    assert "freeze" in name.lower() and "zero-volume" in name.lower()
+    target = tmp_path / "stress.html"
+    write_audit_html(run, target)
+    assert name in target.read_text()
+    out = StringIO()
+    print_audit(run, Console(file=out, width=180))
+    assert name in out.getvalue()
 
 
 @pytest.mark.parametrize("csv", [True, False])
