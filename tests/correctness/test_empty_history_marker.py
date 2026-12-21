@@ -111,7 +111,7 @@ def test_an_old_marker_that_contradicts_cached_bars_is_forgotten(tmp_path, monke
     assert out.index.max() == pd.Timestamp("2024-01-31")
 
 
-@pytest.mark.parametrize("second_reply", ["empty", "short", "sparse", "whole"])
+@pytest.mark.parametrize("second_reply", ["empty", "short", "one-missing", "whole"])
 def test_a_rescaled_yahoo_cache_is_replaced_only_by_a_whole_history(
     tmp_path, monkeypatch, second_reply
 ):
@@ -130,7 +130,7 @@ def test_a_rescaled_yahoo_cache_is_replaced_only_by_a_whole_history(
         return {
             "empty": reply.iloc[:0],
             "short": reply.iloc[-15:],
-            "sparse": reply.iloc[::3],
+            "one-missing": reply.drop(reply.index[100]),
         }[second_reply]
 
     monkeypatch.setattr(yf, "download", split_after_the_cache)

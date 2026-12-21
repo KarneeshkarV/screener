@@ -28,7 +28,6 @@ EMPTY_HISTORY_TTL_SECONDS = 24 * 60 * 60
 COVERAGE_TTL_SECONDS = 7 * 24 * 60 * 60
 
 COVERAGE_TOLERANCE = pd.Timedelta(days=3)
-REPLACEMENT_MIN_BAR_RATIO = 0.9
 COVERAGE_VERSION = 2
 
 
@@ -270,12 +269,8 @@ def reply_covers(reply: pd.DataFrame, known: pd.DataFrame) -> bool:
 
 
 def reply_replaces(reply: pd.DataFrame, known: pd.DataFrame | None) -> bool:
-    """Whether a vendor reply is complete enough to overwrite the cached bars."""
-    if known is None or known.empty:
-        return True
-    return reply_covers(reply, known) and len(reply) >= REPLACEMENT_MIN_BAR_RATIO * len(
-        known
-    )
+    """Whether a vendor reply holds every cached session, so it may overwrite them."""
+    return known is None or bool(known.index.isin(reply.index).all())
 
 
 def coverage_path(ticker: str, cache_dir: Path = CACHE_DIR) -> Path:
