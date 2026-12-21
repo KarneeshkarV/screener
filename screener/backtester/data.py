@@ -38,6 +38,9 @@ from screener.backtester.price_cache import (
     clear_empty_history as _clear_empty_history,
 )
 from screener.backtester.price_cache import (
+    drop_contradicted_markers as _drop_contradicted_markers,
+)
+from screener.backtester.price_cache import (
     has_empty_history as _has_empty_history,
 )
 from screener.backtester.price_cache import (
@@ -69,6 +72,12 @@ from screener.backtester.price_cache import (
 )
 from screener.backtester.price_cache import (
     save_cached_frame as _save_cache,
+)
+from screener.backtester.price_cache import (
+    reply_covers as _reply_covers,
+)
+from screener.backtester.price_cache import (
+    reply_replaces as _reply_replaces,
 )
 from screener.backtester.price_frames import (
     CORPORATE_ACTION_COLUMNS as CORPORATE_ACTION_COLUMNS,
@@ -331,6 +340,24 @@ def _yfinance_rate_limit_log() -> Iterator[_YfinanceRateLimitLog]:
         logger.setLevel(level)
 
 
+def _warn_incomplete_replies(provider: str, tickers: Iterable[str]) -> None:
+    names = sorted(tickers)
+    if not names:
+        return
+    from screener.logging_config import get_logger
+
+    get_logger(__name__).warning(
+        "price_reply_incomplete",
+        provider=provider,
+        count=len(names),
+        tickers=names[:20],
+        reason=(
+            "the reply omits bars that the cache already holds; the cached "
+            "bars are kept and the next run asks again"
+        ),
+    )
+
+
 def _yahoo_window(
     ticker: str, frame: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp
 ) -> pd.DataFrame:
@@ -452,13 +479,19 @@ class YFinancePriceFetcher:
         results, rescaled = self._fetch_pass(tickers, start, end, frozenset())
         if rescaled:
             refetched, _ = self._fetch_pass(sorted(rescaled), start, end, rescaled)
-            results.update(refetched)
+            # A refresh already holds the vendor's current bars for this window;
+            # its second pass only repairs the cached history around them.
+            for ticker, frame in refetched.items():
+                results.setdefault(ticker, frame)
         if self.interval == "1d":
-            from screener.backtester.nse_prices import apply_nse_exchange_prices
-
-            apply_nse_exchange_prices(
-                results, self.cache_dir.parent / "india_pit" / "bhav.parquet"
+            from screener.backtester.nse_prices import (
+                apply_nse_exchange_prices,
+                drop_false_nse_sessions,
             )
+
+            archive = self.cache_dir.parent / "india_pit" / "bhav.parquet"
+            drop_false_nse_sessions(results, archive)
+            apply_nse_exchange_prices(results, archive)
         return results
 
     def _fetch_pass(
@@ -475,6 +508,7 @@ class YFinancePriceFetcher:
         window_by_cause: dict[str, tuple[pd.Timestamp, pd.Timestamp]] = {}
         window_by_ticker: dict[str, tuple[pd.Timestamp, pd.Timestamp]] = {}
         tail_refresh_tickers: set[str] = set()
+        replace_whole = set(force_full)
 
         def want(
             cause: str, ticker: str, first: pd.Timestamp, last: pd.Timestamp
@@ -499,6 +533,7 @@ class YFinancePriceFetcher:
             stored = stored_by_ticker[ticker]
             if stored is not None and not stored.empty:
                 cached_by_ticker[ticker] = stored
+                _drop_contradicted_markers(cache_key, stored, self.cache_dir)
             distrust_cache = self.refresh or ticker in force_full
             if (
                 not distrust_cache
@@ -518,8 +553,7 @@ class YFinancePriceFetcher:
                         ),
                     )
                     distrust_cache = True
-                    stored = None
-                    cached_by_ticker.pop(ticker, None)
+                    replace_whole.add(ticker)
                     _clear_coverage(cache_key, self.cache_dir)
                 else:
                     _record_scale_verified(cache_key, self.cache_dir)
@@ -556,6 +590,12 @@ class YFinancePriceFetcher:
 
             fetch_start, fetch_end = start_ts, end_ts
             cause = "full"
+            if ticker in replace_whole and stored is not None and not stored.empty:
+                # A replacement must also hold the cached bars outside this
+                # request, or they are lost.
+                cause = "replace"
+                fetch_start = min(fetch_start, stored.index.min())
+                fetch_end = max(fetch_end, stored.index.max())
             if not distrust_cache and cached is not None and not cached.empty:
                 min_cached = cached.index.min()
                 max_cached = cached.index.max()
@@ -587,11 +627,14 @@ class YFinancePriceFetcher:
         yf = _optional.load("yfinance")
 
         jobs: list[tuple[pd.Timestamp, pd.Timestamp, list[str]]] = []
+        servable_from: dict[str, pd.Timestamp] = {}
         for cause, group in missing.items():
             fetch_start, fetch_end = window_by_cause[cause]
             windows = [(fetch_start, fetch_end)]
             if self.interval != "1d":
                 windows = self._intraday_chunks(fetch_start, fetch_end)
+                if windows:
+                    servable_from.update(dict.fromkeys(group, windows[0][0]))
             for window_start, window_end in windows:
                 for i in range(0, len(group), self.batch_size):
                     jobs.append(
@@ -750,15 +793,24 @@ class YFinancePriceFetcher:
                 for i, flag in enumerate(flags)
             ):
                 download_ok[ticker] = False
-        for ticker in missing.get("full", ()):
+        known_by_ticker: dict[str, pd.DataFrame] = {}
+        incomplete: set[str] = set()
+        for ticker, (window_first, window_last) in window_by_ticker.items():
             stored_frame = cached_by_ticker.get(ticker)
-            answer = downloaded_by_ticker.get(ticker)
-            if (
-                stored_frame is not None
-                and (answer is None or answer.empty)
-                and not _range_slice(stored_frame, *window_by_ticker[ticker]).empty
-            ):
-                download_ok[ticker] = False
+            if stored_frame is None:
+                continue
+            known = _range_slice(
+                stored_frame,
+                max(window_first, servable_from.get(ticker, window_first)),
+                window_last,
+            )
+            known_by_ticker[ticker] = known
+            reply = downloaded_by_ticker.get(ticker, _empty_ohlcv_frame())
+            if not _reply_covers(reply, known):
+                incomplete.add(ticker)
+                if reply.empty:
+                    download_ok[ticker] = False
+        _warn_incomplete_replies("yfinance", incomplete)
         leftover: list[tuple[str, pd.DataFrame]] = []
         rescaled: set[str] = set()
         for ticker in dict.fromkeys(t for group in missing.values() for t in group):
@@ -767,7 +819,7 @@ class YFinancePriceFetcher:
             if ticker not in tail_refresh_tickers:
                 if not norm.empty:
                     _clear_empty_history(cache_key, self.cache_dir)
-                    if download_ok.get(ticker, False):
+                    if download_ok.get(ticker, False) and ticker not in incomplete:
                         requested_first, requested_last = window_by_ticker[ticker]
                         _record_coverage(
                             cache_key,
@@ -781,25 +833,14 @@ class YFinancePriceFetcher:
                     _record_empty_history(
                         cache_key, *window_by_ticker[ticker], self.cache_dir
                     )
-                    stored_frame = cached_by_ticker.get(ticker)
-                    if stored_frame is not None and not stored_frame.empty:
-                        requested_first, requested_last = window_by_ticker[ticker]
-                        _record_coverage(
-                            cache_key,
-                            requested_first,
-                            _vendor_requested_last(ticker, requested_last),
-                            stored_frame.index.min(),
-                            stored_frame.index.max(),
-                            self.cache_dir,
-                        )
             stored = cached_by_ticker.get(ticker)
             norm = drop_incomplete_sessions(norm, ticker, interval=self.interval)
-            if ticker not in force_full and (
+            replaceable = True
+            if ticker not in replace_whole and (
                 _overlap_rescaled(stored, norm, self.interval)
                 or _overlap_rebased(stored, norm, self.interval)
                 or cache_merge_needs_full_download(stored, norm)
             ):
-                retry = not self.refresh
                 from screener.logging_config import get_logger
 
                 get_logger(__name__).warning(
@@ -812,16 +853,24 @@ class YFinancePriceFetcher:
                         "the ticker re-downloaded"
                     ),
                 )
-                if retry:
-                    rescaled.add(ticker)
-                stored = None
                 _clear_coverage(cache_key, self.cache_dir)
-            if ticker in force_full and not norm.empty:
+                replaceable = self.refresh and _reply_replaces(norm, stored)
+                if not replaceable:
+                    rescaled.add(ticker)
+                    if not self.refresh:
+                        continue
                 stored = None
+            if ticker in replace_whole and stored is not None:
+                replaceable = _reply_replaces(norm, known_by_ticker[ticker])
+                if replaceable or ticker not in force_full:
+                    stored = None
+                elif not norm.empty:
+                    norm = _empty_ohlcv_frame()
             merged = _merge_cached(stored, norm, self.interval)
             if (
                 self.strict
                 and self.refresh
+                and not force_full
                 and norm.empty
                 and stored is not None
                 and not stored.empty
@@ -829,6 +878,7 @@ class YFinancePriceFetcher:
                 leftover.append((ticker, stored))
             if (
                 not merged.empty
+                and replaceable
                 and download_ok.get(ticker, False)
                 and (not norm.empty or ticker not in tail_refresh_tickers)
             ):
@@ -978,6 +1028,7 @@ class FMPPriceFetcher:
         ticker_list = [t for t in dict.fromkeys(tickers) if t]
         if not ticker_list:
             return {}
+        incomplete: list[str] = []
 
         def fetch_ticker(
             ticker: str, force_full: bool = False
@@ -988,7 +1039,10 @@ class FMPPriceFetcher:
                 ticker,
                 interval=self.interval,
             )
+            if stored is not None and not stored.empty:
+                _drop_contradicted_markers(cache_key, stored, self.cache_dir)
             distrust_cache = self.refresh or force_full
+            fetch_end = end_ts
             cached = None if distrust_cache else stored
             covered_start, covered_end = _covered_window(
                 start_ts,
@@ -1010,11 +1064,17 @@ class FMPPriceFetcher:
                     return ticker, _range_slice(cached, start_ts, end_ts), None, False
                 fetch_start = cached.index.max() - pd.Timedelta(days=7)
                 is_tail_refresh = not missing_final
-                whole_window = False
             else:
                 fetch_start = start_ts
                 is_tail_refresh = False
-                whole_window = True
+                if (
+                    force_full
+                    and self.interval == "1d"
+                    and stored is not None
+                    and not stored.empty
+                ):
+                    fetch_start = min(start_ts, stored.index.min())
+                    fetch_end = max(end_ts, stored.index.max())
                 if not distrust_cache and _has_empty_history(
                     cache_key, start_ts, end_ts, self.cache_dir
                 ):
@@ -1036,7 +1096,7 @@ class FMPPriceFetcher:
                     path,
                     {
                         "from": fetch_start.date().isoformat(),
-                        "to": end_ts.date().isoformat(),
+                        "to": fetch_end.date().isoformat(),
                     },
                 )
 
@@ -1048,29 +1108,30 @@ class FMPPriceFetcher:
                 fallback=empty_payload,
             )
             norm = _normalize_fmp_historical(payload, self.auto_adjust, self.interval)
-            if (
-                ok
-                and whole_window
-                and norm.empty
-                and stored is not None
-                and not _range_slice(stored, fetch_start, end_ts).empty
-            ):
-                ok = False
+            known = (
+                _range_slice(stored, fetch_start, fetch_end)
+                if stored is not None
+                else _empty_ohlcv_frame()
+            )
+            complete = _reply_covers(norm, known)
+            if not complete:
+                incomplete.append(ticker)
+                ok = ok and not norm.empty
             if not is_tail_refresh:
                 if not norm.empty:
                     _clear_empty_history(cache_key, self.cache_dir)
-                    if ok:
+                    if ok and complete:
                         _record_coverage(
                             cache_key,
                             fetch_start,
-                            _vendor_requested_last(ticker, end_ts),
+                            _vendor_requested_last(ticker, fetch_end),
                             norm.index.min(),
                             norm.index.max(),
                             self.cache_dir,
                         )
                 elif ok:
                     _record_empty_history(
-                        cache_key, fetch_start, end_ts, self.cache_dir
+                        cache_key, fetch_start, fetch_end, self.cache_dir
                     )
                     if stored is not None and not stored.empty:
                         _record_coverage(
@@ -1087,6 +1148,7 @@ class FMPPriceFetcher:
                 if (
                     self.strict
                     and self.refresh
+                    and not force_full
                     and norm.empty
                     and stored is not None
                     and not stored.empty
@@ -1098,7 +1160,9 @@ class FMPPriceFetcher:
                 or _overlap_rebased(stored, norm, self.interval)
                 or cache_merge_needs_full_download(stored, norm)
             )
-            was_rescaled = rescaled_here and not self.refresh
+            was_rescaled = rescaled_here and not (
+                self.refresh and _reply_replaces(norm, stored)
+            )
             if rescaled_here:
                 from screener.logging_config import get_logger
 
@@ -1112,13 +1176,19 @@ class FMPPriceFetcher:
                         "the ticker re-downloaded"
                     ),
                 )
-                stored = None
                 _clear_coverage(cache_key, self.cache_dir)
-            if force_full and not norm.empty:
+                if was_rescaled:
+                    return ticker, _range_slice(norm, start_ts, end_ts), None, True
                 stored = None
+            replaceable = not force_full or _reply_replaces(norm, known)
+            if force_full:
+                if replaceable:
+                    stored = None
+                else:
+                    norm = _empty_ohlcv_frame()
             merged = _merge_cached(stored, norm, self.interval)
             if not merged.empty:
-                if not norm.empty or (ok and not is_tail_refresh):
+                if replaceable and (not norm.empty or (ok and not is_tail_refresh)):
                     _save_cache(cache_key, merged, self.cache_dir)
                 return (
                     ticker,
@@ -1146,13 +1216,15 @@ class FMPPriceFetcher:
                 )
 
         fetched = run(ticker_list, False)
+        _warn_incomplete_replies("fmp", incomplete)
         rescaled = [
             ticker for ticker, _frame, _cache, was_rescaled in fetched if was_rescaled
         ]
         if rescaled:
             by_ticker = {ticker: row for row in fetched for ticker in (row[0],)}
             for row in run(sorted(rescaled), True):
-                by_ticker[row[0]] = row
+                if not self.refresh:
+                    by_ticker[row[0]] = row
             fetched = [by_ticker[ticker] for ticker in ticker_list]
         leftover = [
             (ticker, cache)
@@ -1161,7 +1233,25 @@ class FMPPriceFetcher:
         ]
         if leftover:
             raise _strict_refresh_stale_data_error(leftover, as_of=end_ts)
-        return {ticker: frame for ticker, frame, _cache, _rescaled in fetched}
+        results = {ticker: frame for ticker, frame, _cache, _rescaled in fetched}
+        if self.interval == "1d":
+            from screener.backtester.nse_prices import drop_false_nse_sessions
+
+            drop_false_nse_sessions(
+                results, self.cache_dir.parent / "india_pit" / "bhav.parquet"
+            )
+        return results
+
+
+PRICE_SOURCE_KEY = "price_source"
+
+
+def _label_source(frame: pd.DataFrame, source: str) -> pd.DataFrame:
+    """Name the source of bars that the primary provider did not supply."""
+    labelled = frame.copy(deep=False)
+    inner = frame.attrs.get(PRICE_SOURCE_KEY)
+    labelled.attrs[PRICE_SOURCE_KEY] = f"{source} via {inner}" if inner else source
+    return labelled
 
 
 class ExchangeFallbackPriceFetcher:
@@ -1201,7 +1291,7 @@ class ExchangeFallbackPriceFetcher:
         for ns_symbol, bo_symbol in retry.items():
             frame = bse_results.get(bo_symbol)
             if frame is not None and not frame.empty:
-                merged[ns_symbol] = frame
+                merged[ns_symbol] = _label_source(frame, "BSE")
                 swapped.append(ns_symbol)
         if swapped:
             from screener.logging_config import get_logger
@@ -1259,7 +1349,7 @@ class FallbackPriceFetcher:
         for ticker in missing:
             frame = fallback_results.get(ticker)
             if frame is not None and not frame.empty:
-                results[ticker] = frame
+                results[ticker] = _label_source(frame, "FMP")
             else:
                 results.setdefault(ticker, pd.DataFrame(columns=OHLCV_COLUMNS))
         if stale_error is not None:
