@@ -29,7 +29,6 @@ COVERAGE_TTL_SECONDS = 7 * 24 * 60 * 60
 
 COVERAGE_TOLERANCE = pd.Timedelta(days=3)
 REPLACEMENT_MIN_BAR_RATIO = 0.9
-# Version 1 bounds could come from a truncated reply, so they are not trusted.
 COVERAGE_VERSION = 2
 
 

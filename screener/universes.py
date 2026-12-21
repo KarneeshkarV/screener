@@ -437,10 +437,8 @@ def _fetch_sp500(*, use_cache: bool = True) -> tuple[list[str], str]:
     return symbols, _SP500_SOURCE
 
 
-# One missed quarterly sample may stand on the one before it; two may not.
-_SP500_MAX_CARRY = timedelta(days=100)
-# Wikipedia asks for waits that total minutes. A stated gap is better.
-_WIKIPEDIA_RETRY = RetryConfig(wait_on_rate_limit=False)
+_SP500_ONE_MISSED_SAMPLE = timedelta(days=100)
+_RETRY_EXCEPT_RATE_LIMITS = RetryConfig(wait_on_rate_limit=False)
 
 
 def _checked_get(url: str, **kwargs: Any) -> Any:
@@ -493,7 +491,7 @@ def _sp500_revision_id_at(as_of: date, *, use_cache: bool = True) -> int | None:
             timeout=30,
         ),
         fallback=None,
-        retry=_WIKIPEDIA_RETRY,
+        retry=_RETRY_EXCEPT_RATE_LIMITS,
     )
     if resp is None:
         return None
@@ -544,7 +542,7 @@ def _sp500_revision_members(revid: int, *, use_cache: bool = True) -> list[str] 
             timeout=30,
         ),
         fallback=None,
-        retry=_WIKIPEDIA_RETRY,
+        retry=_RETRY_EXCEPT_RATE_LIMITS,
     )
     if resp is None:
         return None
@@ -594,14 +592,13 @@ def _fetch_sp500_pit(as_of: date, *, use_cache: bool = True) -> _Sp500Pit:
 
 
 def _cached_sp500_members_before(sample: date) -> tuple[date, tuple[str, ...]] | None:
-    """The newest cached revision that a missing ``sample`` may stand on."""
     prefix = "sp500_revision_id_"
     days = sorted(
         date.fromisoformat(path.stem.removeprefix(prefix))
         for path in CACHE_DIR.glob(f"{prefix}*.json")
     )
     for day in reversed(days):
-        if not sample - _SP500_MAX_CARRY <= day < sample:
+        if not sample - _SP500_ONE_MISSED_SAMPLE <= day < sample:
             continue
         snapshot = _fetch_sp500_revision_snapshot(day)
         if snapshot is not None:
@@ -635,12 +632,12 @@ def _sp500_membership_history(
             else:
                 if observed is None and use_cache:
                     observed = _cached_sp500_members_before(sample)
-                if observed is None or sample - observed[0] > _SP500_MAX_CARRY:
+                if observed is None or sample - observed[0] > _SP500_ONE_MISSED_SAMPLE:
                     LOG.warning(
                         "S&P 500 revision history has no membership within %d days "
                         "before %s; point-in-time membership is unavailable. If "
                         "Wikipedia was rate limited, run again later",
-                        _SP500_MAX_CARRY.days,
+                        _SP500_ONE_MISSED_SAMPLE.days,
                         sample.isoformat(),
                     )
                     return (), ()

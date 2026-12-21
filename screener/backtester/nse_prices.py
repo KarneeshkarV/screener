@@ -34,14 +34,22 @@ def drop_false_nse_sessions(panel: dict[str, pd.DataFrame], archive: Path) -> No
         outside = (
             (days >= sessions.min()) & (days <= sessions.max()) & ~days.isin(sessions)
         )
-        # The archive download can miss a weekday, so a traded weekday stays.
-        false = outside & (bars["volume"].eq(0) | (days.dayofweek >= 5))
-        if false.any():
-            panel[ticker] = bars[~false]
+        untraded_or_weekend = bars["volume"].eq(0) | (days.dayofweek >= 5)
+        false_session = outside & untraded_or_weekend
+        if false_session.any():
+            panel[ticker] = bars[~false_session]
+
+
+def _prefer_requested_symbol(
+    prices: pd.DataFrame, owner: dict[str, str]
+) -> pd.DataFrame:
+    prices["entity"] = prices["symbol"].map(owner)
+    prices["linked"] = prices["symbol"] != prices["entity"]
+    first = prices.groupby(["entity", "date"])["linked"].transform("min")
+    return prices[prices["linked"] == first].drop(columns=["symbol", "linked"])
 
 
 def _entity_symbols(symbols: set[str], archive: Path) -> dict[str, str]:
-    """Map every NSE symbol the requested securities traded under to the request."""
     owner = {symbol: symbol for symbol in symbols}
     path = archive.with_name("entity_map.csv")
     if not path.is_file():
@@ -68,8 +76,6 @@ def apply_nse_exchange_prices(panel: dict[str, pd.DataFrame], archive: Path) -> 
     if not names or not archive.is_file():
         return
     owner = _entity_symbols(set(names.values()), archive)
-    # One filtered read for the entire batch. A BSE fallback has a .BO ticker
-    # and never takes an NSE price.
     prices = pd.read_parquet(
         archive,
         columns=["symbol", "date", "open", "high", "low", "close", "volume"],
@@ -80,11 +86,7 @@ def apply_nse_exchange_prices(panel: dict[str, pd.DataFrame], archive: Path) -> 
             ("date", "<=", max(panel[t].index.max() for t in names)),
         ],
     )
-    prices["entity"] = prices["symbol"].map(owner)
-    # The requested symbol wins a day on which a linked symbol also traded.
-    prices["linked"] = prices["symbol"] != prices["entity"]
-    first = prices.groupby(["entity", "date"])["linked"].transform("min")
-    prices = prices[prices["linked"] == first].drop(columns=["symbol", "linked"])
+    prices = _prefer_requested_symbol(prices, owner)
     by_symbol = dict(tuple(prices.groupby("entity", sort=False)))
     short: list[str] = []
     for ticker, symbol in names.items():
@@ -114,7 +116,6 @@ def _with_exchange_prints(bars: pd.DataFrame, exchange: pd.DataFrame) -> pd.Data
         return bars
     updates: dict[str, np.ndarray] = {}
     # Bonuses and demergers need not appear in Yahoo's split events.
-    # Put all four exchange prints on the same scale as the signal close.
     with np.errstate(divide="ignore", invalid="ignore"):
         scale = prints["close"] / close
     repeated = (
@@ -143,7 +144,6 @@ def _with_exchange_prints(bars: pd.DataFrame, exchange: pd.DataFrame) -> pd.Data
 def _scale_of_repeated_bars(
     bars: pd.DataFrame, scale: np.ndarray, valid: np.ndarray, repeated: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Take the scale of a repeated bar from the nearest sound bar."""
     known = pd.Series(np.where(valid & ~repeated, scale, np.nan))
     ex_date = np.zeros(len(bars), dtype=bool)
     for column in ("dividend", "stock_splits"):

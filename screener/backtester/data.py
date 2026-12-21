@@ -479,8 +479,6 @@ class YFinancePriceFetcher:
         results, rescaled = self._fetch_pass(tickers, start, end, frozenset())
         if rescaled:
             refetched, _ = self._fetch_pass(sorted(rescaled), start, end, rescaled)
-            # A refresh already holds the vendor's current bars for this window;
-            # its second pass only repairs the cached history around them.
             for ticker, frame in refetched.items():
                 results.setdefault(ticker, frame)
         if self.interval == "1d":
@@ -591,8 +589,6 @@ class YFinancePriceFetcher:
             fetch_start, fetch_end = start_ts, end_ts
             cause = "full"
             if ticker in replace_whole and stored is not None and not stored.empty:
-                # A replacement must also hold the cached bars outside this
-                # request, or they are lost.
                 cause = "replace"
                 fetch_start = min(fetch_start, stored.index.min())
                 fetch_end = max(fetch_end, stored.index.max())
@@ -1247,7 +1243,6 @@ PRICE_SOURCE_KEY = "price_source"
 
 
 def _label_source(frame: pd.DataFrame, source: str) -> pd.DataFrame:
-    """Name the source of bars that the primary provider did not supply."""
     labelled = frame.copy(deep=False)
     inner = frame.attrs.get(PRICE_SOURCE_KEY)
     labelled.attrs[PRICE_SOURCE_KEY] = f"{source} via {inner}" if inner else source

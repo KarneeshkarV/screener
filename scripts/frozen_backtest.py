@@ -37,6 +37,7 @@ AREAS = (
 )
 MANIFEST = "manifest.json"
 DEAD_PROXY = "http://127.0.0.1:9"
+KEY_THAT_OVERRIDES_DOTENV = "offline"
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -102,23 +103,23 @@ def freeze(snapshot: Path, holdout_after: date) -> None:
     click.echo(f"froze {len(manifest['sha256'])} files in {snapshot}")
 
 
+def _restore_cache_ages(cache: Path, manifest: dict) -> None:
+    elapsed = time.time() - manifest["frozen_at"]
+    for name, mtime in manifest["mtime"].items():
+        os.utime(cache / name, (mtime + elapsed, mtime + elapsed))
+
+
 def _run_offline(home: Path, manifest: dict, arguments: tuple[str, ...]) -> str:
-    """Run the CLI on a hard-linked copy of the inputs, with no network."""
     with tempfile.TemporaryDirectory(dir=home.parent) as scratch:
         run_home = Path(scratch)
         shutil.copytree(home, run_home, copy_function=os.link, dirs_exist_ok=True)
-        # Cache ages must be the ages at the freeze, or entries expire with time.
-        elapsed = time.time() - manifest["frozen_at"]
-        for name, mtime in manifest["mtime"].items():
-            os.utime(run_home / ".screener" / name, (mtime + elapsed, mtime + elapsed))
+        _restore_cache_ages(run_home / ".screener", manifest)
         proxies = dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"), DEAD_PROXY)
         proxies |= {name.lower(): value for name, value in proxies.items()}
         settings = {
             k: v for k, v in os.environ.items() if not k.startswith("SCREENER_")
         }
-        # The key only decides whether the frozen FMP bars are read, and a .env
-        # file in the current directory could otherwise change the result.
-        settings["FMP_API_KEY"] = "offline"
+        settings["FMP_API_KEY"] = KEY_THAT_OVERRIDES_DOTENV
         completed = subprocess.run(
             [str(Path(sys.executable).with_name("screener")), *arguments, "--csv"],
             env={**settings, **proxies, "HOME": str(run_home), "NO_PROXY": ""},

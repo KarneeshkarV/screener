@@ -156,10 +156,10 @@ def _adjusted_bars(index, close, volume, **columns):
     )
 
 
-@pytest.mark.parametrize("ex_date", [False, True])
+@pytest.mark.parametrize(
+    "ex_date", [False, True], ids=["before-split", "on-split-date"]
+)
 def test_a_repeated_zero_volume_bar_takes_the_exchange_print(tmp_path, ex_date):
-    # The vendor halves prices before the 2:1 split. On an ex-date the repeated
-    # bar already belongs to the scale of the bars after it.
     days = ["2025-03-17", "2025-03-18", "2025-03-19"]
     middle, adjusted = (55.0, 55.0) if ex_date else (110.0, 55.0)
     archive = _archive(
@@ -214,7 +214,6 @@ def test_vendor_bars_on_exchange_holidays_are_dropped(tmp_path):
         tmp_path / "bhav.parquet",
         [("2026-01-14", "AAA", 1.0, 1), ("2026-01-19", "AAA", 1.0, 1)],
     )
-    # Wed, Thu holiday, Fri missing from the archive, Sun, Mon, after the archive.
     days = [f"2026-01-{day}" for day in (14, 15, 16, 18, 19, 20)]
     volume = [5, 0, 5, 5, 0, 0]
     kept = {"AAA.NS": [14, 16, 19, 20], "AAA.BO": [14, 16, 19, 20]}
