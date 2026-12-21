@@ -62,6 +62,13 @@ The ratio `raw_close / close` converts adjusted prices to rupees per exchange sh
 Divide ledger shares by this ratio on the fill date to check the whole-share count.
 Use the ratio on the partial sale date, not the entry date.
 
+A security that changed its NSE symbol takes the prints of its older symbols through `entity_map.csv` in the same directory.
+A zero-volume Yahoo bar on a day when NSE traded repeats the previous close, so the whole bar, including its volume, comes from NSE.
+This is the only case in which the exchange print changes the close.
+Daily vendor bars on a day when NSE was closed are removed if they have no volume or fall on a weekend.
+All of these repairs stop at the last session in the archive, so refresh it with `scripts/india_pit_bhavcopy.py` before you use later dates.
+A run names the symbols that it prices from a fallback source (FMP or BSE) instead of the primary provider.
+
 Without a matching exchange print, Indian Yahoo data uses the split events available before the fetched history is clipped to the test window.
 The fallback can miss bonuses, demergers or events outside a cached history.
 For reproducible comparisons, keep the exchange archive and provider cache with the run inputs.
