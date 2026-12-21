@@ -147,6 +147,13 @@ class BacktestRun:
     replay_note: str | None = None
 
 
+MISSING_MEMBERSHIP = (
+    "This universe served no point-in-time membership, so the result carries "
+    "survivorship bias and its annual and risk metrics are withheld. Use a universe "
+    "with membership history, or pass --no-point-in-time to accept the bias."
+)
+
+
 def _build_config(
     request: BacktestRequest,
     *,
@@ -457,6 +464,15 @@ def _resolve_rolling(request: BacktestRequest) -> BacktestRun:
             else f"{universe_note}; {downgrade_note}"
         )
 
+    membership_issue = None
+    if (
+        request.point_in_time
+        and not request.tickers
+        and not request.universe_file
+        and not membership_windows
+        and dynamic_universe_size is None
+    ):
+        membership_issue = MISSING_MEMBERSHIP
     slippage_model = build_slippage_model(
         request.slippage_model,
         request.slippage_bps,
@@ -479,6 +495,7 @@ def _resolve_rolling(request: BacktestRequest) -> BacktestRun:
         partial_exits=parse_partial_exits(request.partial_exit_args),
         membership_added=membership_added,
         membership_windows=membership_windows,
+        membership_issue=membership_issue,
         dynamic_universe_size=dynamic_universe_size,
         dynamic_universe_lookback=dynamic_universe_lookback,
         dynamic_universe_rebalance=dynamic_universe_rebalance,

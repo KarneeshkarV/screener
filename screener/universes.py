@@ -7,7 +7,7 @@ import tomllib
 import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Any, NamedTuple, cast
@@ -18,7 +18,7 @@ import yaml  # type: ignore[import-untyped]
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from screener.cache import CACHE_AREA_DEFAULTS, is_fresh, write_text
-from screener.resilience import call_with_resilience
+from screener.resilience import RetryConfig, call_with_resilience
 
 LOG = logging.getLogger(__name__)
 
@@ -437,6 +437,12 @@ def _fetch_sp500(*, use_cache: bool = True) -> tuple[list[str], str]:
     return symbols, _SP500_SOURCE
 
 
+# One missed quarterly sample may stand on the one before it; two may not.
+_SP500_MAX_CARRY = timedelta(days=100)
+# Wikipedia asks for waits that total minutes. A stated gap is better.
+_WIKIPEDIA_RETRY = RetryConfig(wait_on_rate_limit=False)
+
+
 def _checked_get(url: str, **kwargs: Any) -> Any:
     resp = requests.get(url, **kwargs)
     resp.raise_for_status()
@@ -487,6 +493,7 @@ def _sp500_revision_id_at(as_of: date, *, use_cache: bool = True) -> int | None:
             timeout=30,
         ),
         fallback=None,
+        retry=_WIKIPEDIA_RETRY,
     )
     if resp is None:
         return None
@@ -537,6 +544,7 @@ def _sp500_revision_members(revid: int, *, use_cache: bool = True) -> list[str] 
             timeout=30,
         ),
         fallback=None,
+        retry=_WIKIPEDIA_RETRY,
     )
     if resp is None:
         return None
@@ -585,9 +593,25 @@ def _fetch_sp500_pit(as_of: date, *, use_cache: bool = True) -> _Sp500Pit:
     return _Sp500Pit(symbols, source, False, None)
 
 
-def load_sp500_membership_windows(
+def _cached_sp500_members_before(sample: date) -> tuple[date, tuple[str, ...]] | None:
+    """The newest cached revision that a missing ``sample`` may stand on."""
+    prefix = "sp500_revision_id_"
+    days = sorted(
+        date.fromisoformat(path.stem.removeprefix(prefix))
+        for path in CACHE_DIR.glob(f"{prefix}*.json")
+    )
+    for day in reversed(days):
+        if not sample - _SP500_MAX_CARRY <= day < sample:
+            continue
+        snapshot = _fetch_sp500_revision_snapshot(day)
+        if snapshot is not None:
+            return day, tuple(snapshot[1])
+    return None
+
+
+def _sp500_membership_history(
     *, start: date, end: date, use_cache: bool = True
-) -> tuple[tuple[str, date, date | None], ...]:
+) -> tuple[tuple[tuple[str, date, date | None], ...], tuple[str, ...]]:
     if end < start:
         raise ValueError("membership window end precedes start")
     sample_dates = [
@@ -599,31 +623,46 @@ def load_sp500_membership_windows(
     if sample_dates[-1] < end:
         sample_dates.append(end)
     snapshots: list[tuple[date, tuple[str, ...]]] = []
-    missing: list[date] = []
+    observed: tuple[date, tuple[str, ...]] | None = None
+    carried: list[str] = []
     for sample in sample_dates:
         if sample >= date.today():
-            members = tuple(_fetch_sp500(use_cache=use_cache)[0])
+            observed = sample, tuple(_fetch_sp500(use_cache=use_cache)[0])
         else:
             snapshot = _fetch_sp500_revision_snapshot(sample, use_cache=use_cache)
-            if snapshot is None:
-                missing.append(sample)
-                continue
-            members = tuple(snapshot[1])
-        if snapshots and snapshots[-1][1] == members:
+            if snapshot is not None:
+                observed = sample, tuple(snapshot[1])
+            else:
+                if observed is None and use_cache:
+                    observed = _cached_sp500_members_before(sample)
+                if observed is None or sample - observed[0] > _SP500_MAX_CARRY:
+                    LOG.warning(
+                        "S&P 500 revision history has no membership within %d days "
+                        "before %s; point-in-time membership is unavailable. If "
+                        "Wikipedia was rate limited, run again later",
+                        _SP500_MAX_CARRY.days,
+                        sample.isoformat(),
+                    )
+                    return (), ()
+                carried.append(f"{sample.isoformat()} from {observed[0].isoformat()}")
+        if snapshots and snapshots[-1][1] == observed[1]:
             continue
-        snapshots.append((sample, members))
-    if missing and snapshots:
-        LOG.warning(
-            "S&P 500 revision history unreadable for %d of %d sample(s) (%s); "
-            "treating point-in-time membership as unavailable",
-            len(missing),
-            len(sample_dates),
-            ", ".join(day.isoformat() for day in missing),
+        snapshots.append((sample, observed[1]))
+    warnings: tuple[str, ...] = ()
+    if carried:
+        warnings = (
+            f"S&P 500 membership carried forward for {len(carried)} of "
+            f"{len(sample_dates)} sample(s) that Wikipedia did not serve: "
+            + ", ".join(carried),
         )
-        return ()
-    if not snapshots:
-        return ()
-    return _windows_from_snapshots(snapshots)
+        LOG.warning("%s", warnings[0])
+    return _windows_from_snapshots(snapshots), warnings
+
+
+def load_sp500_membership_windows(
+    *, start: date, end: date, use_cache: bool = True
+) -> tuple[tuple[str, date, date | None], ...]:
+    return _sp500_membership_history(start=start, end=end, use_cache=use_cache)[0]
 
 
 NSE_REQUEST_HEADERS = {
@@ -1100,7 +1139,7 @@ def load_universe_selection(
                 f"universe {key!r} belongs to market {definition.market!r}, not {market!r}"
             )
         if key == "sp500" and point_in_time and start is not None:
-            windows = load_sp500_membership_windows(
+            windows, carried = _sp500_membership_history(
                 start=start, end=as_of, use_cache=use_cache
             )
             if windows:
@@ -1109,8 +1148,11 @@ def load_universe_selection(
                     market=definition.market,
                     benchmark=definition.benchmark,
                     symbols=tuple(dict.fromkeys(symbol for symbol, _, _ in windows)),
-                    source=f"{_SP500_SOURCE} (revision snapshots)",
+                    source="; ".join(
+                        (f"{_SP500_SOURCE} (revision snapshots)", *carried)
+                    ),
                     membership_windows=windows,
+                    warnings=carried,
                 )
         loaded = load_current_universe(key, as_of=as_of, use_cache=use_cache)
         return UniverseSelection(

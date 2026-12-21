@@ -37,6 +37,7 @@ class RetryConfig(BaseModel):
     base_delay: float = Field(default=0.5, ge=0.0)
     max_delay: float = Field(default=8.0, ge=0.0)
     jitter: float = Field(default=0.2, ge=0.0)
+    wait_on_rate_limit: bool = True
 
     model_config = ConfigDict(frozen=True)
 
@@ -195,8 +196,10 @@ def call_with_resilience(
         except Exception as exc:
             last_exc = exc
             is_429 = _is_http_429(exc)
-            if not is_429:
+            if not is_429 or not config.wait_on_rate_limit:
                 saw_breaker_failure = True
+            if is_429 and not config.wait_on_rate_limit:
+                break
             if attempt < config.attempts - 1:
                 delay = _retry_after(exc) if is_429 else None
                 sleep(delay if delay is not None else _sleep_time(config, attempt))
@@ -210,7 +213,7 @@ def call_with_resilience(
         "%s failed for %s after %d attempt(s): %s",
         provider,
         operation,
-        max(1, config.attempts),
+        attempt + 1,
         redact_secrets(str(last_exc)),
     )
     return fallback

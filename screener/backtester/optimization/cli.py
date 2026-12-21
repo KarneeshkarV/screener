@@ -944,9 +944,9 @@ def _resolve_universe_tickers(
     default=True,
     show_default=True,
     help=(
-        "Gate --universe candidates on point-in-time membership. On by default "
-        "and downgraded with a warning when no membership history is available; "
-        "pass it explicitly to make that an error instead."
+        "Gate --universe candidates on point-in-time membership. A universe "
+        "with no membership history is an error; --no-point-in-time accepts "
+        "today's members and their survivorship bias."
     ),
 )
 @click.option(
@@ -1053,16 +1053,11 @@ def research_report(
     top_values = parameter_grid.get("top")
     top0 = int(top_values[0]) if top_values else int(kwargs["top"])
 
-    point_in_time_was_explicit = (
-        click.get_current_context().get_parameter_source("point_in_time")
-        is not click.core.ParameterSource.DEFAULT
-    )
     membership_windows: tuple[tuple[str, date, date | None], ...] = ()
-    membership_added: tuple[tuple[str, date], ...] = ()
     universe_warnings: tuple[str, ...] = ()
     tickers_csv, universe_file = kwargs["tickers"], kwargs["universe_file"]
     if universe and not tickers_csv and not universe_file:
-        from screener.universes import load_sp500_membership, load_universe_selection
+        from screener.universes import load_universe_selection
 
         try:
             selection = load_universe_selection(
@@ -1109,34 +1104,11 @@ def research_report(
                 "Point-in-time membership is off; using a static universe with survivorship bias.",
             )
         elif not membership_windows:
-            if point_in_time_was_explicit:
-                raise click.UsageError(
-                    f"--point-in-time is unavailable: universe {universe!r} served "
-                    "no membership history for this window."
-                )
-            if universe == "sp500":
-                try:
-                    added_by_symbol = load_sp500_membership(as_of=end_date)
-                except (OSError, ValueError, RuntimeError) as exc:
-                    added_by_symbol = {}
-                    universe_warnings += (
-                        f"'date added' membership is unavailable ({exc}).",
-                    )
-                membership_added = tuple(
-                    (symbol, added)
-                    for symbol, added in added_by_symbol.items()
-                    if added is not None and symbol in symbols
-                )
-            if membership_added:
-                universe_warnings += (
-                    "Point-in-time membership unavailable; gating entries on the "
-                    "'date added' column, so removed ex-members are not "
-                    "reconstructed (survivorship bias).",
-                )
-            else:
-                universe_warnings += (
-                    "Point-in-time membership unavailable; using a static universe with survivorship bias.",
-                )
+            raise click.UsageError(
+                f"Universe {universe!r} served no membership history for this "
+                "window. Use a universe with membership history, or pass "
+                "--no-point-in-time to accept survivorship bias."
+            )
     cfg = _base_config(
         market=kwargs["market"],
         end_date=end_date,
@@ -1165,12 +1137,7 @@ def research_report(
         execution_evidence=kwargs["execution_evidence"],
         risk_free_rate=kwargs["risk_free_rate"],
     )
-    cfg = cfg.validated_update(
-        {
-            "membership_windows": membership_windows,
-            "membership_added": membership_added,
-        }
-    )
+    cfg = cfg.validated_update({"membership_windows": membership_windows})
     cfg, fundamental_fetcher = _optimization_collaborators(
         cfg,
         parameter_grid,

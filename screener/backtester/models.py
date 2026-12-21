@@ -41,6 +41,7 @@ class BacktestConfig(BaseModel):
     universe_file: str | None = None
     membership_added: tuple[tuple[str, date], ...] = ()
     membership_windows: tuple[tuple[str, date, date | None], ...] = ()
+    membership_issue: str | None = None
     dynamic_universe_size: int | None = None
     dynamic_universe_lookback: int = Field(default=60, ge=2)
     dynamic_universe_rebalance: Literal["daily", "weekly", "monthly", "quarterly"] = (

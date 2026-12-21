@@ -7,6 +7,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pandas as pd
+import pytest
 from click.testing import CliRunner
 
 from screener import universes
@@ -358,7 +359,6 @@ def test_a_date_added_failure_degrades_instead_of_aborting(monkeypatch):
 
 def test_a_typed_point_in_time_still_fails_when_date_added_fails(monkeypatch):
     import click
-    import pytest
 
     from screener.backtester import workflow as workflow_mod
     from screener.universes import UniverseSelection
@@ -380,7 +380,6 @@ def test_a_typed_point_in_time_still_fails_when_date_added_fails(monkeypatch):
 
 def test_a_typed_point_in_time_still_fails_when_membership_history_fails(monkeypatch):
     import click
-    import pytest
 
     from screener.backtester import workflow as workflow_mod
 
@@ -393,3 +392,63 @@ def test_a_typed_point_in_time_still_fails_when_membership_history_fails(monkeyp
         workflow_mod.resolve_backtest_run(
             _request(universe="sp500", point_in_time_was_explicit=True)
         )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "gated"),
+    [
+        ({"universe": "sp500"}, True),
+        ({"universe": "nifty50", "market": "india"}, True),
+        ({"universe": "sp500", "point_in_time": False}, False),
+        ({"tickers": "AAA"}, False),
+        ({"universe": "dynamic"}, False),
+    ],
+)
+def test_missing_membership_history_is_an_issue_unless_accepted(
+    monkeypatch, overrides, gated
+):
+    from screener.backtester import workflow as workflow_mod
+    from screener.universes import UniverseSelection
+
+    monkeypatch.setattr(
+        workflow_mod,
+        "load_universe_selection",
+        lambda name, **kwargs: UniverseSelection(
+            name,
+            kwargs["market"],
+            "SPY",
+            ("AAA",),
+            "live list",
+            dynamic_size=1 if name == "dynamic" else None,
+        ),
+    )
+    monkeypatch.setattr(
+        workflow_mod,
+        "load_sp500_membership",
+        lambda **kwargs: {"AAA": date(2010, 1, 4)},
+    )
+    config = workflow_mod.resolve_backtest_run(_request(**overrides)).config
+    assert (config.membership_issue is not None) is gated
+
+
+def test_missing_membership_history_withholds_annual_and_risk_metrics(
+    stub_fetcher_factory,
+):
+    bars = _trend_bars()
+    config = _pit_cfg(tickers=("AAA",))
+
+    def run(cfg: BacktestConfig):
+        return run_rolling_backtest(
+            cfg,
+            stub_fetcher_factory({"AAA": bars, "SPY": bars}),
+            start_date=bars.index[5].date(),
+            end_date=bars.index[-1].date(),
+        )
+
+    open_result = run(config)
+    gated = run(config.model_copy(update={"membership_issue": "no membership"}))
+    assert open_result.comparison_eligible and not gated.comparison_eligible
+    assert "no membership" in gated.warnings
+    assert len(gated.trades) == len(open_result.trades) > 0
+    for key in ("cagr", "calendar_cagr", "sharpe", "max_drawdown"):
+        assert pd.notna(open_result.metrics[key]) and pd.isna(gated.metrics[key])

@@ -140,11 +140,11 @@ _RUN_OPTION_DECORATORS: tuple[OptionDecorator, ...] = (
         default=True,
         show_default=True,
         help=(
-            "Require point-in-time membership. Custom snapshot universes use full "
-            "membership windows; sp500 uses its available historical additions. "
-            "On by default, and silently inactive for universes that carry no "
-            "membership history (--tickers, --universe-file); pass it explicitly to "
-            "make those an error instead."
+            "Use point-in-time membership. By default, a named universe with no "
+            "membership history still runs, but its annual and risk metrics are "
+            "withheld; --no-point-in-time accepts the survivorship bias and shows "
+            "them. --tickers and --universe-file are fixed lists and are not "
+            "checked. Passing --point-in-time makes missing history an error."
         ),
     ),
     backtest_options(
