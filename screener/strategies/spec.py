@@ -449,6 +449,7 @@ def discover_plugins() -> None:
         rsi_ema,
         rsi_pattern,
         rsi_reversion,
+        sharpe_momentum,
         shooting_star,
         supertrend,
         supertrend_flip,
