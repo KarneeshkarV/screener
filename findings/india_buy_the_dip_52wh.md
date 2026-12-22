@@ -16,6 +16,10 @@ Research replication and rolling-engine validation of [Cofacto's study](https://
   - `uv run python -m scripts.run_india_buy_the_dip_study --out-dir reports/india_buy_the_dip_52wh`
   - `uv run python -m scripts.build_india_buy_the_dip_chart`
 
+**Status (2026-12-22)**: these results were produced before #245-#252, which changed fill causality, delisting handling and nominal NSE prices.
+They were not rerun, because the input panel is a local file that is not in the repo.
+Sections on a `momentum_12_1` combination and a 200-day EMA bond overlay were removed: no committed script or saved output produced their numbers.
+
 ## 1. Cross-Sectional 10-Decile Results (Top-960 PIT, Close-to-Close)
 
 Monthly cross-sectional Spearman Rank IC = **+0.0657** (iid `t = +4.31`, Newey-West HAC `t = +4.90`).
@@ -67,42 +71,6 @@ Registered two new strategies in [`screener/strategies/plugins/buy_the_dip_52wh.
 | **`near_52wh_top20_buf50_pit`** | PIT Bhavcopy | **+21.49%** | **₹9,67,419** | **1.16** | **−31.2%** | **1,737** | **51.5%** |
 | `near_52wh_top75_survivors` | Survivor-only | +16.37% | ₹5,85,391 | 0.95 | −37.0% | 5,842 | 49.0% |
 | `buy_the_dip_52wh_top75_survivors` | Survivor-only | −0.05% | ₹99,364 | 0.10 | −74.6% | 2,790 | 44.3% |
-
-## 4. Combining `near_52wh` with `momentum_12_1`
-
-Tested on the same survivorship-free `india_turnover750_pit` universe (Feb 2015 – Sep 2026, `top=20`, `rank_universe_size=50` hold buffer, monthly rank exit, next-open fills, `IndiaDeliveryCosts` + 10 bps/side slippage, `min_price=0`; local output `reports/india_buy_the_dip_52wh/mom121_combo_results.json`):
-
-| Strategy | Sharpe (0% rf) | Sharpe (6% rf) | CAGR | ₹1L → | Max DD | Trades |
-|---|---:|---:|---:|---:|---:|---:|
-| **`momentum_12_1` + `near_52w >= 0.80` gate** | **1.21** | **0.98** | **+31.10%** | **₹23,49,933** | −55.3% | 786 |
-| **`momentum_12_1_riskadj` + `near_52w >= 0.80` gate** | **1.20** | **0.95** | **+28.39%** | **₹18,40,924** | −49.0% | 759 |
-| `near_52wh` standalone (top20/buf50) | 1.16 | 0.85 | +21.49% | ₹9,67,419 | **−31.2%** | 1,737 |
-| 50/50 sleeve: `near_52wh` + `momentum_12_1_riskadj` (corr 0.73) | 1.16 | 0.87 | +23.51% | ₹11,71,359 | −40.9% | — |
-| `combo:momentum_12_1_riskadj=0.5,near_52wh=0.5` (top20/buf20) | 1.14 | 0.90 | +27.84% | ₹17,52,600 | −48.8% | 1,053 |
-| 50/50 sleeve: `near_52wh` + `momentum_12_1` (corr 0.71) | 1.14 | 0.86 | +23.84% | ₹12,08,080 | −48.8% | — |
-| `combo:momentum_12_1_riskadj=0.5,near_52wh=0.5` (top20/buf50) | 1.13 | 0.89 | +27.13% | ₹16,42,366 | −47.2% | 589 |
-| `combo:momentum_12_1=0.3,near_52wh=0.7` (top20/buf50) | 1.12 | 0.89 | +28.08% | ₹17,90,003 | −55.9% | 824 |
-| `combo:momentum_12_1=0.5,near_52wh=0.5` (top20/buf50) | 1.08 | 0.85 | +27.42% | ₹16,85,509 | −55.2% | 569 |
-| `momentum_12_1` + `near_52w >= 0.70` gate | 1.01 | 0.79 | +25.57% | ₹14,22,296 | −58.6% | 632 |
-| `momentum_12_1_riskadj` standalone (top20/buf50) | 1.01 | 0.78 | +24.51% | ₹12,88,281 | −50.5% | 522 |
-| `momentum_12_1` standalone (top20/buf50) | 0.98 | 0.76 | +24.97% | ₹13,44,675 | −63.0% | 495 |
-
-## 5. 200-Day EMA 50% Bond Overlay
-
-Rule: when both curves close below their 200-day EMA on day `t−1`, deploy **50% equity + 50% bonds** (6% p.a. India debt proxy, charging ~21.1 bps one-way switch cost on the 50% rotated); otherwise **100% equity**. Local output: `reports/india_buy_the_dip_52wh/ema200_bond_overlay.json`:
-
-| Variant | Sharpe (0% rf) | Sharpe (6% rf) | CAGR | Max DD | Calmar | % Time 50% Bonds | Switches |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `mom121_near80` — 100% Equity (baseline) | 1.21 | 0.98 | +31.10% | −55.3% | 0.56 | 0.0% | 0 |
-| `mom121_near80` + Both Strats `< 200 EMA` (Daily) | **1.30** | **1.05** | +30.89% | **−42.4%** | **0.73** | 17.0% | 56 |
-| `mom121_near80` + Both Strats `< 200 EMA` (Monthly) | 1.17 | 0.93 | +28.59% | −56.0% | 0.51 | 15.5% | 20 |
-| `mom121_near80` + Own Equity `< 200 EMA` (Daily) | **1.35** | **1.09** | +31.12% | **−40.3%** | **0.77** | 25.2% | 76 |
-| `mom121_near80` + Both NIFTY 50 & 500 `< 200 EMA` (Daily) | **1.39** | **1.12** | **+31.69%** | **−44.1%** | **0.72** | 20.0% | 89 |
-| `mom121_riskadj_near80` — 100% Equity (baseline) | 1.20 | 0.95 | +28.39% | −49.0% | 0.58 | 0.0% | 0 |
-| `mom121_riskadj_near80` + Both Strats `< 200 EMA` (Daily) | **1.29** | **1.02** | +28.08% | **−37.2%** | **0.75** | 17.0% | 56 |
-| `mom121_riskadj_near80` + Own Equity `< 200 EMA` (Daily) | **1.33** | **1.05** | +28.10% | **−35.1%** | **0.80** | 24.4% | 72 |
-| `mom121_riskadj_near80` + Both NIFTY 50 & 500 `< 200 EMA` (Daily) | **1.39** | **1.11** | **+29.30%** | **−37.8%** | **0.78** | 20.0% | 89 |
-| 50/50 Sleeve + Both Strats `< 200 EMA` (Daily) | 1.19 | 0.88 | +22.72% | −35.8% | 0.63 | 17.0% | 56 |
 
 ## Key Takeaways
 

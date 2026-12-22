@@ -19,10 +19,8 @@ from screener.strategies.spec import (
     resolve_strategy_spec,
 )
 from scripts.run_india_buy_the_dip_study import (
-    apply_ema200_bond_overlay,
     assign_liquidity_tier,
     calendar_year_returns,
-    ema200_below_signal,
     summarize_monthly_series,
 )
 
@@ -220,24 +218,3 @@ def test_rolling_backtest_selects_opposite_extremes_over_liquidity() -> None:
             cfg, StubPriceFetcher(data), start_date=start_d, end_date=end_d
         )
         assert {t.ticker for t in res.trades} == expected
-
-
-def test_ema200_bond_overlay_is_causal_and_cushions_crash() -> None:
-    idx = pd.bdate_range("2022-01-03", periods=260)
-    # 210 steady up days so 200-EMA warms up, then a 50-day crash.
-    prices = np.concatenate(
-        [np.linspace(100.0, 150.0, 210), np.linspace(150.0, 90.0, 50)]
-    )
-    eq = pd.Series(prices, index=idx)
-    below = ema200_below_signal(eq)
-    # Strictly False during 200-bar warmup and shifted by 1 session (causal).
-    assert not below.iloc[:200].any()
-    assert below.iloc[-1]
-
-    base_eq, base_st = apply_ema200_bond_overlay(
-        eq, pd.Series(False, index=idx), bond_yield=0.06
-    )
-    ov_eq, ov_st = apply_ema200_bond_overlay(eq, below, bond_yield=0.06)
-    assert ov_st["switches"] >= 1
-    assert ov_st["max_dd_pct"] > base_st["max_dd_pct"]
-    assert ov_eq.iloc[-1] > base_eq.iloc[-1]
