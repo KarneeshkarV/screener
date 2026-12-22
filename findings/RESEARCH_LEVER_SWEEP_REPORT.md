@@ -1,5 +1,9 @@
 # Lever Sweep Report — execution levers per strategy (FMP price data)
 
+> **India results superseded - do not use them.**
+> India runs applied today's `nifty500` members to every past date (survivorship bias), and they were not repeated on the point-in-time universe.
+> Point-in-time results for the later strategies are in [the paper-factors report](paper_factors/RESEARCH_PAPER_FACTORS_REPORT.md).
+
 **Method.** For every strategy x market, a 3-year window (ending 2026-08-11) was swept over regime filter (none / bull / bull+pullback), stop loss (none/8%/15%/25%), take profit (none/25%), trailing stop (none/15%/25%), and sizing (equal_slot + atr_risk/fixed_fraction/inverse_vol on the grid-best). Best config chosen by Sharpe with >= 8 trades. Price data: **FMP** (historical-price-full, dividend/split adjusted). Costs: India NSE statutory + 10bps slippage; US flat 1bp + 5bps slippage. Tuned-vs-baseline validated on 5/2/1y windows. Research, not financial advice.
 
 

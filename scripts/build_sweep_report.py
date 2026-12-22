@@ -92,6 +92,11 @@ def main() -> None:
 
     lines = [
         "# Lever Sweep Report — execution levers per strategy (FMP price data)\n",
+        "> **India results superseded - do not use them.**\n"
+        "> India runs applied today's `nifty500` members to every past date (survivorship bias), and "
+        "they were not repeated on the point-in-time universe.\n"
+        "> Point-in-time results for the later strategies are in "
+        "[the paper-factors report](paper_factors/RESEARCH_PAPER_FACTORS_REPORT.md).\n",
         "**Method.** For every strategy x market, a 3-year window (ending 2026-08-11) "
         "was swept over regime filter (none / bull / bull+pullback), stop loss "
         "(none/8%/15%/25%), take profit (none/25%), trailing stop (none/15%/25%), and "

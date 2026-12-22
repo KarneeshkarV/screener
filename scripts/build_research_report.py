@@ -120,6 +120,13 @@ def main() -> None:
     parts: list[str] = []
     parts.append("# Research Strategy Backtest Report\n")
     parts.append(
+        "> **India results superseded - do not use them.**\n"
+        "> India runs applied today's `nifty500` members to every past date (survivorship bias), and "
+        "they were not repeated on the point-in-time universe.\n"
+        "> Point-in-time results for the later strategies are in "
+        "[the paper-factors report](paper_factors/RESEARCH_PAPER_FACTORS_REPORT.md).\n"
+    )
+    parts.append(
         "**Methodology.** 15 research-backed strategies (see the linked per-strategy "
         "markdown files) backtested with `screener backtest-rolling` on **India "
         "Nifty 500** and **US S&P 500** over trailing 5/3/2/1-year windows ending "

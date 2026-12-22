@@ -1,5 +1,9 @@
 # Data-Source Comparison — yfinance vs FMP
 
+> **India results superseded - do not use them.**
+> India runs applied today's `nifty500` members to every past date (survivorship bias), and they were not repeated on the point-in-time universe.
+> Point-in-time results for the later strategies are in [the paper-factors report](paper_factors/RESEARCH_PAPER_FACTORS_REPORT.md).
+
 Baseline (no levers) numbers for the 15 strategies, same universes, same costs, same windows — only the price provider changes (yfinance auto-adjusted OHLCV vs FMP historical-price-full adjClose). The last column shows the tuned lever config on FMP. Research, not financial advice.
 
 

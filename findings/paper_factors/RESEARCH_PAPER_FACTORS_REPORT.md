@@ -9,7 +9,7 @@
 **Windows**: trailing 1/2/3/5y, all ending 2026-08-12.
 **Runs**: 160 base runs (20 strategies x 2 markets x 4 windows), 0 errors, 0 runs with zero trades.
 Raw: `findings/paper_factors/results_paper_factors.csv` (the 160 rerun rows, India rows on `nifty500_pit`).
-`findings/paper_factors/results_paper_factors_all.csv` keeps the 197 runs of the first version, including the lever variants, for history only.
+`findings/paper_factors/results_paper_factors_all.csv` keeps the 205 rows of the first version (191 different configurations), including the lever variants, for history only.
 
 ## What changed since the first version
 
@@ -179,4 +179,4 @@ Read them as directions to test again, not as results.
 - `screener/strategies/plugins/`: accounting_anomalies.py, beta_volatility.py, earnings_momentum.py, reversal_52week.py, trend_technical.py (+ spec.py registration).
 - `screener/backtester/fundamentals.py`: opt-in accounting and quality fields.
 - `findings/paper_factors/results_paper_factors.csv`: the 160 rerun base runs, full metric set.
-- `findings/paper_factors/results_paper_factors_all.csv`: the 197 runs of the first version, kept for history.
+- `findings/paper_factors/results_paper_factors_all.csv`: the 205 rows of the first version (191 different configurations), kept for history.

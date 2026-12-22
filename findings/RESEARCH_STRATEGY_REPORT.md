@@ -1,5 +1,9 @@
 # Research Strategy Backtest Report
 
+> **India results superseded - do not use them.**
+> India runs applied today's `nifty500` members to every past date (survivorship bias), and they were not repeated on the point-in-time universe.
+> Point-in-time results for the later strategies are in [the paper-factors report](paper_factors/RESEARCH_PAPER_FACTORS_REPORT.md).
+
 **Methodology.** 15 research-backed strategies (see the linked per-strategy markdown files) backtested with `screener backtest-rolling` on **India Nifty 500** and **US S&P 500** over trailing 5/3/2/1-year windows ending 2026-08-11. **Price data: yfinance** (auto-adjusted OHLCV) — the FMP-based lever sweep and cross-source comparison live in `RESEARCH_LEVER_SWEEP_REPORT.md` / `RESEARCH_SOURCE_COMPARISON.md`. Realistic costs: India — NSE statutory fee model (`--cost-model india`) + 10 bps slippage; US — flat 1 bp commission + 5 bps slippage. Portfolio size is strategy-dependent: trend followers run 10 slots with long holds (100-500 days), momentum oscillators 15 slots, mean reversion and reversal factors 20 slots with ~20-day holds. Initial capital 100,000. Benchmark: ^NSEI (India) / SPY (US). Survivorship caveat: universes are today's index members applied to history (no point-in-time membership). Research, not financial advice.
 
 

@@ -1,5 +1,12 @@
 # Research Report — New Factor & Trend Strategies (India focus)
 
+> **Superseded - do not use these India results.**
+> India runs applied today's `nifty500` members to every past date (survivorship bias).
+> The India `momentum_quality*` and `quality_mom_lowvol` runs also had lookahead: FMP India stamps the filing date at the period end, so statements were visible about 45 to 60 days early.
+> These runs were not repeated on the point-in-time universe.
+> On the later paper-factor strategies, the same correction cut the India mean Sharpe of `ma_timing_200` from 1.73 to 0.13 and of `hurst_trend_quality` from 1.85 to 1.25.
+> Point-in-time results for the later strategies are in [the paper-factors report](../paper_factors/RESEARCH_PAPER_FACTORS_REPORT.md).
+
 **Date**: 2026-08-11 · **Method**: `screener backtest-rolling` · **Data**: yfinance primary, FMP fallback (auto provider) · **Universes**: India Nifty 500 (`nifty500`), US S&P 500 (`sp500`) · **Costs**: India NSE statutory fee model (`--cost-model india`) + 10 bps slippage; US flat 1 bp commission + 5 bps slippage · **Capital**: 100,000 · **Windows**: trailing 1/2/3/5 years ending 2026-08-11. Full per-run data: `findings/new_strategies/results_all.csv`; best config per strategy/window: `results_summary_best.csv`.
 
 Survivorship caveat (same as prior research): universes are today's index members applied to history. Research, not financial advice.
@@ -83,7 +90,7 @@ A good strategy keeps a similar Sharpe in every window. Base-config results (can
 
 ## Key findings
 
-1. **Quality-gated momentum is the best India recipe.** Adding ROE/leverage/EPS-growth gates plus a PE≤60 cap to Nifty-style momentum raised 3y Sharpe from 1.24 (plain momentum) to 1.81-1.96 while cutting max drawdown from -18% to -5%, and made all four windows positive (consistency).
+1. **Quality-gated momentum was the best India recipe in these biased runs.** Adding ROE/leverage/EPS-growth gates plus a PE≤60 cap to Nifty-style momentum raised 3y Sharpe from 1.24 (plain momentum) to 1.81-1.96 while cutting max drawdown from -18% to -5%, and made all four windows positive (consistency).
 2. **Nifty's official momentum score is a stable US edge too** (`nifty_momentum`: 1.24-1.64 Sharpe across every window).
 3. **Regime filtering helps India drawdowns** (3y MDD -18% → -5%) but slightly hurts 1y/2y (fewer trades in flat markets) — for consistency, the base config is marginally better; for risk-adjusted bull-market performance, the regime filter.
 4. **Relative-strength momentum is the highest-Sharpe US recipe** (`rs_trend`, 2.8 on 2y) and strong in India at 3y/5y, but it decays with horizon (range 1.62).
