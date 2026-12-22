@@ -43,6 +43,9 @@ build-backend = "hatchling.build"
 allow-direct-references = true
 
 [tool.uv.sources]
+# PyPI and GitHub removed this project in December 2026, so an index lookup
+# fails every `uv lock`. The wheel PyPI published is still served at its own URL.
+tradingview-screener = { url = "https://files.pythonhosted.org/packages/d9/56/6864a2ab4c70cf1c1aaf5e88576b8dbdf010c2398c1b04a1e6945e3e5dd3/tradingview_screener-3.2.1-py3-none-any.whl" }
 openscreener = { git = "https://github.com/KarneeshkarV/openscreener.git" }
 
 [dependency-groups]
