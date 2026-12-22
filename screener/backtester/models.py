@@ -89,6 +89,11 @@ class BacktestConfig(BaseModel):
     rank_exit_every: int | None = Field(default=None, ge=1)
     rank_universe_size: int = Field(default=50, ge=1)
 
+    stop_reentry_cooldown: int = Field(default=0, ge=0)
+    stop_reentry_block_entries: int = Field(default=0, ge=0)
+    stop_reentry_require_recovery: bool = False
+    exit_expr_min_loss: float | None = Field(default=None, gt=0.0, lt=1.0)
+
     top: int = Field(ge=1)
     initial_capital: float = Field(gt=0.0)
     min_price: float | None = None
