@@ -856,6 +856,7 @@ def compute_metrics(
     holdings_value: pd.Series | None = None,
     benchmark_marks: pd.Series | None = None,
     unresolved: tuple[UnresolvedHolding, ...] = (),
+    withhold: bool = False,
 ) -> dict:
     daily = bar_returns(equity)
     paired_daily, paired_bench = _paired_returns(
@@ -938,7 +939,7 @@ def compute_metrics(
         metrics["avg_capital_exposure"] = float(capital_exposure.mean())
         metrics["max_capital_exposure"] = float(capital_exposure.max())
     metrics.update(_trade_return_stats(trades))
-    if unresolved:
+    if unresolved or withhold:
         for key in (
             "sharpe",
             "sortino",

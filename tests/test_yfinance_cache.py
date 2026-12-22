@@ -211,15 +211,16 @@ def test_yfinance_stale_tail_without_scale_overlap_reloads_window(
 
     def fake_download(tickers, **kwargs):
         calls.append(kwargs)
+        days = pd.DatetimeIndex([today]) if len(calls) == 1 else cached.index
         return pd.DataFrame(
             {
-                "Open": [999.0],
-                "High": [1000.0],
-                "Low": [998.0],
-                "Close": [999.5],
-                "Volume": [5000],
+                "Open": 999.0,
+                "High": 1000.0,
+                "Low": 998.0,
+                "Close": 999.5,
+                "Volume": 5000,
             },
-            index=pd.DatetimeIndex([today]),
+            index=days,
         )
 
     monkeypatch.setattr(yf, "download", fake_download)
@@ -230,8 +231,8 @@ def test_yfinance_stale_tail_without_scale_overlap_reloads_window(
     assert len(calls) == 2
     assert calls[0]["start"] == cached.index.max() - pd.Timedelta(days=7)
     assert calls[1]["start"] == pd.Timestamp(start)
-    assert len(out) == 1
-    assert out.loc[pd.Timestamp(today), "close"] == 999.5
+    assert len(out) == len(cached)
+    assert (out["close"] == 999.5).all()
 
 
 def test_yfinance_tail_refresh_skips_fresh_and_historical_caches(tmp_path, monkeypatch):
@@ -698,41 +699,6 @@ def test_a_failed_download_is_never_recorded_as_empty_history(tmp_path, monkeypa
     assert attempts["count"] > before, "the second run must still ask the vendor"
 
 
-def test_the_empty_marker_records_the_ticker_s_own_window_not_the_group_s(
-    tmp_path, monkeypatch
-):
-    import yfinance as yf
-
-    from screener.backtester.price_cache import has_empty_history
-
-    def empty_download(tickers, **kwargs):
-        return pd.DataFrame()
-
-    monkeypatch.setattr(yf, "download", empty_download)
-
-    _save_cache(
-        _full_key("AAA"),
-        _plain_bars(date(2023, 12, 1), date(2024, 1, 21)).rename(columns=str.lower),
-        tmp_path,
-    )
-    _save_cache(
-        _full_key("BBB"),
-        _plain_bars(date(2023, 12, 1), date(2023, 12, 16)).rename(columns=str.lower),
-        tmp_path,
-    )
-
-    fetcher = YFinancePriceFetcher(cache_dir=tmp_path)
-    fetcher.fetch(["AAA", "BBB"], date(2023, 12, 1), date(2024, 1, 31))
-
-    union_start = pd.Timestamp("2023-12-16")
-    end = pd.Timestamp("2024-01-31")
-    assert has_empty_history(_full_key("BBB"), union_start, end, tmp_path)
-    assert not has_empty_history(_full_key("AAA"), union_start, end, tmp_path)
-    assert has_empty_history(
-        _full_key("AAA"), pd.Timestamp("2024-01-22"), end, tmp_path
-    )
-
-
 def test_open_session_bars_are_neither_served_nor_cached(tmp_path, monkeypatch):
     """A bar for a session that has not closed never reaches the cache.
 
@@ -952,26 +918,12 @@ def test_a_narrow_window_does_not_retire_an_older_coverage_bound(tmp_path):
     assert load_coverage("AAA", tmp_path)[0] == pd.Timestamp("2024-01-15")
 
 
-def test_an_empty_probe_past_a_cached_edge_records_the_bound(tmp_path, monkeypatch):
-    import yfinance as yf
+def test_an_unversioned_coverage_bound_is_not_trusted(tmp_path):
+    from screener.backtester.price_cache import coverage_path, load_coverage
 
-    from screener.backtester.price_cache import load_coverage
+    coverage_path("AAA", tmp_path).write_text('{"first": "2024-01-15T00:00:00"}')
 
-    def empty_download(tickers, **kwargs):
-        return pd.DataFrame()
-
-    monkeypatch.setattr(yf, "download", empty_download)
-    monkeypatch.setenv("SCREENER_PRICE_TAIL_TTL_SECONDS", "999999999")
-
-    _save_cache(
-        _full_key("AAA"),
-        _plain_bars(date(2024, 1, 15), date(2024, 2, 1)).rename(columns=str.lower),
-        tmp_path,
-    )
-    fetcher = YFinancePriceFetcher(cache_dir=tmp_path)
-    fetcher.fetch(["AAA"], date(2024, 1, 1), date(2024, 1, 31))
-
-    assert load_coverage(_full_key("AAA"), tmp_path)[0] == pd.Timestamp("2024-01-15")
+    assert load_coverage("AAA", tmp_path) == (None, None)
 
 
 def test_a_future_ended_window_records_no_vendor_last_bound(tmp_path, monkeypatch):

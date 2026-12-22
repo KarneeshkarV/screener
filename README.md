@@ -331,7 +331,7 @@ Supports position sizing slots, holding period, stop loss, take profit, trailing
 
 Three defaults are on and can be turned off:
 
-- `--point-in-time` (`--no-point-in-time` to disable) gates candidates by the membership they held at each signal date instead of by today's index list. It downgrades itself, with a note, for a universe that carries no membership history. See [docs/universes.md](docs/universes.md).
+- `--point-in-time` (`--no-point-in-time` to disable) gates candidates by the membership they held at each signal date instead of by today's index list. A named universe that carries no membership history hides its annual and risk metrics unless you pass `--no-point-in-time`. See [docs/universes.md](docs/universes.md).
 - `--compounding` (`--no-compounding` to disable) grows each equal slot with realized equity so profits go back to work.
   Off freezes the slot at `initial_capital / top` and leaves gains as idle cash.
   It also sets the equity the risk rules size against; it has no effect under `--sizing reinvested_equal_slot`.
@@ -518,6 +518,18 @@ Notes:
 - Intraday timestamps are canonical naive UTC across providers; intraday bars are cached under interval-namespaced keys so daily caches are never polluted.
 - Long-warmup strategies (e.g. anything needing SMA200) usually cannot fill their lookback inside the capped intraday windows.
 
+### Frozen replay (`scripts/frozen_backtest.py`)
+
+Copies the cached inputs of a backtest, records a hash of every file, and replays a run against them with no network.
+A replay runs twice and fails if the two trade ledgers differ, if an input changed, or if `--end` is after the holdout date.
+Use it to compare two versions of the code on the same data.
+
+```bash
+uv run python scripts/frozen_backtest.py freeze ~/tmp/snapshot --holdout-after 2026-12-18
+uv run python scripts/frozen_backtest.py replay ~/tmp/snapshot --name before -- \
+  backtest-rolling -m us --universe sp500 --strategy momentum_12_1 --start 2021-12-20 --end 2026-12-18
+```
+
 ### Backtest delta harness (`scripts/backtest_delta.py`)
 
 Fully offline, deterministic matrix that pins backtest numbers across engines, cost models, sizing rules, and intervals.
@@ -655,8 +667,7 @@ just optimize validate --trades trades.csv --iterations 5000 --json validation.j
 One-command research pipeline: grid search → walk-forward → Monte Carlo, reusing a single price fetcher across stages.
 Writes `<out>.json` and `<out>.html` plus a stdout summary.
 With `--universe`, `--point-in-time` is on by default, matching `backtest-rolling`.
-A typed `--point-in-time` fails when no membership history is available.
-The default instead falls back to the S&P 500 "date added" column, or to a survivorship-biased static list, and records a warning in the report.
+It fails when no membership history is available; pass `--no-point-in-time` to accept today's list, which the report then labels survivorship-biased.
 
 ```bash
 uv run screener optimize research-report -m us --years 1 --strategy rs_breakout --top 10

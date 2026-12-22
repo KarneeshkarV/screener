@@ -177,6 +177,7 @@ BOOK_CONFIG_FIELDS = frozenset(
         "price_adjustment",
         "top",
         "initial_capital",
+        "membership_issue",
         "risk_free_rate",
         "evaluation_end",
         "reserve_multiple",

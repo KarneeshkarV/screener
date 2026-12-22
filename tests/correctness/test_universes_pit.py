@@ -199,9 +199,9 @@ def test_membership_windows_do_not_scrape_the_live_table_per_sample(
     scrapes = {"count": 0}
     original = universes._fetch_sp500
 
-    def counted():
+    def counted(**kwargs):
         scrapes["count"] += 1
-        return original()
+        return original(**kwargs)
 
     monkeypatch.setattr(universes, "_fetch_sp500", counted)
     assert (
@@ -210,7 +210,7 @@ def test_membership_windows_do_not_scrape_the_live_table_per_sample(
         )
         == ()
     )
-    assert counter["revision_lookups"] > 1
+    assert counter["revision_lookups"] == 1
     assert scrapes["count"] == 0
 
 
@@ -319,18 +319,37 @@ class warnings_as_errors:
         return self._ctx.__exit__(*exc)
 
 
-def test_membership_windows_unavailable_when_one_sample_is_unreadable(
-    monkeypatch, tmp_path
-):
-    _patch(monkeypatch, tmp_path)
+def _unreadable(monkeypatch, *missing: date) -> None:
     original = universes._fetch_sp500_revision_snapshot
+    monkeypatch.setattr(
+        universes,
+        "_fetch_sp500_revision_snapshot",
+        lambda as_of, **kwargs: None if as_of in missing else original(as_of, **kwargs),
+    )
 
-    def flaky(as_of, **kwargs):
-        if as_of == date(2020, 7, 1):
-            return None
-        return original(as_of, **kwargs)
 
-    monkeypatch.setattr(universes, "_fetch_sp500_revision_snapshot", flaky)
+def _select_sp500(start: date, end: date):
+    return universes.load_universe_selection(
+        "sp500", market="us", as_of=end, point_in_time=True, start=start
+    )
+
+
+def test_one_unreadable_sample_carries_the_previous_membership(monkeypatch, tmp_path):
+    _patch(monkeypatch, tmp_path)
+    _unreadable(monkeypatch, date(2020, 7, 1))
+    selection = _select_sp500(date(2018, 1, 1), date(2021, 1, 1))
+    windows = {
+        symbol: (start, end) for symbol, start, end in selection.membership_windows
+    }
+    assert windows["OLDCO"][1] == date(2020, 10, 1)
+    assert windows["NEWCO"] == (date(2020, 10, 1), None)
+    assert "2020-07-01 from 2020-04-01" in selection.warnings[0]
+    assert selection.warnings[0] in selection.source
+
+
+def test_two_unreadable_samples_make_membership_unavailable(monkeypatch, tmp_path):
+    _patch(monkeypatch, tmp_path)
+    _unreadable(monkeypatch, date(2020, 4, 1), date(2020, 7, 1))
     assert (
         universes.load_sp500_membership_windows(
             start=date(2018, 1, 1), end=date(2021, 1, 1)
@@ -339,28 +358,47 @@ def test_membership_windows_unavailable_when_one_sample_is_unreadable(
     )
 
 
-def test_rate_limited_revision_lookup_is_retried(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("cached", "served"), [("2021-10-01", True), ("2021-07-01", False)]
+)
+def test_an_unreadable_first_sample_uses_a_recent_cached_revision(
+    monkeypatch, tmp_path, cached, served
+):
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setattr(universes, "call_with_resilience", _no_sleep_resilience())
-    real_get = universes.requests.get
+    universes._sp500_revision_id_at(date.fromisoformat(cached))
+    _unreadable(monkeypatch, date(2021, 12, 20))
+    selection = _select_sp500(date(2021, 12, 20), date(2022, 6, 1))
+    assert bool(selection.membership_windows) is served
+    if served:
+        assert min(start for _, start, _ in selection.membership_windows) == date(
+            2021, 12, 20
+        )
+
+
+def test_wikipedia_rate_limits_are_not_waited_for(monkeypatch, tmp_path):
+    from screener import resilience
+
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.delitem(resilience._BREAKERS, "wikipedia", raising=False)
     calls = {"count": 0}
 
-    def rate_limited_once(url, **kwargs):
+    def rate_limited(url, **kwargs):
         calls["count"] += 1
-        if calls["count"] == 1:
-            return _http_error_response(429)
-        return real_get(url, **kwargs)
+        return _http_error_response(429)
 
-    monkeypatch.setattr(universes, "requests", SimpleNamespace(get=rate_limited_once))
-    assert universes._sp500_revision_id_at(date(2018, 1, 1)) == _revid(date(2010, 1, 4))
-    assert calls["count"] == 2
+    monkeypatch.setattr(universes, "requests", SimpleNamespace(get=rate_limited))
+    monkeypatch.setattr(universes, "call_with_resilience", _no_sleep_resilience())
+    for month in range(1, 11):
+        assert universes._sp500_revision_id_at(date(2018, month, 1)) is None
+    assert calls["count"] == 5
+    resilience._BREAKERS.pop("wikipedia", None)
 
 
 def _no_sleep_resilience():
     from screener import resilience
 
     def call(*args, **kwargs):
-        kwargs.setdefault("sleep", lambda _seconds: None)
+        kwargs.setdefault("sleep", lambda _seconds: pytest.fail("slept"))
         kwargs.setdefault("rate_limiter", None)
         return resilience.call_with_resilience(*args, **kwargs)
 

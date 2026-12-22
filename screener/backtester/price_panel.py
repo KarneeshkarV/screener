@@ -189,6 +189,29 @@ def _warn_missing_price_history(
     )
 
 
+def _warn_fallback_prices(
+    price_panel: dict[str, pd.DataFrame], warnings: list[str]
+) -> None:
+    from screener.backtester.data import PRICE_SOURCE_KEY
+
+    by_source: dict[str, list[str]] = {}
+    for ticker, bars in price_panel.items():
+        source = None if bars is None else bars.attrs.get(PRICE_SOURCE_KEY)
+        if source:
+            by_source.setdefault(source, []).append(ticker)
+    for source, tickers in sorted(by_source.items()):
+        warnings.append(
+            _preview_warning(
+                tickers,
+                (
+                    "{count} symbols use fallback prices from "
+                    f"{source}, not the primary provider: "
+                    "{preview}."
+                ),
+            )
+        )
+
+
 def price_fetch_start(
     inputs: PricePanelInputs, lookback: int, start_ts: pd.Timestamp
 ) -> date:
@@ -231,6 +254,7 @@ def build_price_panel(
     fetch_start = price_fetch_start(inputs, lookback, start_ts)
     fetch_end = end_ts.date()
     price_panel = fetcher.fetch(yf_symbols, fetch_start, fetch_end)
+    _warn_fallback_prices(price_panel, warnings)
 
     if inputs.execution_evidence is not None:
         price_panel = inputs.execution_evidence.valid_prices(

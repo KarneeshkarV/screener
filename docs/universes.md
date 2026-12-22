@@ -91,10 +91,16 @@ wrong file.
 
 ## Shipped `nifty500_pit`
 
-`universes.yaml` in the repository root defines `nifty500_pit` over a committed
-backfill at `data/universes/nifty500_pit_snapshots.csv`. It carries 14
-snapshots from 2018-10 to 2026-09 and 842 names that were ever members, against
-the 500 the current NSE list reports.
+`universes.yaml` in the repository root defines `nifty500_pit` over the committed
+file `data/universes/nifty500_pit_entity.csv.gz`. It carries 14 snapshots from
+2018-10 to 2026-09, against the 500 names the current NSE list reports.
+
+That file names each security by its newest symbol, so a renamed company such as
+SUVENPHAR stays one member under COHANCE.
+It is built from `data/universes/nifty500_pit_snapshots.csv`, the backfill that
+keeps the symbols as they were printed.
+After a sync or a backfill of the snapshots, regenerate it with
+`uv run python scripts/india_pit_bhavcopy.py universe`.
 
 ```bash
 uv run screener backtest-rolling -m india \
@@ -126,12 +132,13 @@ uv run screener backtest-rolling -m india \
 `backtest-rolling` runs with `--point-in-time` on by default, so a US run reconstructs S&P 500 membership from the article revisions current at each quarterly sample and a symbol is a candidate only inside its own membership windows.
 Pass `--no-point-in-time` to run against today's list instead.
 
-The flag downgrades itself rather than aborting when it is not typed.
-A universe that serves no membership history, or a `--tickers` / `--universe-file` list, runs survivorship-biased and says so in the universe note.
-For S&P 500 the first fallback is the weaker "date added" column, which keeps post-as-of additions out but cannot bring removed ex-members back.
-A typed `--point-in-time` fails loudly instead of downgrading.
+A named universe that serves no membership history still runs, but its CAGR, Sharpe and other annual and risk metrics are hidden.
+The trades, the total return and the reason are still printed.
+Built-in Indian indices publish no machine-readable membership history, so this applies to them; use `nifty500_pit` for a dated Indian history.
+Pass `--no-point-in-time` to accept today's list and see the metrics.
+A typed `--point-in-time` fails instead.
+A `--tickers` or `--universe-file` list is your own choice of names, so it keeps its metrics and is only labelled survivorship-biased.
 
-The default candidate pool is the current Nifty 500 for India runs, which publishes no machine-readable membership history and so remains survivorship-biased.
 Ranking is causal either way.
 For rigorous history on a universe without one, supply dated snapshots containing removed and delisted securities.
 
@@ -208,12 +215,12 @@ therefore retains an auditable identity.
   the result as not point-in-time and warns.
   That fallback is survivorship-biased and must not be reported as a
   point-in-time result.
-- A rate-limited (HTTP 429) or failed revision request is retried, honouring
-  `Retry-After`, before it counts as unreadable.
-- Membership windows need every quarterly sample. If any past sample stays
-  unreadable, the whole window history is reported as unavailable rather than
-  stretching the previous snapshot over the gap, so a typed `--point-in-time`
-  fails and the default falls back to the "date added" column with a warning.
+- A rate-limited (HTTP 429) revision request is not retried, because Wikipedia
+  asks for waits that total minutes. Other failures are retried.
+- An unreadable quarterly sample uses the newest membership observed in the 100
+  days before it, and the run names each carried date in a warning. If a sample
+  has no such membership, the whole window history is unavailable. Run again
+  later to fill the gap; revisions already read stay cached.
 - NSE `DUMMY*` rows, placeholders NSE lists while a demerged entity awaits
   listing, are dropped when parsing a constituent CSV. They are not tradable.
 - Sensex uses the public Wikipedia constituent table because BSE does not expose

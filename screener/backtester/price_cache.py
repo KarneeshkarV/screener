@@ -6,7 +6,7 @@ import tempfile
 import time
 from datetime import date
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -28,6 +28,7 @@ EMPTY_HISTORY_TTL_SECONDS = 24 * 60 * 60
 COVERAGE_TTL_SECONDS = 7 * 24 * 60 * 60
 
 COVERAGE_TOLERANCE = pd.Timedelta(days=3)
+COVERAGE_VERSION = 2
 
 
 def cache_path(ticker: str, cache_dir: Path = CACHE_DIR) -> Path:
@@ -241,19 +242,52 @@ def has_empty_history(
     return recorded_first <= first and recorded_last >= last
 
 
+def drop_contradicted_markers(
+    ticker: str, stored: pd.DataFrame, cache_dir: Path = CACHE_DIR
+) -> None:
+    """Forget markers that call a window empty although the cache has bars in it."""
+    try:
+        marker = json.loads(empty_history_path(ticker, cache_dir).read_text())
+        first, last = pd.Timestamp(marker["first"]), pd.Timestamp(marker["last"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    if ((stored.index >= first) & (stored.index <= last)).any():
+        clear_empty_history(ticker, cache_dir)
+        clear_coverage(ticker, cache_dir)
+
+
+def reply_covers(reply: pd.DataFrame, known: pd.DataFrame) -> bool:
+    """Whether a vendor reply spans the bars the cache already holds."""
+    if known.empty:
+        return True
+    if reply.empty:
+        return False
+    return bool(
+        reply.index.min() <= known.index.min() + COVERAGE_TOLERANCE
+        and reply.index.max() >= known.index.max() - COVERAGE_TOLERANCE
+    )
+
+
+def reply_replaces(reply: pd.DataFrame, known: pd.DataFrame | None) -> bool:
+    """Whether a vendor reply holds every cached session, so it may overwrite them."""
+    return known is None or bool(known.index.isin(reply.index).all())
+
+
 def coverage_path(ticker: str, cache_dir: Path = CACHE_DIR) -> Path:
     return cache_path(ticker, cache_dir).with_suffix(".coverage.json")
 
 
-def _read_coverage(path: Path) -> dict[str, str]:
+def _read_coverage(path: Path) -> dict[str, Any]:
     try:
         marker = json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
-    return marker if isinstance(marker, dict) else {}
+    if not isinstance(marker, dict) or marker.get("version") != COVERAGE_VERSION:
+        return {}
+    return marker
 
 
-def _coverage_bound(marker: dict[str, str], key: str) -> pd.Timestamp | None:
+def _coverage_bound(marker: dict[str, Any], key: str) -> pd.Timestamp | None:
     raw = marker.get(key)
     if not raw:
         return None
@@ -318,11 +352,10 @@ def record_coverage(
     if first is None and last is None:
         clear_coverage(ticker, cache_dir)
         return
-    payload = {
-        key: value.isoformat()
-        for key, value in (("first", first), ("last", last))
-        if value is not None
-    }
+    payload: dict[str, Any] = {"version": COVERAGE_VERSION}
+    for key, value in (("first", first), ("last", last)):
+        if value is not None:
+            payload[key] = value.isoformat()
     try:
         write_json(path, payload)
     except (OSError, ValueError):
@@ -374,6 +407,9 @@ __all__ = [
     "clear_coverage",
     "clear_empty_history",
     "coverage_path",
+    "drop_contradicted_markers",
+    "reply_covers",
+    "reply_replaces",
     "empty_history_path",
     "has_empty_history",
     "frame_from_cached_table",

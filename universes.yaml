@@ -3,7 +3,7 @@ universes:
     type: snapshots
     market: india
     benchmark: "^NSEI"
-    path: data/universes/nifty500_pit_snapshots.csv
+    path: data/universes/nifty500_pit_entity.csv.gz
 
   india_turnover500_pit:
     type: snapshots

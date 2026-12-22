@@ -610,11 +610,6 @@ def _report_without_membership_history(prices, tmp_path, monkeypatch, *extra):
         universes, "_fetch_sp500_revision_snapshot", lambda as_of, **kwargs: None
     )
     monkeypatch.setattr(universes, "_fetch_sp500", lambda **kwargs: (["AAA"], "live"))
-    monkeypatch.setattr(
-        universes,
-        "load_sp500_membership",
-        lambda **kwargs: {"AAA": date(2000, 1, 3)},
-    )
     with pytest.warns(UserWarning, match="NOT point-in-time"):
         return CliRunner().invoke(
             optimize,
@@ -631,25 +626,25 @@ def _report_without_membership_history(prices, tmp_path, monkeypatch, *extra):
         )
 
 
-def test_public_report_explicit_point_in_time_fails_without_history(
-    prices, tmp_path, monkeypatch
+@pytest.mark.parametrize("extra", [(), ("--point-in-time",)])
+def test_public_report_refuses_missing_membership_history(
+    prices, tmp_path, monkeypatch, extra
 ):
-    result = _report_without_membership_history(
-        prices, tmp_path, monkeypatch, "--point-in-time"
-    )
+    result = _report_without_membership_history(prices, tmp_path, monkeypatch, *extra)
     assert result.exit_code != 0
-    assert "--point-in-time is unavailable" in result.output
+    assert "--no-point-in-time" in result.output
     assert not (tmp_path / "report.json").exists()
 
 
-def test_public_report_default_point_in_time_falls_back_to_date_added(
+def test_public_report_accepts_survivorship_bias_on_request(
     prices, tmp_path, monkeypatch
 ):
-    result = _report_without_membership_history(prices, tmp_path, monkeypatch)
+    result = _report_without_membership_history(
+        prices, tmp_path, monkeypatch, "--no-point-in-time"
+    )
     assert result.exit_code == 0, result.output
     payload = json.loads((tmp_path / "report.json").read_text())
-    assert payload["config"]["membership_added"]
-    assert any("'date added'" in w for w in payload["config"]["universe_warnings"])
+    assert any("survivorship bias" in w for w in payload["config"]["universe_warnings"])
 
 
 def test_cli_defaults_fundamental_lag_to_provider_filing_lag(

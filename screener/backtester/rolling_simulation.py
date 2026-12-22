@@ -405,6 +405,9 @@ def _assemble_results(
     unresolved = portfolio.unresolved_holdings(
         calendar, bars_by_tv, warnings, comparison_issues
     )
+    if cfg.membership_issue:
+        comparison_issues.append(cfg.membership_issue)
+        warnings.append(cfg.membership_issue)
     portfolio_curve = build_portfolio_curve(
         calendar,
         trades,
@@ -425,6 +428,7 @@ def _assemble_results(
         benchmark_marks=benchmark.reindex(calendar),
         holdings_value=portfolio_curve["holdings_value"],
         unresolved=unresolved,
+        withhold=bool(comparison_issues),
     )
     metrics["unique_tickers"] = len(
         {t.ticker for t in trades} | {lot.ticker for lot in unresolved}

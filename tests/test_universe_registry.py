@@ -610,3 +610,22 @@ def test_coverage_source_note_uses_report_threshold() -> None:
     note = universes._coverage_source_note(report)
     assert ">= 30d" in note
     assert "180d" not in note
+
+
+def test_shipped_nifty500_history_follows_renames_and_matches_its_source():
+    root = Path(__file__).resolve().parents[1]
+    folder = root / "data" / "universes"
+    observed = pd.read_csv(folder / "nifty500_pit_snapshots.csv")
+    linked = pd.read_csv(folder / "nifty500_pit_entity.csv.gz")
+    assert set(observed.effective_date) == set(linked.effective_date)
+    counts = observed.groupby("effective_date").symbol.nunique()
+    assert linked.groupby("effective_date").symbol.nunique().equals(counts)
+
+    selection = universes.load_universe_selection(
+        "nifty500_pit",
+        market="india",
+        as_of=date(2026, 9, 30),
+        config_path=root / "universes.yaml",
+    )
+    assert "COHANCE.NS" in selection.symbols
+    assert "SUVENPHAR.NS" not in selection.symbols

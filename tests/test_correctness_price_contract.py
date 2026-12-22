@@ -5,7 +5,10 @@ import pandas as pd
 import pytest
 
 from screener.backtester import data, price_cache, price_frames
-from screener.backtester.nse_prices import apply_nse_exchange_prices
+from screener.backtester.nse_prices import (
+    apply_nse_exchange_prices,
+    drop_false_nse_sessions,
+)
 
 
 def yahoo_frame(index, close):
@@ -45,6 +48,7 @@ def test_exchange_prints_override_incomplete_yahoo_splits_only_on_matching_nse_d
             "high": 9600.0,
             "low": 9300.0,
             "close": 9450.0,
+            "volume": 1000,
         }
     ).to_parquet(archive)
     fetcher = data.YFinancePriceFetcher(cache_dir=tmp_path / "prices")
@@ -88,6 +92,7 @@ def test_nse_adjustment_preserves_exact_exchange_ties(tmp_path):
             "high": [2085.1, 1571.2],
             "low": [2032.4, 1504.6],
             "close": [2032.4, 1571.2],
+            "volume": 1000,
         }
     ).to_parquet(archive)
     panel = {
@@ -114,6 +119,138 @@ def test_nse_adjustment_preserves_exact_exchange_ties(tmp_path):
     assert second.high == second.close == second.open == 1571.199951171875
     assert first.high > first.close and second.low < second.close
     assert first.raw_close == 2032.4 and second.raw_close == 1571.2
+
+
+def _archive(path, rows):
+    pd.DataFrame(
+        [
+            {
+                "date": pd.Timestamp(day),
+                "symbol": symbol,
+                "series": "EQ",
+                "open": close,
+                "high": close * 1.01,
+                "low": close * 0.99,
+                "close": close,
+                "volume": volume,
+            }
+            for day, symbol, close, volume in rows
+        ]
+    ).to_parquet(path)
+    return path
+
+
+def _adjusted_bars(index, close, volume, **columns):
+    price = pd.Series(close, index=pd.to_datetime(index), dtype=float)
+    return pd.DataFrame(
+        {
+            "open": price,
+            "high": price,
+            "low": price,
+            "close": price,
+            "raw_close": price,
+            "volume": pd.Series(volume, index=price.index, dtype=float),
+            "dollar_volume": price * pd.Series(volume, index=price.index),
+            **columns,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "ex_date", [False, True], ids=["before-split", "on-split-date"]
+)
+def test_a_repeated_zero_volume_bar_takes_the_exchange_print(tmp_path, ex_date):
+    days = ["2025-03-17", "2025-03-18", "2025-03-19"]
+    middle, adjusted = (55.0, 55.0) if ex_date else (110.0, 55.0)
+    archive = _archive(
+        tmp_path / "bhav.parquet",
+        [
+            (days[0], "AAA", 100.0, 10),
+            (days[1], "AAA", middle, 20),
+            (days[2], "AAA", 60.0, 30),
+        ],
+    )
+    splits = [0.0, 2.0, 0.0] if ex_date else [0.0, 0.0, 2.0]
+    factor = [2.0, 1.0, 1.0] if ex_date else [2.0, 2.0, 1.0]
+    panel = {
+        "AAA.NS": _adjusted_bars(
+            days,
+            [50.0, 50.0, 60.0],
+            [20, 0, 30],
+            stock_splits=splits,
+            raw_split_factor=factor,
+        )
+    }
+    apply_nse_exchange_prices(panel, archive)
+    bar = panel["AAA.NS"].iloc[1]
+    assert bar.close == pytest.approx(adjusted)
+    assert bar.high == pytest.approx(adjusted * 1.01)
+    assert bar.raw_close == middle
+    assert bar.volume == 20 * factor[1]
+    assert bar.dollar_volume == middle * 20
+    assert panel["AAA.NS"].close.iloc[[0, 2]].tolist() == [50.0, 60.0]
+
+
+def test_exchange_prints_follow_a_renamed_security(tmp_path):
+    days = ["2025-05-15", "2025-05-16", "2025-05-19"]
+    archive = _archive(
+        tmp_path / "bhav.parquet",
+        [
+            (days[0], "SUVENPHAR", 1000.0, 5),
+            (days[1], "SUVENPHAR", 1010.0, 5),
+            (days[2], "COHANCE", 1020.0, 5),
+        ],
+    )
+    (tmp_path / "entity_map.csv").write_text(
+        "symbol,entity\nCOHANCE,COHANCE\nSUVENPHAR,COHANCE\n"
+    )
+    panel = {"COHANCE.NS": _adjusted_bars(days, [990.0, 990.0, 990.0], [5, 5, 5])}
+    apply_nse_exchange_prices(panel, archive)
+    assert panel["COHANCE.NS"].raw_close.tolist() == [1000.0, 1010.0, 1020.0]
+
+
+def test_vendor_bars_on_exchange_holidays_are_dropped(tmp_path):
+    archive = _archive(
+        tmp_path / "bhav.parquet",
+        [("2026-01-14", "AAA", 1.0, 1), ("2026-01-19", "AAA", 1.0, 1)],
+    )
+    days = [f"2026-01-{day}" for day in (14, 15, 16, 18, 19, 20)]
+    volume = [5, 0, 5, 5, 0, 0]
+    kept = {"AAA.NS": [14, 16, 19, 20], "AAA.BO": [14, 16, 19, 20]}
+    panel = {
+        ticker: _adjusted_bars(days, [10.0] * 6, volume)
+        for ticker in ("AAA.NS", "AAA.BO", "AAA")
+    }
+    drop_false_nse_sessions(panel, archive)
+    assert {t: panel[t].index.day.tolist() for t in kept} == kept
+    assert len(panel["AAA"]) == 6
+
+
+def test_fallback_prices_name_their_source():
+    from screener.backtester.price_panel import _warn_fallback_prices
+
+    class Feed:
+        def __init__(self, *served):
+            self.served = served
+
+        def fetch(self, tickers, start, end):
+            return {
+                t: _adjusted_bars(["2026-01-14"], [10.0], [5])
+                for t in tickers
+                if t in self.served
+            }
+
+    fetcher = data.ExchangeFallbackPriceFetcher(
+        data.FallbackPriceFetcher(Feed("AAA.NS"), Feed("BBB.NS", "CCC.BO"))
+    )
+    day = date(2026, 1, 14)
+    warnings: list[str] = []
+    panel = fetcher.fetch(["AAA.NS", "BBB.NS", "CCC.NS"], day, day)
+    _warn_fallback_prices(panel, warnings)
+    assert [w.split(",")[0] for w in warnings] == [
+        "1 symbols use fallback prices from BSE via FMP",
+        "1 symbols use fallback prices from FMP",
+    ]
 
 
 @pytest.mark.parametrize("auto_adjust", [False, True])

@@ -41,6 +41,7 @@ class DummyResponse:
 class DummySession:
     def __init__(self, payload: object) -> None:
         self.payload = payload
+        self.payloads: list[object] = []
         self.calls: list[tuple[str, dict]] = []
 
     def get(
@@ -57,6 +58,8 @@ class DummySession:
                 },
             )
         )
+        if self.payloads:
+            self.payload = self.payloads.pop(0)
         return DummyResponse(self.payload)
 
 
@@ -213,19 +216,19 @@ def test_fmp_stale_tail_without_scale_overlap_reloads_window(tmp_path, monkeypat
     cache_path = tmp_path / (_fmp_full_key("AAA") + ".parquet")
     old_mtime = time.time() - 7200
     os.utime(cache_path, (old_mtime, old_mtime))
-    session.payload = {
-        "historical": [
-            {
-                "date": today.isoformat(),
-                "open": 200,
-                "high": 202,
-                "low": 199,
-                "close": 201,
-                "adjClose": 201,
-                "volume": 2000,
-            }
-        ]
-    }
+    rescaled = [
+        {
+            "date": day.date().isoformat(),
+            "open": 200,
+            "high": 202,
+            "low": 199,
+            "close": 201,
+            "adjClose": 201,
+            "volume": 2000,
+        }
+        for day in pd.date_range(today - pd.Timedelta(days=5), today)
+    ]
+    session.payloads = [{"historical": rescaled[-1:]}, {"historical": rescaled}]
     monkeypatch.setenv("SCREENER_PRICE_TAIL_TTL_SECONDS", "3600")
 
     out = fetcher.fetch(["AAA"], today - pd.Timedelta(days=5), today)["AAA"]
@@ -239,8 +242,8 @@ def test_fmp_stale_tail_without_scale_overlap_reloads_window(tmp_path, monkeypat
         session.calls[-1][1]["params"]["from"]
         == (pd.Timestamp(today) - pd.Timedelta(days=5)).date().isoformat()
     )
-    assert len(out) == 1
-    assert out.loc[pd.Timestamp(today), "close"] == 201
+    assert len(out) > 1
+    assert (out["close"] == 201).all()
 
 
 def test_fmp_refresh_merges_into_stored_history_instead_of_truncating_it(tmp_path):
@@ -680,28 +683,34 @@ def test_an_empty_fmp_payload_is_recorded_as_empty_history(tmp_path):
     assert len(session.calls) == before, "the known-empty window is not re-asked"
 
 
-def test_fmp_rescaled_cache_is_discarded_on_refresh(tmp_path):
+@pytest.mark.parametrize("second_reply_is_whole", [True, False])
+def test_fmp_refresh_replaces_a_rescaled_cache_only_with_whole_history(
+    tmp_path, second_reply_is_whole
+):
     wide = pd.DataFrame(
         {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1000},
         index=pd.bdate_range("2023-01-02", "2023-06-30"),
     )
     _save_cache(_fmp_full_key("AAA"), wide, tmp_path)
 
-    payload = {
-        "historical": [
-            {
-                "date": day.date().isoformat(),
-                "open": 200,
-                "high": 202,
-                "low": 199,
-                "close": 201,
-                "adjClose": 201,
-                "volume": 500,
-            }
-            for day in pd.bdate_range("2023-06-01", "2023-06-30")
-        ]
-    }
-    session = DummySession(payload)
+    rescaled = [
+        {
+            "date": day.date().isoformat(),
+            "open": 200,
+            "high": 202,
+            "low": 199,
+            "close": 201,
+            "adjClose": 201,
+            "volume": 500,
+        }
+        for day in pd.bdate_range("2023-01-02", "2023-06-30")
+    ]
+    requested = {"historical": rescaled[-22:]}
+    session = DummySession(requested)
+    session.payloads = [
+        requested,
+        {"historical": rescaled} if second_reply_is_whole else requested,
+    ]
     fetcher = FMPPriceFetcher(
         api_key="test-key",
         cache_dir=tmp_path,
@@ -713,6 +722,9 @@ def test_fmp_rescaled_cache_is_discarded_on_refresh(tmp_path):
 
     assert not out.empty
     assert float(out["close"].min()) == pytest.approx(201.0)
+    assert len(out) == 22
     stored = _load_cached(_fmp_full_key("AAA"), tmp_path)
-    assert float(stored["close"].min()) == pytest.approx(201.0)
-    assert len(session.calls) == 1
+    assert len(stored) == len(wide)
+    assert (stored["close"] == (201.0 if second_reply_is_whole else 100.5)).all()
+    assert len(session.calls) == 2
+    assert session.calls[1][1]["params"]["from"] == "2023-01-02"
