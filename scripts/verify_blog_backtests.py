@@ -44,12 +44,12 @@ def verify_blog_backtests() -> None:
                 if resolved not in bar_cache:
                     bar_cache[resolved] = pd.read_parquet(resolved)
                 bars = bar_cache[resolved]
-                for column in ("entry_date", "exit_date"):
-                    if (
-                        not bars.loc[pd.to_datetime(group[column]), "volume"]
-                        .gt(0)
-                        .all()
-                    ):
+                traded_exits = group.loc[group.exit_reason.ne("delisted"), "exit_date"]
+                for column, fill_dates in (
+                    ("entry_date", group.entry_date),
+                    ("exit_date", traded_exits),
+                ):
+                    if not bars.loc[pd.to_datetime(fill_dates), "volume"].gt(0).all():
                         raise ValueError(
                             f"Blog verification non-trading fill: {row['cell']} {symbol} {column}"
                         )

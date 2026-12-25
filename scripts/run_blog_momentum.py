@@ -23,6 +23,7 @@ from screener.backtester import BacktestConfig, run_rolling_backtest
 from screener.backtester.data import PriceFetcher, build_price_fetcher
 from screener.backtester.models import EquityLedgerTrade
 from screener.strategies.spec import ExpressionStrategySpec, resolve_strategy_spec
+from screener.symbols import tv_to_yf
 from screener.universes import UniverseSelection, load_universe_selection
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -92,6 +93,26 @@ class FrozenStudyFetcher:
                 valid &= frame["volume"].gt(0)
             result[symbol] = frame.loc[valid].loc[str(start) : str(end)]
         return result
+
+
+def early_history_end_trades(
+    trades: Iterable[EquityLedgerTrade],
+    quotes: PriceFetcher,
+    market: str,
+    window_end: date,
+) -> list[EquityLedgerTrade]:
+    early = []
+    for trade in trades:
+        if trade.exit_reason not in ("eod", "delisted"):
+            continue
+        symbol = tv_to_yf(trade.ticker, market)
+        exit_day = trade.exit_date
+        if (
+            exit_day < window_end
+            or quotes.fetch([symbol], exit_day, exit_day)[symbol].empty
+        ):
+            early.append(trade)
+    return early
 
 
 def run_blog_study(args: argparse.Namespace) -> None:
@@ -259,32 +280,28 @@ def run_blog_study(args: argparse.Namespace) -> None:
                             ],
                         },
                     )
+                    quotes = FrozenStudyFetcher(fetcher, out / f"{market}_{asset}_bars")
                     result = run_rolling_backtest(
-                        cfg,
-                        FrozenStudyFetcher(fetcher, out / f"{market}_{asset}_bars"),
-                        start_date=args.start,
-                        end_date=args.end,
+                        cfg, quotes, start_date=args.start, end_date=args.end
                     )
-                    early_eod = [
-                        trade
-                        for trade in result.trades
-                        if trade.exit_reason == "eod" and trade.exit_date < args.end
-                    ]
-                    if early_eod:
+                    early_exits = early_history_end_trades(
+                        result.trades, quotes, market, args.end
+                    )
+                    if early_exits:
                         result.warnings.append(
-                            f"PROVISIONAL: {len(early_eod)} early history-end exits use last available quotes, not verified sales"
+                            f"PROVISIONAL: {len(early_exits)} early history-end exits use last available quotes, not verified sales"
                         )
                         write_study_json(
                             cell_dir / "early_history_exits.json",
-                            [trade.model_dump(mode="json") for trade in early_eod],
+                            [trade.model_dump(mode="json") for trade in early_exits],
                         )
                     row = {
                         "cell": cell,
                         "market": market,
                         "asset": asset,
                         "strategy": strategy,
-                        "status": "provisional" if early_eod else "completed",
-                        "early_history_exits": len(early_eod),
+                        "status": "provisional" if early_exits else "completed",
+                        "early_history_exits": len(early_exits),
                         "start": str(args.start),
                         "end": str(args.end),
                         **result.metrics,

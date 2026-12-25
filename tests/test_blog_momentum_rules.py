@@ -1,6 +1,11 @@
+import argparse
+import json
+
 import numpy as np
 import pandas as pd
+import pytest
 
+from scripts import run_blog_momentum, verify_blog_backtests
 from scripts.blog_momentum_rules import (
     blog_momentum_columns,
     prepare_chan_log_ma,
@@ -162,3 +167,107 @@ def test_blog_momentum_invalid_prices_do_not_produce_rank():
     result = blog_momentum_columns(bars)
     assert np.isnan(result.loc[299, "chan_return_12m"])
     assert np.isnan(result.loc[299, "chan_weighted_13612"])
+
+
+STUDY_SESSIONS = pd.bdate_range("2023-01-02", periods=300)
+
+
+def _study_bars(quoted_sessions):
+    close = 100 + np.arange(quoted_sessions) * 0.5
+    return pd.DataFrame(
+        {
+            "open": close,
+            "high": close + 0.5,
+            "low": close - 0.5,
+            "close": close,
+            "volume": np.full(quoted_sessions, 1e6),
+        },
+        index=STUDY_SESSIONS[:quoted_sessions],
+    )
+
+
+@pytest.fixture
+def blog_study(tmp_path, monkeypatch):
+    study_dir = tmp_path / "reports/blog_momentum/offline"
+    bars_dir = study_dir / "us_etfs_bars"
+    bars_dir.mkdir(parents=True)
+    monkeypatch.setattr(run_blog_momentum, "register_blog_momentum_rules", lambda: None)
+    monkeypatch.setattr(run_blog_momentum, "build_price_fetcher", lambda: None)
+    monkeypatch.setattr(run_blog_momentum, "ETF_SYMBOLS", {"us": ("AAA",)})
+    monkeypatch.setattr(
+        verify_blog_backtests, "__file__", str(tmp_path / "scripts/verify.py")
+    )
+
+    def run(missing_sessions):
+        _study_bars(300).to_parquet(bars_dir / "SPY.parquet")
+        _study_bars(300 - missing_sessions).to_parquet(bars_dir / "AAA.parquet")
+        run_blog_momentum.run_blog_study(
+            argparse.Namespace(
+                start=STUDY_SESSIONS[270].date(),
+                end=STUDY_SESSIONS[-1].date(),
+                out_dir=str(study_dir),
+                markets=["us"],
+                assets=["etfs"],
+                strategies=["momentum_12_1"],
+            )
+        )
+        (row,) = json.loads((study_dir / "summary.json").read_text())
+        return row, study_dir / row["cell"], bars_dir / "AAA.parquet"
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("missing_sessions", "exit_reason"), [(1, "eod"), (3, "delisted"), (10, "delisted")]
+)
+def test_early_history_end_marks_blog_cell_provisional(
+    blog_study, missing_sessions, exit_reason
+):
+    row, cell_dir, _ = blog_study(missing_sessions)
+    trades = pd.read_csv(cell_dir / "trades.csv")
+    assert trades.exit_reason.tolist() == [exit_reason]
+    assert (row["status"], row["early_history_exits"]) == ("provisional", 1)
+    assert "PROVISIONAL: 1 early" in (cell_dir / "warnings.json").read_text()
+    (saved,) = json.loads((cell_dir / "early_history_exits.json").read_text())
+    assert (saved["ticker"], saved["exit_reason"]) == ("AAA", exit_reason)
+
+
+def test_full_history_blog_cell_is_completed(blog_study):
+    row, cell_dir, _ = blog_study(0)
+    assert pd.read_csv(cell_dir / "trades.csv").exit_reason.tolist() == ["eod"]
+    assert (row["status"], row["early_history_exits"]) == ("completed", 0)
+    assert not (cell_dir / "early_history_exits.json").exists()
+
+
+@pytest.mark.parametrize("placeholder_sessions", [0, 10])
+def test_blog_verifier_accepts_delisted_exit(blog_study, placeholder_sessions):
+    row, _, bars_path = blog_study(10)
+    bars = _study_bars(290 + placeholder_sessions)
+    bars.loc[STUDY_SESSIONS[290] :, "volume"] = 0
+    bars.to_parquet(bars_path)
+    verify_blog_backtests.verify_blog_backtests()
+    checks = json.loads((bars_path.parents[2] / "verification.json").read_text())
+    assert [(check["cell"], check["trades"]) for check in checks] == [(row["cell"], 1)]
+
+
+@pytest.mark.parametrize(
+    ("missing_sessions", "fill"),
+    [(10, "entry_date"), (0, "entry_date"), (0, "exit_date")],
+)
+@pytest.mark.parametrize("bar_missing", [True, False])
+def test_blog_verifier_rejects_non_trading_fill(
+    blog_study, missing_sessions, fill, bar_missing
+):
+    _, cell_dir, bars_path = blog_study(missing_sessions)
+    fill_day = pd.Timestamp(pd.read_csv(cell_dir / "trades.csv")[fill].item())
+    bars = pd.read_parquet(bars_path)
+    if bar_missing:
+        bars = bars.drop(index=fill_day)
+    else:
+        bars.loc[fill_day, "volume"] = 0
+    bars.to_parquet(bars_path)
+    with pytest.raises(
+        KeyError if bar_missing else ValueError,
+        match=str(fill_day.date()) if bar_missing else f"non-trading fill.*{fill}",
+    ):
+        verify_blog_backtests.verify_blog_backtests()
