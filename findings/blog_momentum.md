@@ -121,7 +121,7 @@ Prices for delisted or renamed securities can also be incomplete.
 The frozen fetch adapter removes non-finite or nonpositive OHLC bars and zero-volume instrument bars before simulation.
 Removed placeholder sessions cannot generate signals or fills, and holding periods count the remaining observed sessions.
 The engine can still force an exit at a symbol's last quote if its history ends before the study window ends.
-Every cell with such an early `eod` exit is marked `provisional`, and the affected trades are saved separately.
+Every cell with such an early exit, labelled `eod` or `delisted`, is marked `provisional`, and the affected trades are saved separately.
 Those exits are valuation assumptions, not verified historical sales.
 Missing-price warnings must be read next to returns.
 
