@@ -550,7 +550,16 @@ def test_cli_accepts_arbitrary_periods(period, expected_start):
     fetcher = StubSectorFetcher()
     result = CliRunner().invoke(
         cli,
-        ["sector-rotation", "--period", period, "--as-of", "2026-01-06", "--csv"],
+        [
+            "sector-rotation",
+            "--group",
+            "cnc_machines",
+            "--period",
+            period,
+            "--as-of",
+            "2026-01-06",
+            "--csv",
+        ],
         obj=fetcher,
     )
     assert result.exit_code == 0, result.output
