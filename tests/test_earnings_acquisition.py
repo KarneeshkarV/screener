@@ -469,6 +469,55 @@ def _inject_fmp(monkeypatch, *, api_key="k", payload=None, boom=False):
     monkeypatch.setattr(fmp, "FmpClient", _Client)
 
 
+@pytest.mark.parametrize(
+    "failure", [{"api_key": None}, {"boom": True}, {"payload": {"error": "down"}}]
+)
+def test_fmp_retries_failed_misses_and_reads_good_cache_without_key(
+    tmp_path, monkeypatch, failure
+):
+    from screener import cache
+
+    monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
+    _inject_fmp(monkeypatch, **failure)
+    fetch = earnings_dates.fetch_earnings_dates_fmp
+    assert fetch("AAA") is None
+    _inject_fmp(monkeypatch, payload=[{"date": date.today().isoformat(), "eps": 3.5}])
+    frame = fetch("AAA")
+    assert frame is not None
+    assert frame["Reported EPS"].tolist() == [3.5]
+    _inject_fmp(monkeypatch, api_key=None)
+    pd.testing.assert_frame_equal(fetch("AAA"), frame, check_like=True)
+
+
+@pytest.mark.parametrize(
+    "provider", ["earnings_yf", "earnings_nse", "analyst", "iv_yf", "iv_nse"]
+)
+def test_transient_provider_exception_is_not_cached(tmp_path, monkeypatch, provider):
+    from screener import cache
+
+    monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
+    calls = []
+
+    def fail(*args, **kwargs):
+        calls.append(1)
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr(yf, "Ticker", fail)
+    _inject_nselive(monkeypatch, types.SimpleNamespace(corporate_announcements=fail))
+    monkeypatch.setattr(sentiment, "fetch_option_chain", fail)
+    fetch = {
+        "earnings_yf": lambda: earnings_dates.fetch_earnings_dates_yf("AAA"),
+        "earnings_nse": earnings_dates.fetch_earnings_dates_nse,
+        "analyst": lambda: sentiment.fetch_analyst_sentiment("AAA"),
+        "iv_yf": lambda: sentiment.fetch_iv_sentiment_yf("AAA"),
+        "iv_nse": lambda: sentiment.fetch_iv_sentiment_nse("AAA"),
+    }[provider]
+    assert fetch() is None
+    assert fetch() is None
+    assert len(calls) == 2
+    assert not list(tmp_path.rglob("*.json"))
+
+
 def test_fetch_earnings_dates_fmp_cache_hit(monkeypatch):
     recs = earnings_dates._earnings_to_records(
         _earnings_df(["2024-01-15"], eps_est=[1.0], reported=[1.2], surprise=[20.0])
@@ -683,7 +732,7 @@ def test_collect_india_no_nse(monkeypatch):
 
 def _recent_quarter_dates():
     today = pd.Timestamp(date.today()).normalize()
-    ann = today - pd.Timedelta(days=90)
+    ann = (today - pd.Timedelta(days=90)).replace(day=15)
     prior_ann = ann - pd.Timedelta(days=95)
     return ann, prior_ann
 
@@ -1212,3 +1261,37 @@ def test_the_earliest_nse_filing_of_a_day_sets_the_release_flag(
 def test_a_release_between_an_early_and_the_regular_close_reads_as_before():
     stamp = pd.Timestamp("2024-11-29 14:00", tz="America/New_York")
     assert earnings_dates._released_before_close(stamp, "AAPL") is True
+
+
+def test_nse_transport_failure_does_not_cache_an_empty_sentiment(tmp_path, monkeypatch):
+    from screener import cache
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
+    fetch = Mock(side_effect=[None, {"records": {"data": []}}])
+    monkeypatch.setattr(sentiment, "fetch_option_chain", fetch)
+    for _ in range(3):
+        assert sentiment.fetch_iv_sentiment_nse("AAA") is None
+    assert fetch.call_count == 2
+
+
+def test_cache_write_error_keeps_successful_earnings_and_sentiment(
+    tmp_path, monkeypatch, caplog
+):
+    from screener import cache
+
+    def full_disk(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
+    monkeypatch.setattr(cache, "write_json", full_disk)
+    ticker = _FakeTicker(
+        earnings_dates=_earnings_df([date.today().isoformat()], reported=[1.25]),
+        upgrades=pd.DataFrame({"Action": ["up", "up", "down"]}),
+    )
+    monkeypatch.setattr(yf, "Ticker", lambda tk: ticker)
+    analyst = sentiment.fetch_analyst_sentiment("AAA")
+    earnings = earnings_dates.fetch_earnings_dates_yf("AAA")
+    assert analyst is not None and analyst["net"] == 1
+    assert earnings is not None and earnings["Reported EPS"].tolist() == [1.25]
+    assert caplog.text.count("disk full") == 2

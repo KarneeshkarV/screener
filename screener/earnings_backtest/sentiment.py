@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, date, datetime, time
 from typing import TYPE_CHECKING, Any, cast
 
@@ -21,6 +22,26 @@ else:
     yf = _optional.load("yfinance")
 
 logger = logging.getLogger(__name__)
+
+
+def _cached_sentiment(
+    namespace: str, key: str | tuple[str, str], fetch: Callable[[], dict | None]
+) -> dict | None:
+    try:
+        return cached_json_call(
+            namespace,
+            key,
+            ttl_seconds=SENTIMENT_CACHE_DAYS * 86_400,
+            refresh=False,
+            fetch=fetch,
+            best_effort_write=True,
+        )
+    except Exception as exc:
+        logger.debug(
+            "sentiment_fetch_failed",
+            extra={"provider": namespace, "key": key, "error": str(exc)},
+        )
+        return None
 
 
 def fetch_analyst_sentiment(ticker: str, market: str = "us") -> dict | None:
@@ -57,21 +78,9 @@ def fetch_analyst_sentiment(ticker: str, market: str = "us") -> dict | None:
             }
             return cast("dict[Any, Any] | None", jsonable(result))
 
-        try:
-            return call_yfinance_with_timeout(_request)
-        except Exception as exc:
-            logger.debug(
-                "analyst_sentiment_error", extra={"ticker": ticker, "error": str(exc)}
-            )
-            return None
+        return call_yfinance_with_timeout(_request)
 
-    return cached_json_call(
-        "analyst",
-        (market, ticker),
-        ttl_seconds=SENTIMENT_CACHE_DAYS * 86_400,
-        refresh=False,
-        fetch=_fetch,
-    )
+    return _cached_sentiment("analyst", (market, ticker), _fetch)
 
 
 def fetch_iv_sentiment_yf(ticker: str) -> dict | None:
@@ -119,65 +128,41 @@ def fetch_iv_sentiment_yf(ticker: str) -> dict | None:
                 "total_puts": total_puts,
             }
 
-        try:
-            return call_yfinance_with_timeout(_request)
-        except Exception as exc:
-            logger.debug(
-                "iv_sentiment_error", extra={"ticker": ticker, "error": str(exc)}
-            )
-            return None
+        return call_yfinance_with_timeout(_request)
 
-    return cached_json_call(
-        "iv_yf",
-        ticker,
-        ttl_seconds=SENTIMENT_CACHE_DAYS * 86_400,
-        refresh=False,
-        fetch=_fetch,
-    )
+    return _cached_sentiment("iv_yf", ticker, _fetch)
 
 
 def fetch_iv_sentiment_nse(symbol: str) -> dict | None:
 
     def _fetch() -> dict | None:
-        try:
-            raw = fetch_option_chain(symbol)
-            if not raw or "records" not in raw:
-                return None
-            if not (raw.get("records") or {}).get("data"):
-                return None
-
-            chain = parse_nse_chain(raw, symbol=symbol)
-            if chain is None:
-                return None
-            metrics = compute_chain_metrics(chain)
-
-            ce_oi = metrics.call_oi or None
-            pe_oi = metrics.put_oi
-            pc_ratio = round(pe_oi / ce_oi, 4) if ce_oi else 1.0
-
-            median_iv = (
-                metrics.median_iv * 100.0 if metrics.median_iv is not None else None
-            )
-            result = {
-                "pc_ratio": pc_ratio,
-                "median_iv": round(median_iv, 2) if median_iv is not None else None,
-                "total_calls": int(metrics.call_volume),
-                "total_puts": int(metrics.put_volume),
-            }
-            return result
-        except Exception as exc:
-            logger.debug(
-                "nse_iv_sentiment_error", extra={"symbol": symbol, "error": str(exc)}
-            )
+        raw = fetch_option_chain(symbol)
+        if raw is None:
+            raise ValueError("NSE option chain unavailable")
+        if "records" not in raw:
+            return None
+        if not (raw.get("records") or {}).get("data"):
             return None
 
-    return cached_json_call(
-        "iv_nse",
-        symbol,
-        ttl_seconds=SENTIMENT_CACHE_DAYS * 86_400,
-        refresh=False,
-        fetch=_fetch,
-    )
+        chain = parse_nse_chain(raw, symbol=symbol)
+        if chain is None:
+            return None
+        metrics = compute_chain_metrics(chain)
+
+        ce_oi = metrics.call_oi or None
+        pe_oi = metrics.put_oi
+        pc_ratio = round(pe_oi / ce_oi, 4) if ce_oi else 1.0
+
+        median_iv = metrics.median_iv * 100.0 if metrics.median_iv is not None else None
+        result = {
+            "pc_ratio": pc_ratio,
+            "median_iv": round(median_iv, 2) if median_iv is not None else None,
+            "total_calls": int(metrics.call_volume),
+            "total_puts": int(metrics.put_volume),
+        }
+        return result
+
+    return _cached_sentiment("iv_nse", symbol, _fetch)
 
 
 def fetch_iv_sentiment(ticker: str, market: str = "us") -> dict | None:
