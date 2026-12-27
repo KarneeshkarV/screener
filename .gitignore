@@ -22,7 +22,6 @@ coverage.xml
 
 # Generated local reports
 *.html
-!scripts/nifty500_pit_sweep_viewer.html
 *_report_*.md
 picks_today.json
 picks_today.md

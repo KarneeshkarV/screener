@@ -9,6 +9,9 @@ config-flag variants that change fills, ranking, or candidate gates.
     uv run python scripts/run_nifty500_pit_strategy_sweep.py --smoke
     uv run python scripts/run_nifty500_pit_strategy_sweep.py --report-only
 
+The sweep writes Markdown, CSV and JSON reports.
+An optional nifty500_pit_sweep_viewer.html beside this script is copied to index.html.
+
 Callable-only plugins (``bb_pattern``, ``heikin_ashi``, ``rsi_pattern``,
 ``shooting_star``) have no entry/exit expressions and are skipped.
 
@@ -1240,11 +1243,9 @@ def build_csv(rows: list[dict[str, Any]]) -> str:
 
 
 def write_report(out_dir: Path, universe_note: str) -> None:
-    viewer = Path(__file__).with_name("nifty500_pit_sweep_viewer.html").read_text()
     rows = load_runs(out_dir)
     (out_dir / "report.md").write_text(build_markdown(rows, universe_note))
     (out_dir / "results.csv").write_text(build_csv(rows))
-    (out_dir / "index.html").write_text(viewer)
     (out_dir / "configs.json").write_text(
         json.dumps(build_config_catalog(), indent=2) + "\n"
     )
@@ -1276,6 +1277,9 @@ def write_report(out_dir: Path, universe_note: str) -> None:
             indent=2,
         )
     )
+    viewer = Path(__file__).with_name("nifty500_pit_sweep_viewer.html")
+    if viewer.is_file():
+        (out_dir / "index.html").write_bytes(viewer.read_bytes())
     print(f"Wrote report for {len(rows)} runs -> {out_dir / 'report.md'}")
 
 

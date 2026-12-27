@@ -22,13 +22,14 @@ def baseline(strategy, sharpe):
 
 
 @pytest.mark.parametrize("populated", [False, True])
-def test_report_only_builds_viewer_without_provider_setup(
+def test_report_only_works_without_viewer_or_provider_setup(
     tmp_path, monkeypatch, populated
 ):
     def forbid():
         pytest.fail("report-only initialized live data sources")
 
     monkeypatch.setattr(sweep, "configure_fmp_sources", forbid)
+    monkeypatch.setattr(sweep, "__file__", str(tmp_path / "sweep.py"))
     monkeypatch.setattr(
         sys, "argv", ["sweep", "--report-only", "--out-dir", str(tmp_path)]
     )
@@ -36,8 +37,8 @@ def test_report_only_builds_viewer_without_provider_setup(
         for name, score in [("below", -0.5), ("flat", 0.0), ("missing", None)]:
             sweep.write_run(sweep.run_path(tmp_path, name), baseline(name, score))
     assert sweep.main() == 0
-    template = Path(sweep.__file__).with_name("nifty500_pit_sweep_viewer.html")
-    assert (tmp_path / "index.html").read_bytes() == template.read_bytes()
+    assert not (tmp_path / "index.html").exists()
+    assert json.loads((tmp_path / "skipped.json").read_text())["callable_only"]
     assert json.loads((tmp_path / "configs.json").read_text())["baseline"]["cli"]
     with (tmp_path / "results.csv").open() as stream:
         rows = list(csv.DictReader(stream))
@@ -107,14 +108,12 @@ def test_report_skips_malformed_runs_and_keeps_multiline_failures_in_one_row(
     assert capsys.readouterr().err.count("Skipping incomplete run") == 4
 
 
-def test_missing_viewer_preserves_existing_report(tmp_path, monkeypatch):
+def test_report_copies_optional_local_viewer(tmp_path, monkeypatch):
     monkeypatch.setattr(sweep, "__file__", str(tmp_path / "sweep.py"))
-    report = tmp_path / "report.md"
-    report.write_text("existing")
-    with pytest.raises(FileNotFoundError):
-        sweep.write_report(tmp_path, "")
-    assert report.read_text() == "existing"
-    assert not (tmp_path / "results.csv").exists()
+    viewer = tmp_path / "nifty500_pit_sweep_viewer.html"
+    viewer.write_text("local viewer")
+    sweep.write_report(tmp_path, "")
+    assert (tmp_path / "index.html").read_bytes() == viewer.read_bytes()
 
 
 def test_smoke_failure_sets_exit_status(tmp_path, monkeypatch):
