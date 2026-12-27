@@ -483,3 +483,90 @@ def test_dry_powder_moves_sleeve_in_steps_and_resets_on_a_new_high():
     day2 = day1 * (1 + 0.8 * (0.7 / 0.85 - 1))
     day3 = day2 * (1.1 / 0.7)
     np.testing.assert_allclose(out, [1.0, day1, day2, day3])
+
+
+@pytest.mark.parametrize(
+    "status,payload", [(500, []), (200, {"error": "blocked"}), (200, [{}])]
+)
+def test_action_fetch_retries_failures_and_caches_a_real_empty_reply(
+    tmp_path, monkeypatch, capsys, status, payload
+):
+    import requests
+    from unittest.mock import Mock
+
+    script = india_pit_bhavcopy
+    monkeypatch.setattr(script, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(script, "entity_members", lambda: {})
+    monkeypatch.setattr(script, "universe_entities", lambda paths: {"ABC"})
+    monkeypatch.setattr(script.time, "sleep", lambda seconds: None)
+    from contextlib import nullcontext
+
+    session = Mock()
+    monkeypatch.setattr(script.requests, "Session", lambda: nullcontext(session))
+
+    def get(url, **kw):
+        response = Mock()
+        if url == script.ACTIONS_URL:
+            if status >= 400:
+                response.raise_for_status.side_effect = requests.HTTPError(str(status))
+            response.json.return_value = payload
+        return response
+
+    session.get.side_effect = get
+    script.fetch_actions([])
+    path = script.actions_path("ABC")
+    assert not path.exists()
+    assert "ABC" in capsys.readouterr().out
+    path.parent.mkdir(exist_ok=True)
+    path.write_text('{"error":"old failure"}')
+    status, payload = 200, []
+    script.fetch_actions([])
+    assert path.read_text() == "[]"
+    session.get.reset_mock()
+    script.fetch_actions([])
+    session.get.assert_not_called()
+
+
+def test_bhavcopy_uses_current_yahoo_cache_for_splits_and_price_checks(
+    tmp_path, monkeypatch
+):
+    from screener.backtester.data import YFinancePriceFetcher
+    from screener.backtester.price_cache import save_cached_frame
+
+    script = india_pit_bhavcopy
+    monkeypatch.setattr(script, "YAHOO_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(script, "DATA_DIR", tmp_path)
+    dates = pd.bdate_range("2024-01-01", periods=260)
+    frame = pd.DataFrame(
+        {"stock_splits": 0.0, "adj_close": np.arange(260) + 100.0}, index=dates
+    )
+    frame.loc[dates[55], "stock_splits"] = 2.0
+    key = YFinancePriceFetcher(cache_dir=tmp_path)._cache_key("ABC.NS")
+    save_cached_frame(key, frame, tmp_path)
+    assert script.yahoo_split_events(["ABC"]) == {dates[55]: 2.0}
+    (tmp_path / "prices").mkdir()
+    frame.to_parquet(tmp_path / "prices/ABC.parquet")
+    members = tmp_path / "members.csv"
+    members.write_text("effective_date,symbol\n2024-07-01,ABC.NS\n")
+    script.check(members)
+    result = pd.read_csv(tmp_path / "yf_compare.csv")
+    assert result["entity"].tolist() == ["ABC"]
+    assert result["tr_ratio"].tolist() == [1.0]
+
+
+def test_load_actions_checks_only_relevant_series(tmp_path, monkeypatch):
+    import json
+
+    script = india_pit_bhavcopy
+    monkeypatch.setattr(script, "DATA_DIR", tmp_path)
+    path = script.actions_path("ABC")
+    path.parent.mkdir()
+    equity = {"series": "EQ", "exDate": "12-Jan-2026", "subject": "Bonus 1:1"}
+    irrelevant = {"series": "N1", "exDate": None, "subject": None}
+    path.write_text(json.dumps([equity, irrelevant]))
+    assert script.load_actions(["ABC"]) == [
+        CorporateAction(pd.Timestamp("2026-01-12"), ActionTerms(split=2.0), 0.0)
+    ]
+    path.write_text(json.dumps([equity, dict(irrelevant, series="BE")]))
+    with pytest.raises(ValueError, match="Invalid corporate actions"):
+        script.load_actions(["ABC"])

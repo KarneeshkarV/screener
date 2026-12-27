@@ -493,23 +493,28 @@ def test_a_recipe_without_a_floor_never_logs_floor_drops(
     assert [r for r in caplog.records if r.name == _LOGGER_NAME] == []
 
 
-def test_a_fresh_last_bar_scores_normally(caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("as_of", [_AS_OF, _INDEX[-1], _INDEX[-1].to_pydatetime()])
+def test_a_fresh_last_bar_scores_normally(
+    as_of, caplog: pytest.LogCaptureFixture
+) -> None:
     bars = _bars(100.0, 0.002)
     fetcher = _FakeFetcher({"ALPHA.NS": bars})
     with caplog.at_level(logging.INFO, logger=_LOGGER_NAME):
         scores = bar_scores_for_tickers(
-            ["NSE:ALPHA"], _SPEC, market=_MARKET, as_of=_AS_OF, fetcher=fetcher
+            ["NSE:ALPHA"], _SPEC, market=_MARKET, as_of=as_of, fetcher=fetcher
         )
 
     assert scores["NSE:ALPHA"] == pytest.approx(float(score_bars(_SPEC, bars).iloc[-1]))
     assert [r for r in caplog.records if r.name == _LOGGER_NAME] == []
 
 
+@pytest.mark.parametrize("timezone", [None, "UTC", "Asia/Kolkata"])
 def test_a_last_bar_60_days_before_as_of_yields_nan_and_logs_stale(
+    timezone,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     stale_bars = _bars(80.0, 0.001)
-    stale_bars.index = stale_bars.index - pd.Timedelta(days=60)
+    stale_bars.index = (stale_bars.index - pd.Timedelta(days=60)).tz_localize(timezone)
     fetcher = _FakeFetcher({"ALPHA.NS": _bars(100.0, 0.002), "OLD.NS": stale_bars})
     with caplog.at_level(logging.INFO, logger=_LOGGER_NAME):
         scores = bar_scores_for_tickers(

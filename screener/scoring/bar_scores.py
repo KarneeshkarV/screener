@@ -40,11 +40,8 @@ def _stale_last_bar(series: pd.Series, as_of: date) -> bool:
     index = series.index
     if not isinstance(index, pd.DatetimeIndex) or len(index) == 0:
         return False
-    try:
-        gap_days = (pd.Timestamp(as_of) - index[-1]).days
-    except TypeError:
-        return False
-    return gap_days > STALE_BAR_ALLOWANCE_DAYS
+    last = index[-1]
+    return pd.isna(last) or (as_of - last.date()).days > STALE_BAR_ALLOWANCE_DAYS
 
 
 def _last_value(series: pd.Series, as_of: date) -> float:
@@ -149,7 +146,7 @@ def bar_scores_for_tickers(
     symbols = [str(t) for t in tickers if isinstance(t, str) or pd.notna(t)]
     if not symbols:
         return {}
-    resolved_as_of = as_of or date.today()
+    resolved_as_of = pd.Timestamp(as_of).date() if as_of is not None else date.today()
     yf_by_tv = {tv: tv_to_yf(tv, market) for tv in symbols}
     active = fetcher or build_price_fetcher(
         refresh=refresh, auto_adjust=auto_adjust, strict=strict

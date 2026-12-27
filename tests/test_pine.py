@@ -232,6 +232,24 @@ def test_breakout_expression():
     assert out.dtype == bool
 
 
+def test_nested_rolling_lookback_visits_each_call_once(monkeypatch):
+    from screener.backtester import pine
+
+    class CountingSet(set):
+        visits = 0
+
+        def __contains__(self, name):
+            self.visits += 1
+            return super().__contains__(name)
+
+    nested = "sma(" * 10 + "close" + ", 2)" * 10
+    node = parse(f"{nested} > ema(volume, 7)")
+    rolling = CountingSet(pine.ROLLING_FUNCS)
+    monkeypatch.setattr(pine, "ROLLING_FUNCS", rolling)
+    assert required_lookback(node) == 20
+    assert rolling.visits == 11
+
+
 def test_required_lookback():
     node = parse("close > sma(close, 20) and ema(close, 50) > rsi(close, 14)")
     assert required_lookback(node) == 50

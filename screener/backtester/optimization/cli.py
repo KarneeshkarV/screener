@@ -47,6 +47,7 @@ from screener.backtester.optimization.reporting import (
     write_html_report,
     write_json_report,
 )
+from screener.backtester.optimization.trials import TrialSchemaError
 from screener.backtester.optimization.walk_forward import (
     FOLD_BOUNDARY_POLICY,
     RiskFreeHurdleAmbiguity,
@@ -99,6 +100,10 @@ def _parse_values(
 
 
 def _validate_hold_values(values: list[Any]) -> list[Any]:
+    if not values:
+        raise click.BadParameter(
+            "Provide at least one hold period.", param_hint="--hold"
+        )
     for value in values:
         if value is None or int(value) < 1:
             raise click.BadParameter(f"{value!r} must be >= 1", param_hint="--hold")
@@ -445,7 +450,7 @@ def _common_options(fn: Callable[P, R]) -> Callable[P, R]:
     def checked_command(*args: P.args, **kwargs: P.kwargs) -> R:
         try:
             return fn(*args, **kwargs)
-        except RiskFreeHurdleAmbiguity as exc:
+        except (RiskFreeHurdleAmbiguity, TrialSchemaError) as exc:
             raise click.ClickException(str(exc)) from exc
         except ValidationError as exc:
             raise click.UsageError(str(exc)) from exc
@@ -474,7 +479,7 @@ def optimize_grid(**kwargs) -> None:
     cfg = _base_config(
         market=kwargs["market"],
         end_date=end_date,
-        hold=_parse_values(kwargs["hold"], int, allow_none=False)[0],
+        hold=parameter_grid["hold"][0],
         top=kwargs["top"],
         entry_expr=kwargs["entry_expr"],
         exit_expr=kwargs["exit_expr"],
@@ -592,7 +597,7 @@ def optimize_walk_forward(
     cfg = _base_config(
         market=kwargs["market"],
         end_date=end_date,
-        hold=_parse_values(kwargs["hold"], int, allow_none=False)[0],
+        hold=parameter_grid["hold"][0],
         top=kwargs["top"],
         entry_expr=kwargs["entry_expr"],
         exit_expr=kwargs["exit_expr"],
@@ -1026,8 +1031,12 @@ def research_report(
     start_date, end_date = _resolve_dates(
         kwargs.pop("start_arg"), kwargs.pop("end_arg"), kwargs.pop("years")
     )
-    kwargs.pop("json_path", None)
-    kwargs.pop("html_path", None)
+    if kwargs["json_path"] is not None or kwargs["html_path"] is not None:
+        click.echo(
+            "Warning: research-report ignores --json and --html. "
+            "Use --out to set the filename stem for both reports.",
+            err=True,
+        )
     trial_identity = _pop_trial_identity(kwargs)
 
     if param_specs:

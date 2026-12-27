@@ -312,7 +312,7 @@ def test_append_metrics_rows_enriches_with_rows_committed_by_another_writer(
     append_metrics_rows("options_race", pd.DataFrame([row(1, 0.2)]))
 
     path = cache.panel_path("options_race")
-    real_read = cache.read_frame
+    real_read = cache._read_panel_for_append
     injected = {"done": False}
 
     def read_after_other_writer(target: Path) -> pd.DataFrame | None:
@@ -322,7 +322,7 @@ def test_append_metrics_rows_enriches_with_rows_committed_by_another_writer(
             cache.write_frame(path, pd.concat([current, pd.DataFrame([row(2, 0.4)])]))
         return real_read(target)
 
-    monkeypatch.setattr(cache, "read_frame", read_after_other_writer)
+    monkeypatch.setattr(cache, "_read_panel_for_append", read_after_other_writer)
     stored = append_metrics_rows("options_race", pd.DataFrame([row(3, 0.3)]))
 
     last = stored.sort_values("as_of").iloc[-1]

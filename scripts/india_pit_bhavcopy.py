@@ -39,6 +39,7 @@ UDIFF_URL = (
 )
 SYMBOL_CHANGE_URL = "https://nsearchives.nseindia.com/content/equities/symbolchange.csv"
 ACTIONS_URL = "https://www.nseindia.com/api/corporates-corporateActions"
+ACTION_SERIES = (None, "EQ", "BE", "BZ", "-")
 ACTIONS_REFERER = "https://www.nseindia.com/companies-listing/corporate-filings-actions"
 HEADERS = {
     "User-Agent": (
@@ -316,7 +317,33 @@ def actions_path(symbol: str) -> Path:
     return DATA_DIR / "ca" / f"{symbol.replace('/', '_')}.json"
 
 
+def _action_rows(payload: object) -> list[dict]:
+    if not isinstance(payload, list) or not all(
+        isinstance(row, dict)
+        and (
+            row.get("series") not in ACTION_SERIES
+            or (
+                isinstance(row.get("exDate"), str)
+                and isinstance(row.get("subject"), str)
+            )
+        )
+        for row in payload
+    ):
+        raise ValueError("Expected a list of corporate actions with exDate and subject")
+    return payload
+
+
+def _actions_cached(symbol: str) -> bool:
+    try:
+        _action_rows(json.loads(actions_path(symbol).read_text()))
+    except (FileNotFoundError, ValueError):
+        return False
+    return True
+
+
 def fetch_actions(universes: list[Path]) -> None:
+    from screener.cache import write_json
+
     members = entity_members()
     symbols = sorted(
         {
@@ -325,36 +352,46 @@ def fetch_actions(universes: list[Path]) -> None:
             for s in members.get(entity, [entity])
         }
     )
-    todo = [symbol for symbol in symbols if not actions_path(symbol).exists()]
+    todo = [symbol for symbol in symbols if not _actions_cached(symbol)]
     print(f"{len(symbols)} symbols, {len(todo)} to fetch", flush=True)
-    actions_path("x").parent.mkdir(parents=True, exist_ok=True)
-    session = requests.Session()
-    session.get(ACTIONS_REFERER, headers=HEADERS, timeout=20)
-    for symbol in todo:
-        for attempt in range(4):
-            try:
-                response = session.get(
-                    ACTIONS_URL,
-                    params={
-                        "index": "equities",
-                        "symbol": symbol,
-                        "from_date": "01-01-2010",
-                        "to_date": date.today().strftime("%d-%m-%Y"),
-                    },
-                    headers={**HEADERS, "Referer": ACTIONS_REFERER},
-                    timeout=20,
-                )
-                rows = response.json()
+    if not todo:
+        return
+    with requests.Session() as session:
+        primed = False
+        for symbol in todo:
+            for attempt in range(4):
+                try:
+                    if not primed:
+                        session.get(
+                            ACTIONS_REFERER, headers=HEADERS, timeout=20
+                        ).raise_for_status()
+                        primed = True
+                    response = session.get(
+                        ACTIONS_URL,
+                        params={
+                            "index": "equities",
+                            "symbol": symbol,
+                            "from_date": "01-01-2010",
+                            "to_date": date.today().strftime("%d-%m-%Y"),
+                        },
+                        headers={**HEADERS, "Referer": ACTIONS_REFERER},
+                        timeout=20,
+                    )
+                    response.raise_for_status()
+                    rows = _action_rows(response.json())
+                except (requests.RequestException, ValueError) as exc:
+                    session.cookies.clear()
+                    primed = False
+                    if attempt == 3:
+                        print(
+                            f"Failed to fetch actions for {symbol}: {exc}", flush=True
+                        )
+                    else:
+                        time.sleep(2 + 3 * attempt)
+                    continue
+                write_json(actions_path(symbol), rows)
+                time.sleep(0.15)
                 break
-            except (requests.RequestException, ValueError):
-                time.sleep(2 + 3 * attempt)
-                session = requests.Session()
-                session.get(ACTIONS_REFERER, headers=HEADERS, timeout=20)
-        else:
-            print("failed", symbol, flush=True)
-            continue
-        actions_path(symbol).write_text(json.dumps(rows))
-        time.sleep(0.15)
 
 
 @dataclass(frozen=True)
@@ -418,8 +455,14 @@ def load_actions(symbols: Iterable[str]) -> list[CorporateAction]:
         path = actions_path(symbol)
         if not path.exists():
             continue
-        for row in json.loads(path.read_text()):
-            if row.get("series") in (None, "EQ", "BE", "BZ", "-"):
+        try:
+            records = _action_rows(json.loads(path.read_text()))
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid corporate actions in {path}. Fetch actions again."
+            ) from exc
+        for row in records:
+            if row.get("series") in ACTION_SERIES:
                 rows[(row["exDate"], row["subject"].strip())] = row
     actions = []
     for (ex_date, subject), row in rows.items():
@@ -435,11 +478,20 @@ def load_actions(symbols: Iterable[str]) -> list[CorporateAction]:
     return actions
 
 
+def _yahoo_path(ticker: str) -> Path:
+    from screener.backtester.data import YFinancePriceFetcher
+    from screener.backtester.price_cache import cache_path
+
+    key = YFinancePriceFetcher()._cache_key(ticker)
+    return cache_path(key, YAHOO_CACHE_DIR)
+
+
 def yahoo_split_events(symbols: Iterable[str]) -> dict[pd.Timestamp, float]:
     events: dict[pd.Timestamp, float] = {}
     for symbol in symbols:
-        path = YAHOO_CACHE_DIR / f"{symbol}.NS__full_turnover_v3.parquet"
+        path = _yahoo_path(f"{symbol}.NS")
         if not path.exists():
+            print(f"No Yahoo split history for {symbol} at {path}")
             continue
         splits = pd.read_parquet(path, columns=["stock_splits"])["stock_splits"]
         splits.index = pd.to_datetime(splits.index)
@@ -605,8 +657,9 @@ def check(universe: Path) -> None:
             (path.stem, day.date(), round(ratio, 3))
             for day, ratio in step[(step < 0.7) | (step > EVENT_GAP)].items()
         )
-        yahoo_path = YAHOO_CACHE_DIR / f"{ticker}__full_turnover_v3.parquet"
+        yahoo_path = _yahoo_path(ticker)
         if not yahoo_path.exists():
+            print(f"No Yahoo price comparison for {ticker} at {yahoo_path}")
             continue
         yahoo = pd.read_parquet(yahoo_path, columns=["adj_close"])["adj_close"]
         yahoo.index = pd.to_datetime(yahoo.index)

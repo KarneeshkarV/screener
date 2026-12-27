@@ -4,6 +4,8 @@ import hashlib
 import math
 import os
 import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -139,29 +141,73 @@ class TrialSearchStats:
     sharpes: tuple[float, ...]
 
 
-def _connect(db_path: Path) -> sqlite3.Connection:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path))
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    _ensure_schema(conn)
-    return conn
+class TrialSchemaError(ValueError):
+    """The selected database cannot safely store optimization trials."""
 
 
-def _ensure_schema(conn: sqlite3.Connection) -> None:
-    rows = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='trials'"
-    ).fetchall()
-    if rows:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(trials)").fetchall()}
-        if "trial_key" not in cols:
-            conn.execute("DROP TABLE trials")
-            conn.commit()
-    conn.executescript(_SCHEMA)
+def _check_trial_schema(
+    conn: sqlite3.Connection, path: Path, *, writing: bool = False
+) -> bool:
+    columns = list(conn.execute("PRAGMA table_info(trials)"))
+    if not columns:
+        return False
+    required = {
+        "experiment_id",
+        "trial_key",
+        "params_json",
+        "status",
+        "score",
+        "sharpe",
+        "metrics_json",
+        "error",
+        "trade_count",
+        "created_ts",
+    }
+    missing = required.difference(row[1] for row in columns)
+    indexes = list(conn.execute("PRAGMA index_list(trials)"))
+    # SQLite assigns an INTEGER PRIMARY KEY itself when it aliases the rowid.
+    has_pk_index = any(index[3] == "pk" for index in indexes)
+    unsupplied = [
+        name
+        for _, name, kind, not_null, default, pk in columns
+        if name not in required
+        and not_null
+        and (default is None or default.upper() == "NULL")
+        and not (pk and kind.upper() == "INTEGER" and not has_pk_index)
+    ]
+    if missing:
+        reason = "missing columns " + ", ".join(sorted(missing))
+    elif writing and unsupplied:
+        reason = "required columns without defaults " + ", ".join(unsupplied)
+    else:
+        for index in indexes:
+            if not index[2] or index[4]:
+                continue
+            keys = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM pragma_index_info(?) ORDER BY seqno", (index[1],)
+                )
+            ]
+            if len(keys) == 2 and set(keys) == {"experiment_id", "trial_key"}:
+                return True
+        reason = "missing unique key on (experiment_id, trial_key)"
+    raise TrialSchemaError(
+        f"Incompatible trials table in {path} ({reason}). "
+        "Migrate the existing register or select a different --trial-db."
+    )
 
 
-def _params_key(params: dict[str, Any]) -> str:
-    return dumps_strict_json(params)
+@contextmanager
+def _writer(path: Path) -> Iterator[sqlite3.Connection]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as conn:
+        _check_trial_schema(conn, path, writing=True)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.executescript(_SCHEMA)
+        with conn:
+            yield conn
 
 
 def _finite_sharpe(metrics: dict[str, float] | None) -> float | None:
@@ -203,14 +249,13 @@ def record_trial(
             score_value = number
         else:
             score_value = None
-    conn = _connect(path)
-    try:
+    with _writer(path) as conn:
         conn.execute(
             _UPSERT_TRIAL,
             (
                 experiment_id,
                 trial_key,
-                _params_key(params),
+                dumps_strict_json(params),
                 status,
                 score_value,
                 sharpe,
@@ -219,9 +264,6 @@ def record_trial(
                 int(trade_count),
             ),
         )
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def record_attempted_trials(
@@ -232,19 +274,15 @@ def record_attempted_trials(
 ) -> None:
     if not trials:
         return
-    conn = _connect(resolve_trial_db_path(db_path))
-    try:
+    with _writer(resolve_trial_db_path(db_path)) as conn:
         conn.executemany(
             _INSERT_ATTEMPTED_TRIAL,
             [
-                (experiment_id, key, _params_key(params), "attempted")
+                (experiment_id, key, dumps_strict_json(params), "attempted")
                 + (None, None, None, None, 0)
                 for key, params in trials
             ],
         )
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def load_trial_search_stats(
@@ -261,26 +299,20 @@ def load_trial_search_stats(
         ):
             raise ValueError("n_trials_effective must be an int >= 1 when provided")
     path = resolve_trial_db_path(db_path)
-    rows: list[tuple[Any, Any]]
-    if not path.exists():
-        rows = []
-    else:
-        conn = _connect(path)
-        try:
-            rows = conn.execute(
-                "SELECT status, sharpe FROM trials WHERE experiment_id = ?",
-                (experiment_id,),
-            ).fetchall()
-        finally:
-            conn.close()
     sharpes: list[float] = []
-    for _status, sharpe in rows:
-        if sharpe is None:
-            continue
-        value = float(sharpe)
-        if math.isfinite(value):
-            sharpes.append(value)
-    nominal = len(rows)
+    nominal = 0
+    if path.exists():
+        uri = path.absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            if _check_trial_schema(conn, path):
+                rows = conn.execute(
+                    "SELECT sharpe FROM trials WHERE experiment_id = ?",
+                    (experiment_id,),
+                )
+                for (sharpe,) in rows:
+                    nominal += 1
+                    if sharpe is not None and math.isfinite(float(sharpe)):
+                        sharpes.append(float(sharpe))
     if n_trials_effective is not None:
         if nominal < 1 or n_trials_effective > nominal:
             raise ValueError(

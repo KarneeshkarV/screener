@@ -14,6 +14,7 @@ from screener import universes
 from screener.backtester.models import BacktestConfig
 from screener.backtester.rolling import backtest_rolling
 from screener.backtester.rolling_simulation import run_rolling_backtest
+from tests.backtest_helpers import rolling_request
 
 _SP500_HTML = """
 <html><body>
@@ -220,59 +221,14 @@ def test_default_point_in_time_does_not_reject_ticker_universe():
 def _request(**overrides):
     from datetime import datetime
 
-    from screener.backtester.workflow import BacktestRequest
-
     params = dict(
-        mode="rolling",
-        context_obj=None,
-        market="us",
-        hold=20,
-        top=10,
-        entry_expr="close > 0",
-        exit_expr=None,
-        strategy_name=None,
-        stop_loss=None,
-        take_profit=None,
-        trailing_stop=None,
-        slippage_bps=0.0,
-        commission_bps=0.0,
-        cost_model="flat",
-        initial_capital=100_000.0,
-        benchmark=None,
         tickers=None,
-        universe=None,
-        universe_config=None,
-        universe_file=None,
-        max_universe=0,
-        min_price=None,
-        min_avg_dollar_volume=None,
-        adv_window=20,
-        slippage_model="fixed",
-        half_spread_bps=0.0,
-        vol_impact_k=0.1,
-        no_gap_fills=False,
-        entry_order="moo",
-        entry_limit_bps=None,
-        partial_exit_args=(),
-        price_adjustment="full",
-        interval="1d",
-        output_csv=False,
-        report_path=None,
-        open_report=False,
-        sizing_rule="equal_slot",
-        compounding=True,
-        sizing_risk_pct=0.01,
-        sizing_position_pct=0.1,
-        sizing_atr_window=14,
-        sizing_atr_multiple=2.0,
-        sizing_vol_window=20,
-        intraday_only=False,
         start_arg=datetime(2024, 1, 1),
         end_arg=datetime(2024, 6, 1),
         point_in_time=True,
     )
     params.update(overrides)
-    return BacktestRequest(**params)
+    return rolling_request(**params)
 
 
 def test_the_ticker_downgrade_reports_survivorship_bias():

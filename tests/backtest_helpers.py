@@ -11,6 +11,56 @@ from screener.backtester.day_loop import DayLoop, _force_close_open_slots
 from screener.backtester.fills import FillModel
 from screener.backtester.models import BacktestConfig, Trade
 from screener.backtester.portfolio import Portfolio
+from screener.backtester.workflow import BacktestRequest
+
+
+def rolling_request(**overrides: Any) -> BacktestRequest:
+    values = dict(
+        mode="rolling",
+        context_obj=None,
+        market="us",
+        hold=20,
+        top=10,
+        entry_expr="close > 0",
+        exit_expr=None,
+        strategy_name=None,
+        stop_loss=None,
+        take_profit=None,
+        trailing_stop=None,
+        slippage_bps=0.0,
+        commission_bps=0.0,
+        cost_model="flat",
+        initial_capital=100_000.0,
+        benchmark=None,
+        tickers="AAPL",
+        universe_file=None,
+        max_universe=0,
+        min_price=None,
+        min_avg_dollar_volume=None,
+        adv_window=20,
+        slippage_model="fixed",
+        half_spread_bps=0.0,
+        vol_impact_k=0.1,
+        no_gap_fills=False,
+        entry_order="moo",
+        entry_limit_bps=None,
+        partial_exit_args=(),
+        price_adjustment="full",
+        interval="1d",
+        output_csv=False,
+        report_path=None,
+        open_report=False,
+        sizing_rule="equal_slot",
+        compounding=True,
+        sizing_risk_pct=0.01,
+        sizing_position_pct=0.1,
+        sizing_atr_window=14,
+        sizing_atr_multiple=2.0,
+        sizing_vol_window=20,
+        intraday_only=False,
+    )
+    values.update(overrides)
+    return BacktestRequest(**values)
 
 
 @dataclass(frozen=True)

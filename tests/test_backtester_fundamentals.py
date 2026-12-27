@@ -15,6 +15,7 @@ from screener.backtester import fundamentals
 from screener.backtester.models import BacktestConfig
 from screener.backtester.rolling_simulation import run_rolling_backtest
 from screener.cli import cli
+from tests.backtest_helpers import rolling_request
 from tests.conftest import StubPriceFetcher, make_bars
 
 
@@ -239,7 +240,11 @@ def test_fmp_provider_accepts_india_market(monkeypatch):
     monkeypatch.setattr(fundamentals, "load_env_file", lambda: None)
     monkeypatch.setenv("FMP_API_KEY", "x")
     run = resolve_backtest_run(
-        _rolling_request(market="india", fundamentals_provider="fmp")
+        rolling_request(
+            context_obj=StubPriceFetcher({}),
+            market="india",
+            fundamentals_provider="fmp",
+        )
     )
 
     assert run.config.fundamentals_provider == "fmp"
@@ -420,64 +425,17 @@ def test_referenced_fundamental_fields_detects_known_fields():
     assert referenced_fundamental_fields("close > 0", "pe_ttm > 30") == {"pe_ttm"}
 
 
-def _rolling_request(**overrides):
-    from screener.backtester.workflow import BacktestRequest
-
-    values = dict(
-        mode="rolling",
-        context_obj=StubPriceFetcher({}),
-        market="us",
-        hold=20,
-        top=10,
-        entry_expr="close > 0",
-        exit_expr=None,
-        strategy_name=None,
-        stop_loss=None,
-        take_profit=None,
-        trailing_stop=None,
-        slippage_bps=0.0,
-        commission_bps=0.0,
-        cost_model="flat",
-        initial_capital=100_000.0,
-        benchmark=None,
-        tickers="AAPL",
-        universe_file=None,
-        max_universe=0,
-        min_price=None,
-        min_avg_dollar_volume=None,
-        adv_window=20,
-        slippage_model="fixed",
-        half_spread_bps=0.0,
-        vol_impact_k=0.1,
-        no_gap_fills=False,
-        entry_order="moo",
-        entry_limit_bps=None,
-        partial_exit_args=(),
-        price_adjustment="full",
-        interval="1d",
-        output_csv=False,
-        report_path=None,
-        open_report=False,
-        sizing_rule="equal_slot",
-        compounding=True,
-        sizing_risk_pct=0.01,
-        sizing_position_pct=0.1,
-        sizing_atr_window=14,
-        sizing_atr_multiple=2.0,
-        sizing_vol_window=20,
-        intraday_only=False,
-    )
-    values.update(overrides)
-    return BacktestRequest(**values)
-
-
 def test_rolling_auto_enables_fundamentals_for_fundamental_expr(monkeypatch):
     from screener.backtester.workflow import resolve_backtest_run
 
     monkeypatch.setattr(fundamentals, "load_env_file", lambda: None)
     monkeypatch.setenv("FMP_API_KEY", "x")
     run = resolve_backtest_run(
-        _rolling_request(strategy_name="ema150_200_revenue_up_3q", entry_expr=None)
+        rolling_request(
+            context_obj=StubPriceFetcher({}),
+            strategy_name="ema150_200_revenue_up_3q",
+            entry_expr=None,
+        )
     )
 
     assert run.config.fundamentals_provider == "fmp"
@@ -488,7 +446,10 @@ def test_rolling_does_not_enable_fundamentals_for_price_only_expr():
     from screener.backtester.workflow import resolve_backtest_run
 
     run = resolve_backtest_run(
-        _rolling_request(entry_expr="ema(close, 150) > ema(close, 200)")
+        rolling_request(
+            context_obj=StubPriceFetcher({}),
+            entry_expr="ema(close, 150) > ema(close, 200)",
+        )
     )
 
     assert run.config.fundamentals_provider is None
@@ -501,7 +462,8 @@ def test_rolling_unions_referenced_field_into_explicit_field_list(monkeypatch):
     monkeypatch.setattr(fundamentals, "load_env_file", lambda: None)
     monkeypatch.setenv("FMP_API_KEY", "x")
     run = resolve_backtest_run(
-        _rolling_request(
+        rolling_request(
+            context_obj=StubPriceFetcher({}),
             entry_expr="revenue_up_3q > 0",
             fundamental_field_args=("roe_ttm",),
         )

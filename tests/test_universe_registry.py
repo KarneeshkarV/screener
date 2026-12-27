@@ -13,6 +13,7 @@ import pytest
 from screener import universes
 from screener.backtester.core import _resolve_universe
 from screener.backtester.rolling_candidates import _build_rolling_candidate_matrices
+from tests.backtest_helpers import rolling_request
 
 
 def test_builtin_registry_includes_richer_indices() -> None:
@@ -68,6 +69,21 @@ symbols = ["NSE:RELIANCE", "NSE:TCS", "NSE:RELIANCE"]
     assert selection.symbols == ("NSE:RELIANCE", "NSE:TCS")
     assert selection.benchmark == "^NSEI"
     assert "sha256:" in selection.source
+
+
+def test_snapshot_csv_cannot_silently_extend_a_membership_window(tmp_path):
+    snapshots = tmp_path / "members.csv"
+    snapshots.write_text(
+        "effective_date,symbol\n2024-01-01,AAA\ninvalid,BBB\n2024-07-01,CCC\n"
+    )
+    config = tmp_path / "universes.yaml"
+    config.write_text(
+        "universes:\n  tiny: {type: snapshots, market: us, path: members.csv}\n"
+    )
+    with pytest.raises(ValueError, match="members.csv.*effective_date.*3"):
+        universes.load_universe_selection(
+            "tiny", market="us", as_of=date(2024, 12, 31), config_path=config
+        )
 
 
 def test_custom_snapshot_csv_builds_half_open_membership_windows(tmp_path) -> None:
@@ -462,7 +478,7 @@ def test_shipped_nifty500_pit_config_yields_delisted_members() -> None:
 def test_universe_note_flags_a_start_before_the_first_snapshot(tmp_path) -> None:
     from datetime import datetime
 
-    from screener.backtester.workflow import BacktestRequest, resolve_backtest_run
+    from screener.backtester.workflow import resolve_backtest_run
 
     snapshots = tmp_path / "snapshots.csv"
     snapshots.write_text("effective_date,symbol\n2024-01-01,AAA\n2024-01-01,BBB\n")
@@ -477,51 +493,10 @@ def test_universe_note_flags_a_start_before_the_first_snapshot(tmp_path) -> None
     )
 
     def run_note(start: str) -> str:
-        request = BacktestRequest(
-            mode="rolling",
-            context_obj=None,
-            market="us",
-            hold=20,
-            top=10,
-            entry_expr="close > 0",
-            exit_expr=None,
-            strategy_name=None,
-            stop_loss=None,
-            take_profit=None,
-            trailing_stop=None,
-            slippage_bps=0.0,
-            commission_bps=0.0,
-            cost_model="flat",
-            initial_capital=100_000.0,
-            benchmark=None,
+        request = rolling_request(
             tickers=None,
             universe="tiny",
             universe_config=config,
-            universe_file=None,
-            max_universe=0,
-            min_price=None,
-            min_avg_dollar_volume=None,
-            adv_window=20,
-            slippage_model="fixed",
-            half_spread_bps=0.0,
-            vol_impact_k=0.1,
-            no_gap_fills=False,
-            entry_order="moo",
-            entry_limit_bps=None,
-            partial_exit_args=(),
-            price_adjustment="full",
-            interval="1d",
-            output_csv=False,
-            report_path=None,
-            open_report=False,
-            sizing_rule="equal_slot",
-            compounding=True,
-            sizing_risk_pct=0.01,
-            sizing_position_pct=0.1,
-            sizing_atr_window=14,
-            sizing_atr_multiple=2.0,
-            sizing_vol_window=20,
-            intraday_only=False,
             start_arg=datetime.strptime(start, "%Y-%m-%d"),
             end_arg=datetime(2024, 6, 1),
         )

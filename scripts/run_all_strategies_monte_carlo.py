@@ -27,6 +27,11 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from ._study_json import jsonable
+else:
+    from _study_json import jsonable
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT_DIR = ROOT / "reports" / "all_strategies_mc"
 UNIVERSE_CONFIG = ROOT / "universes.yaml"
@@ -148,25 +153,6 @@ def configure_fmp_sources() -> None:
 
 def window_start(years: int = YEARS, end: date = END_DATE) -> date:
     return end - timedelta(days=365 * int(years))
-
-
-def jsonable(value: Any) -> Any:
-    if value is None or isinstance(value, (str, bool, int)):
-        return value
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, date):
-        return value.isoformat()
-    if hasattr(value, "item"):
-        try:
-            return jsonable(value.item())
-        except (ValueError, AttributeError):
-            return str(value)
-    if isinstance(value, dict):
-        return {str(k): jsonable(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [jsonable(v) for v in value]
-    return str(value)
 
 
 def run_id_for(market: str, strategy: str) -> str:
