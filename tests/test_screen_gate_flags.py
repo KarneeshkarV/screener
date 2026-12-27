@@ -76,6 +76,7 @@ class TestRefusals:
         assert result.exit_code != 0
         assert "--interval" in result.output
 
+    @pytest.mark.usefixtures("nifty50_symbols")
     def test_an_intraday_interval_is_refused_with_an_earnings_blackout(self) -> None:
         request = ScreenRequest(
             market="india",

@@ -195,11 +195,10 @@ class TestPrefilter:
 
 
 class TestUniverseMode:
-    def test_a_named_index_resolves_to_tickers(self) -> None:
+    def test_a_named_index_resolves_to_tickers(self, nifty50_symbols) -> None:
         tickers = resolve_universe_tickers("nifty50", "india")
 
-        assert len(tickers) > 10
-        assert all(isinstance(t, str) and t for t in tickers)
+        assert tickers == nifty50_symbols
 
     def test_a_universe_file_resolves_and_ignores_comments(self, tmp_path) -> None:
         path = tmp_path / "u.txt"

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import date
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -76,3 +77,18 @@ def fake_provider():
         return FakeProvider()
 
     return _make
+
+
+@pytest.fixture
+def nifty50_symbols(monkeypatch, tmp_path):
+    from screener import universes
+
+    symbols = [f"STOCK{i}" for i in range(50)]
+
+    def get_csv(url, **kwargs):
+        assert url.endswith("/ind_nifty50list.csv")
+        return SimpleNamespace(text="Symbol\n" + "\n".join(symbols))
+
+    monkeypatch.setattr(universes, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(universes, "_checked_get", get_csv)
+    return symbols
