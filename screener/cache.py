@@ -4,12 +4,14 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from numbers import Number
 from pathlib import Path
 from typing import Any, TypeVar, cast
 
@@ -181,33 +183,29 @@ def panel_path(name: str) -> Path:
     return cache_area_path("panels") / f"{name}.parquet"
 
 
-def _normalize_dedupe_key_dates(
-    existing: pd.DataFrame | None, rows: pd.DataFrame, keys: list[str]
+def _normalize_panel_keys(
+    path: Path, existing: pd.DataFrame | None, rows: pd.DataFrame, keys: list[str]
 ) -> tuple[pd.DataFrame | None, pd.DataFrame]:
     out_existing = existing.copy() if existing is not None else None
     out_rows = rows.copy()
-    for key in keys:
-        key_l = key.lower()
-        if not any(part in key_l for part in ("date", "as_of", "day")):
+    for frame in (out_existing, out_rows):
+        if frame is None or frame.empty:
             continue
-        series = out_rows.get(key)
-        prior = out_existing.get(key) if out_existing is not None else None
-        sample = pd.concat(
-            [s.dropna().head(5) for s in (prior, series) if s is not None],
-            ignore_index=True,
-        )
-        if sample.empty:
-            continue
-        parsed = pd.to_datetime(sample, errors="coerce")
-        if parsed.notna().all():
-            if out_existing is not None and key in out_existing.columns:
-                out_existing[key] = pd.to_datetime(
-                    out_existing[key], errors="coerce"
-                ).dt.normalize()
-            if key in out_rows.columns:
-                out_rows[key] = pd.to_datetime(
-                    out_rows[key], errors="coerce"
-                ).dt.normalize()
+        for key in keys:
+            if key not in frame or frame[key].isna().any():
+                raise ValueError(f"Missing panel key {key} in {path}")
+            if key.lower() not in {"as_of", "date", "day"}:
+                continue
+            values = frame[key]
+            # Integers would be interpreted as nanoseconds since the epoch.
+            if not pd.api.types.is_datetime64_any_dtype(values) and any(
+                isinstance(value, Number) for value in values
+            ):
+                raise ValueError(f"Ambiguous numeric panel date in {key} of {path}")
+            parsed = pd.to_datetime(values, format="mixed", errors="coerce")
+            if parsed.isna().any():
+                raise ValueError(f"Invalid panel date in {key} of {path}")
+            frame[key] = parsed.dt.normalize()
     return out_existing, out_rows
 
 
@@ -225,6 +223,18 @@ def _file_lock(path: Path) -> Iterator[None]:
         os.close(fd)
 
 
+def _read_panel_for_append(path: Path) -> pd.DataFrame | None:
+    try:
+        stream = path.open("rb")
+    except FileNotFoundError:
+        return None
+    with stream:
+        try:
+            return pd.read_parquet(stream)
+        except (OSError, ValueError) as exc:
+            raise OSError(f"Cannot read panel {path}: {exc}") from exc
+
+
 def append_panel_snapshot(
     name: str,
     rows: pd.DataFrame,
@@ -232,13 +242,12 @@ def append_panel_snapshot(
     dedupe_keys: list[str],
     transform: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
 ) -> pd.DataFrame:
-    if rows is None or rows.empty:
-        existing = read_frame(panel_path(name))
-        return existing if existing is not None else pd.DataFrame()
     path = panel_path(name)
     with _file_lock(path):
-        existing = read_frame(path)
-        existing, rows = _normalize_dedupe_key_dates(existing, rows, dedupe_keys)
+        existing = _read_panel_for_append(path)
+        if rows is None or rows.empty:
+            return existing if existing is not None else pd.DataFrame()
+        existing, rows = _normalize_panel_keys(path, existing, rows, dedupe_keys)
         merged = (
             pd.concat([existing, rows], ignore_index=True)
             if existing is not None and not existing.empty
@@ -259,6 +268,7 @@ def cached_json_call(
     ttl_seconds: float | None,
     refresh: bool,
     fetch: Callable[[], T],
+    best_effort_write: bool = False,
 ) -> T:
     path = cache_path(namespace, stable_key(key_parts), "json")
     if not refresh and is_fresh(path, ttl_seconds):
@@ -267,7 +277,12 @@ def cached_json_call(
         if cached is not cache_miss:
             return cast(T, cached)
     value = fetch()
-    write_json(path, value)
+    try:
+        write_json(path, value)
+    except OSError as exc:
+        if not best_effort_write:
+            raise
+        logging.getLogger(__name__).warning("Cannot cache %s: %s", namespace, exc)
     return value
 
 

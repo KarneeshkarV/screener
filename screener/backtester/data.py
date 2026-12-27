@@ -358,6 +358,45 @@ def _warn_incomplete_replies(provider: str, tickers: Iterable[str]) -> None:
     )
 
 
+def _clear_rescaled_coverage(ticker: str, cache_key: str, cache_dir: Path) -> None:
+    from screener.logging_config import get_logger
+
+    _clear_coverage(cache_key, cache_dir)
+    get_logger(__name__).warning(
+        "price_cache_rescaled",
+        ticker=ticker,
+        reason=(
+            "Cached and fresh prices differ in scale or lack enough overlap to compare. "
+            "Only a complete reply can replace the cached history."
+        ),
+    )
+
+
+def _repair_window(
+    first: pd.DataFrame | None,
+    retry: pd.DataFrame,
+    stored: pd.DataFrame | None,
+    start: pd.Timestamp,
+    end: pd.Timestamp,
+    interval: str,
+    *,
+    servable_from: pd.Timestamp | None = None,
+) -> pd.DataFrame | None:
+    """Serve one complete window without stitching prices from different scales."""
+    known = _range_slice(stored, start, end) if stored is not None else None
+    # The vendor limit relaxes the date boundary, never the set of known bars.
+    available_start = max(start, servable_from) if servable_from is not None else start
+    for candidate, other in ((retry, first), (first, retry)):
+        if candidate is None or not _has_range(
+            candidate, available_start, end, interval
+        ):
+            continue
+        seen = _range_slice(other, start, end) if other is not None else None
+        if _reply_replaces(candidate, known, observed=seen):
+            return candidate
+    return None
+
+
 def _yahoo_window(
     ticker: str, frame: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp
 ) -> pd.DataFrame:
@@ -476,11 +515,15 @@ class YFinancePriceFetcher:
         self, tickers: Iterable[str], start: date, end: date
     ) -> dict[str, pd.DataFrame]:
         tickers = [t for t in tickers if t]
-        results, rescaled = self._fetch_pass(tickers, start, end, frozenset())
+        results, rescaled, failures = self._fetch_pass(tickers, start, end, {})
         if rescaled:
-            refetched, _ = self._fetch_pass(sorted(rescaled), start, end, rescaled)
-            for ticker, frame in refetched.items():
-                results.setdefault(ticker, frame)
+            refetched, _, retry_failures = self._fetch_pass(
+                sorted(rescaled), start, end, rescaled
+            )
+            results.update(refetched)
+            failures.extend(retry_failures)
+        if failures:
+            raise StaleDataError("\n".join(failures))
         if self.interval == "1d":
             from screener.backtester.nse_prices import (
                 apply_nse_exchange_prices,
@@ -497,8 +540,8 @@ class YFinancePriceFetcher:
         tickers: list[str],
         start: date,
         end: date,
-        force_full: frozenset[str],
-    ) -> tuple[dict[str, pd.DataFrame], frozenset[str]]:
+        first_replies: dict[str, pd.DataFrame],
+    ) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], list[str]]:
         results: dict[str, pd.DataFrame] = {}
         start_ts, end_ts = _inclusive_fetch_bounds(start, end, self.interval)
         cached_by_ticker: dict[str, pd.DataFrame] = {}
@@ -506,7 +549,7 @@ class YFinancePriceFetcher:
         window_by_cause: dict[str, tuple[pd.Timestamp, pd.Timestamp]] = {}
         window_by_ticker: dict[str, tuple[pd.Timestamp, pd.Timestamp]] = {}
         tail_refresh_tickers: set[str] = set()
-        replace_whole = set(force_full)
+        replace_whole = set(first_replies)
 
         def want(
             cause: str, ticker: str, first: pd.Timestamp, last: pd.Timestamp
@@ -532,7 +575,7 @@ class YFinancePriceFetcher:
             if stored is not None and not stored.empty:
                 cached_by_ticker[ticker] = stored
                 _drop_contradicted_markers(cache_key, stored, self.cache_dir)
-            distrust_cache = self.refresh or ticker in force_full
+            distrust_cache = self.refresh or ticker in first_replies
             if (
                 not distrust_cache
                 and stored is not None
@@ -617,7 +660,7 @@ class YFinancePriceFetcher:
             want(cause, ticker, fetch_start, fetch_end)
 
         if not missing:
-            return results, frozenset()
+            return results, {}, []
 
         _configure_yfinance()
         yf = _optional.load("yfinance")
@@ -629,7 +672,7 @@ class YFinancePriceFetcher:
             windows = [(fetch_start, fetch_end)]
             if self.interval != "1d":
                 windows = self._intraday_chunks(fetch_start, fetch_end)
-                if windows:
+                if windows and windows[0][0] > fetch_start:
                     servable_from.update(dict.fromkeys(group, windows[0][0]))
             for window_start, window_end in windows:
                 for i in range(0, len(group), self.batch_size):
@@ -789,7 +832,6 @@ class YFinancePriceFetcher:
                 for i, flag in enumerate(flags)
             ):
                 download_ok[ticker] = False
-        known_by_ticker: dict[str, pd.DataFrame] = {}
         incomplete: set[str] = set()
         for ticker, (window_first, window_last) in window_by_ticker.items():
             stored_frame = cached_by_ticker.get(ticker)
@@ -800,7 +842,6 @@ class YFinancePriceFetcher:
                 max(window_first, servable_from.get(ticker, window_first)),
                 window_last,
             )
-            known_by_ticker[ticker] = known
             reply = downloaded_by_ticker.get(ticker, _empty_ohlcv_frame())
             if not _reply_covers(reply, known):
                 incomplete.add(ticker)
@@ -808,24 +849,18 @@ class YFinancePriceFetcher:
                     download_ok[ticker] = False
         _warn_incomplete_replies("yfinance", incomplete)
         leftover: list[tuple[str, pd.DataFrame]] = []
-        rescaled: set[str] = set()
+        unverified: list[str] = []
+        rescaled: dict[str, pd.DataFrame] = {}
         for ticker in dict.fromkeys(t for group in missing.values() for t in group):
             cache_key = self._cache_key(ticker)
             norm = downloaded_by_ticker.get(ticker, _empty_ohlcv_frame())
+            coverage_bounds = None
             if ticker not in tail_refresh_tickers:
                 if not norm.empty:
                     _clear_empty_history(cache_key, self.cache_dir)
-                    if download_ok.get(ticker, False) and ticker not in incomplete:
-                        requested_first, requested_last = window_by_ticker[ticker]
-                        _record_coverage(
-                            cache_key,
-                            requested_first,
-                            _vendor_requested_last(ticker, requested_last),
-                            norm.index.min(),
-                            norm.index.max(),
-                            self.cache_dir,
-                        )
-                elif download_ok.get(ticker, False):
+                    if ticker not in incomplete:
+                        coverage_bounds = (norm.index.min(), norm.index.max())
+                elif ticker not in replace_whole and download_ok.get(ticker, False):
                     _record_empty_history(
                         cache_key, *window_by_ticker[ticker], self.cache_dir
                     )
@@ -837,36 +872,57 @@ class YFinancePriceFetcher:
                 or _overlap_rebased(stored, norm, self.interval)
                 or cache_merge_needs_full_download(stored, norm)
             ):
-                from screener.logging_config import get_logger
-
-                get_logger(__name__).warning(
-                    "price_cache_rescaled",
-                    ticker=ticker,
-                    reason=(
-                        "cached bars price shared sessions differently from the "
-                        "vendor's current series (a split or dividend re-based "
-                        "the history); the stale cache entry is discarded and "
-                        "the ticker re-downloaded"
-                    ),
-                )
-                _clear_coverage(cache_key, self.cache_dir)
-                replaceable = self.refresh and _reply_replaces(norm, stored)
-                if not replaceable:
-                    rescaled.add(ticker)
-                    if not self.refresh:
-                        continue
+                _clear_rescaled_coverage(ticker, cache_key, self.cache_dir)
+                if not (self.refresh and _reply_replaces(norm, stored)):
+                    rescaled[ticker] = norm
+                    continue
                 stored = None
             if ticker in replace_whole and stored is not None:
-                replaceable = _reply_replaces(norm, known_by_ticker[ticker])
-                if replaceable or ticker not in force_full:
-                    stored = None
-                elif not norm.empty:
-                    norm = _empty_ohlcv_frame()
+                first = first_replies.get(ticker)
+                replaceable = _reply_replaces(norm, stored, observed=first)
+                if not replaceable:
+                    usable = _repair_window(
+                        first,
+                        norm,
+                        stored,
+                        start_ts,
+                        end_ts,
+                        self.interval,
+                        servable_from=servable_from.get(ticker),
+                    )
+                    if usable is not None:
+                        results[ticker] = _yahoo_window(
+                            ticker, usable, start_ts, end_ts
+                        )
+                        continue
+                    if self.strict:
+                        unverified.append(ticker)
+                        continue
+                    old_marker = _cache_path(cache_key, self.cache_dir).with_suffix(
+                        ".scale.json"
+                    )
+                    if first is not None or old_marker.is_file():
+                        from screener.logging_config import get_logger
+
+                        get_logger(__name__).warning(
+                            "price_scale_unverified",
+                            ticker=ticker,
+                            reason=(
+                                "Yahoo did not return every cached session. Serving "
+                                "the old history with an unverified price scale. "
+                                "The next fetch will retry."
+                            ),
+                        )
+                        results[ticker] = _yahoo_window(
+                            ticker, stored, start_ts, end_ts
+                        )
+                        continue
+                stored = None
             merged = _merge_cached(stored, norm, self.interval)
             if (
                 self.strict
                 and self.refresh
-                and not force_full
+                and not first_replies
                 and norm.empty
                 and stored is not None
                 and not stored.empty
@@ -878,18 +934,37 @@ class YFinancePriceFetcher:
                 and download_ok.get(ticker, False)
                 and (not norm.empty or ticker not in tail_refresh_tickers)
             ):
-                _save_cache(cache_key, merged, self.cache_dir)
-                if not norm.empty:
+                saved = _save_cache(cache_key, merged, self.cache_dir)
+                if saved and not norm.empty:
                     _record_scale_verified(cache_key, self.cache_dir)
+                    if coverage_bounds is not None:
+                        requested_first, requested_last = window_by_ticker[ticker]
+                        _record_coverage(
+                            cache_key,
+                            requested_first,
+                            _vendor_requested_last(ticker, requested_last),
+                            *coverage_bounds,
+                            self.cache_dir,
+                        )
             results[ticker] = _yahoo_window(ticker, merged, start_ts, end_ts)
-        if leftover:
-            raise _strict_refresh_stale_data_error(
-                leftover,
-                as_of=end_ts,
-                rate_limited=rate_limited,
-                unserved=unserved,
+        failures = []
+        if unverified:
+            failures.append(
+                "Yahoo could not verify the cached price scale for "
+                + ", ".join(unverified)
             )
-        return results, frozenset(rescaled)
+        if leftover:
+            failures.append(
+                str(
+                    _strict_refresh_stale_data_error(
+                        leftover,
+                        as_of=end_ts,
+                        rate_limited=rate_limited,
+                        unserved=unserved,
+                    )
+                )
+            )
+        return results, rescaled, failures
 
 
 _FMP_INTRADAY_INTERVALS = {
@@ -914,18 +989,18 @@ def _normalize_fmp_historical(
     rows: object
     if interval == "1d":
         if not isinstance(payload, dict):
-            return pd.DataFrame(columns=OHLCV_COLUMNS)
+            return _empty_ohlcv_frame()
         rows = payload.get("historical")
     else:
         # The intraday historical-chart endpoint returns a bare list of bars
         # (newest first) instead of a dict with a "historical" key.
         rows = payload
     if not isinstance(rows, list) or not rows:
-        return pd.DataFrame(columns=OHLCV_COLUMNS)
+        return _empty_ohlcv_frame()
 
     df = pd.DataFrame(rows)
     if "date" not in df.columns:
-        return pd.DataFrame(columns=OHLCV_COLUMNS)
+        return _empty_ohlcv_frame()
 
     rename = {
         "open": "open",
@@ -1025,6 +1100,7 @@ class FMPPriceFetcher:
         if not ticker_list:
             return {}
         incomplete: list[str] = []
+        first_replies: dict[str, pd.DataFrame] = {}
 
         def fetch_ticker(
             ticker: str, force_full: bool = False
@@ -1063,12 +1139,7 @@ class FMPPriceFetcher:
             else:
                 fetch_start = start_ts
                 is_tail_refresh = False
-                if (
-                    force_full
-                    and self.interval == "1d"
-                    and stored is not None
-                    and not stored.empty
-                ):
+                if force_full and stored is not None and not stored.empty:
                     fetch_start = min(start_ts, stored.index.min())
                     fetch_end = max(end_ts, stored.index.max())
                 if not distrust_cache and _has_empty_history(
@@ -1113,18 +1184,12 @@ class FMPPriceFetcher:
             if not complete:
                 incomplete.append(ticker)
                 ok = ok and not norm.empty
+            coverage_bounds = None
             if not is_tail_refresh:
                 if not norm.empty:
                     _clear_empty_history(cache_key, self.cache_dir)
                     if ok and complete:
-                        _record_coverage(
-                            cache_key,
-                            fetch_start,
-                            _vendor_requested_last(ticker, fetch_end),
-                            norm.index.min(),
-                            norm.index.max(),
-                            self.cache_dir,
-                        )
+                        coverage_bounds = (norm.index.min(), norm.index.max())
                 elif ok:
                     _record_empty_history(
                         cache_key, fetch_start, fetch_end, self.cache_dir
@@ -1160,32 +1225,42 @@ class FMPPriceFetcher:
                 self.refresh and _reply_replaces(norm, stored)
             )
             if rescaled_here:
-                from screener.logging_config import get_logger
-
-                get_logger(__name__).warning(
-                    "price_cache_rescaled",
-                    ticker=ticker,
-                    reason=(
-                        "cached bars price shared sessions differently from the "
-                        "vendor's current series (a split or dividend re-based "
-                        "the history); the stale cache entry is discarded and "
-                        "the ticker re-downloaded"
-                    ),
-                )
-                _clear_coverage(cache_key, self.cache_dir)
+                _clear_rescaled_coverage(ticker, cache_key, self.cache_dir)
                 if was_rescaled:
                     return ticker, _range_slice(norm, start_ts, end_ts), None, True
                 stored = None
-            replaceable = not force_full or _reply_replaces(norm, known)
+            replaceable = True
             if force_full:
-                if replaceable:
-                    stored = None
-                else:
+                first = first_replies[ticker]
+                replaceable = _reply_replaces(norm, stored, observed=first)
+                if not replaceable:
+                    usable = _repair_window(
+                        first, norm, stored, start_ts, end_ts, self.interval
+                    )
+                    if usable is not None:
+                        return (
+                            ticker,
+                            _range_slice(usable, start_ts, end_ts),
+                            None,
+                            False,
+                        )
+                    if self.strict:
+                        leftover_cache = stored
                     norm = _empty_ohlcv_frame()
+                else:
+                    stored = None
             merged = _merge_cached(stored, norm, self.interval)
             if not merged.empty:
                 if replaceable and (not norm.empty or (ok and not is_tail_refresh)):
-                    _save_cache(cache_key, merged, self.cache_dir)
+                    saved = _save_cache(cache_key, merged, self.cache_dir)
+                    if saved and not norm.empty and coverage_bounds is not None:
+                        _record_coverage(
+                            cache_key,
+                            fetch_start,
+                            _vendor_requested_last(ticker, fetch_end),
+                            *coverage_bounds,
+                            self.cache_dir,
+                        )
                 return (
                     ticker,
                     _range_slice(merged, start_ts, end_ts),
@@ -1212,16 +1287,17 @@ class FMPPriceFetcher:
                 )
 
         fetched = run(ticker_list, False)
-        _warn_incomplete_replies("fmp", incomplete)
-        rescaled = [
-            ticker for ticker, _frame, _cache, was_rescaled in fetched if was_rescaled
-        ]
-        if rescaled:
-            by_ticker = {ticker: row for row in fetched for ticker in (row[0],)}
-            for row in run(sorted(rescaled), True):
-                if not self.refresh:
-                    by_ticker[row[0]] = row
+        first_replies = {
+            ticker: frame
+            for ticker, frame, _cache, was_rescaled in fetched
+            if was_rescaled
+        }
+        if first_replies:
+            by_ticker = {row[0]: row for row in fetched}
+            for row in run(sorted(first_replies), True):
+                by_ticker[row[0]] = row
             fetched = [by_ticker[ticker] for ticker in ticker_list]
+        _warn_incomplete_replies("fmp", set(incomplete))
         leftover = [
             (ticker, cache)
             for ticker, _frame, cache, _rescaled in fetched

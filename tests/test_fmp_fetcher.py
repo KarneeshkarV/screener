@@ -124,6 +124,30 @@ def test_fmp_fetcher_uses_api_key_and_normalizes_adjusted_prices(tmp_path):
     assert frame.loc[pd.Timestamp("2024-01-02"), "dollar_volume"] == 104_000
 
 
+def test_fmp_coverage_only_describes_persisted_prices(tmp_path, monkeypatch):
+    from screener.backtester.price_cache import coverage_path
+
+    session = DummySession(_payload())
+    fetcher = FMPPriceFetcher(api_key="test-key", cache_dir=tmp_path, session=session)
+    marker = coverage_path(_fmp_full_key("AAA"), tmp_path)
+
+    def fail_write(*args, **kwargs):
+        raise OSError("disk full")
+
+    def fetch():
+        frame = fetcher.fetch(["AAA"], date(2023, 12, 1), date(2024, 1, 5))["AAA"]
+        assert frame.close.tolist() == [52, 54]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pd.DataFrame, "to_parquet", fail_write)
+        fetch()
+    assert not marker.exists()
+    fetch()
+    assert marker.exists()
+    fetch()
+    assert len(session.calls) == 2
+
+
 def test_fmp_fetcher_uses_cache_on_second_call(tmp_path):
     session = DummySession(_payload())
     fetcher = FMPPriceFetcher(
@@ -406,6 +430,42 @@ def _intraday_payload() -> list[dict]:
             "volume": 1000,
         },
     ]
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_fmp_intraday_rescale_requests_and_protects_the_whole_cache(tmp_path, whole):
+    recent = _intraday_payload()
+    history = recent + [
+        dict(row, date=row["date"].replace("2024-06-20", "2024-06-10"))
+        for row in recent
+    ]
+    session = DummySession(history)
+    fetcher = FMPPriceFetcher(
+        api_key="test-key",
+        cache_dir=tmp_path,
+        session=session,
+        interval="15m",
+        refresh=True,
+    )
+    end = date(2024, 6, 20)
+    fetcher.fetch(["AAA"], date(2024, 6, 10), end)
+    key = data_module._fmp_cache_key("AAA", True, "15m")
+    path = data_module._cache_path(key, tmp_path)
+    before = path.read_bytes()
+    for row in history:
+        for col in ("open", "high", "low", "close"):
+            row[col] *= 2
+    session.payloads = [recent, history if whole else recent]
+
+    fresh = fetcher.fetch(["AAA"], end, end)["AAA"]
+
+    assert fresh["close"].tolist() == [208, 216]
+    assert session.calls[-1][1]["params"]["from"] == "2024-06-10"
+    if whole:
+        stored = _load_cached(key, tmp_path, "15m")
+        assert stored["close"].tolist() == [208, 216, 208, 216]
+    else:
+        assert path.read_bytes() == before
 
 
 def test_fmp_intraday_uses_historical_chart_and_keeps_timestamps(tmp_path):

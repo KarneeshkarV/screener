@@ -52,6 +52,17 @@ def test_cached_frame_call_reuses_fresh_cache(tmp_path, monkeypatch):
     assert first.equals(second)
 
 
+def test_cached_json_write_errors_propagate_by_default(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
+
+    def full_disk(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cache, "write_json", full_disk)
+    with pytest.raises(OSError, match="disk full"):
+        cache.cached_json_call("test", "key", ttl_seconds=60, refresh=False, fetch=dict)
+
+
 def test_is_fresh_honors_ttl(tmp_path):
     path = tmp_path / "item.json"
     path.write_text("{}")
@@ -107,6 +118,100 @@ def test_failed_cache_write_preserves_previous_entry_and_cleans_temp(
         cache.write_json(path, {"value": 2})
     assert cache.read_json(path) == {"value": 1}
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        OSError("read failed"),
+        ValueError("invalid parquet"),
+        FileNotFoundError("reader failed"),
+    ],
+)
+def test_append_preserves_unreadable_panel(tmp_path, monkeypatch, failure):
+    path = tmp_path / "events.parquet"
+    monkeypatch.setattr(cache, "panel_path", lambda name: path)
+
+    def append(ticker):
+        return cache.append_panel_snapshot(
+            "events", pd.DataFrame({"ticker": [ticker]}), dedupe_keys=["ticker"]
+        )
+
+    append("OLD")
+    original = path.read_bytes()
+
+    def fail_read(*args, **kwargs):
+        raise failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pd, "read_parquet", fail_read)
+        assert cache.read_frame(path) is None
+        with pytest.raises(OSError, match=f"events.parquet.*{failure}"):
+            append("NEW")
+    assert path.read_bytes() == original
+    assert append("NEW").ticker.tolist() == ["NEW", "OLD"]
+
+
+@pytest.mark.parametrize("invalid_source", ["existing", "incoming"])
+def test_panel_append_rejects_invalid_dates_after_valid_prefix(
+    tmp_path, monkeypatch, invalid_source
+):
+    path = tmp_path / "events.parquet"
+    monkeypatch.setattr(cache, "panel_path", lambda name: path)
+    bad = pd.DataFrame({"date": ["2026-01-01"] * 5 + ["bad", "invalid"]})
+    good = pd.DataFrame({"date": ["2026-01-02"]})
+    existing, incoming = (bad, good) if invalid_source == "existing" else (good, bad)
+    cache.write_frame(path, existing)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="Invalid panel date"):
+        cache.append_panel_snapshot("events", incoming, dedupe_keys=["date"])
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"as_of": [20260101, 20260102], "symbol": ["A", "A"]},
+        {"as_of": ["2026-01-01"] * 2, "symbol": [None, None]},
+        {"symbol": ["A", "A"]},
+    ],
+)
+def test_append_rejects_ambiguous_keys_before_merging(tmp_path, monkeypatch, invalid):
+    path = tmp_path / "history.parquet"
+    monkeypatch.setattr(cache, "panel_path", lambda name: path)
+    cache.write_frame(path, pd.DataFrame(invalid))
+    before = path.read_bytes()
+    incoming = pd.DataFrame({"as_of": ["2026-01-03"], "symbol": ["A"]})
+    with pytest.raises(ValueError, match=r"panel.*history\.parquet"):
+        cache.append_panel_snapshot(
+            "history", incoming, dedupe_keys=["as_of", "symbol"]
+        )
+    assert path.read_bytes() == before
+
+
+def test_panel_accepts_date_and_timestamp_strings_together(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache, "PANEL_ROOT", tmp_path)
+    rows = pd.DataFrame({"day": ["2026-01-01", "2026-01-02T09:15:00"]})
+    result = cache.append_panel_snapshot("history", rows, dedupe_keys=["day"])
+    assert result.day.tolist() == [
+        pd.Timestamp("2026-01-01"),
+        pd.Timestamp("2026-01-02"),
+    ]
+
+
+@pytest.mark.parametrize("tickers", [[], ["NEW"]])
+def test_corrupt_panel_is_preserved_even_on_empty_append(
+    tmp_path, monkeypatch, tickers
+):
+    monkeypatch.setattr(cache, "PANEL_ROOT", tmp_path)
+    path = cache.panel_path("events")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"PAR1truncated")
+    with pytest.raises(OSError, match="events.parquet"):
+        cache.append_panel_snapshot(
+            "events", pd.DataFrame({"ticker": tickers}), dedupe_keys=["ticker"]
+        )
+    assert path.read_bytes() == b"PAR1truncated"
 
 
 def test_cache_area_registry_configures_paths(tmp_path):
