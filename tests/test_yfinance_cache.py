@@ -211,7 +211,7 @@ def test_yfinance_stale_tail_without_scale_overlap_reloads_window(
 
     def fake_download(tickers, **kwargs):
         calls.append(kwargs)
-        days = pd.DatetimeIndex([today]) if len(calls) == 1 else cached.index
+        days = cached.index[-1:] if len(calls) == 1 else cached.index
         return pd.DataFrame(
             {
                 "Open": 999.0,
@@ -231,7 +231,7 @@ def test_yfinance_stale_tail_without_scale_overlap_reloads_window(
     assert len(calls) == 2
     assert calls[0]["start"] == cached.index.max() - pd.Timedelta(days=7)
     assert calls[1]["start"] == pd.Timestamp(start)
-    assert len(out) == len(cached)
+    assert out.index.equals(cached.index)
     assert (out["close"] == 999.5).all()
 
 
