@@ -21,6 +21,7 @@ def _clean_agent_state(monkeypatch):
 
 
 def test_explicit_flag_beats_env_and_autodetect(monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setenv("SCREENER_AGENT", "1")
     monkeypatch.setenv("CLAUDECODE", "1")
     agentio.configure(enabled=False)
@@ -28,6 +29,7 @@ def test_explicit_flag_beats_env_and_autodetect(monkeypatch):
 
 
 def test_env_beats_autodetect(monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setenv("CLAUDECODE", "1")
     monkeypatch.setenv("SCREENER_AGENT", "0")
     assert agentio.is_agent_mode() is False
@@ -52,7 +54,8 @@ def test_pytest_guard_does_not_block_explicit_opt_in(monkeypatch):
     assert agentio.is_agent_mode() is True
 
 
-def test_agent_mode_off_by_default():
+def test_agent_mode_off_by_default(monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     assert agentio.is_agent_mode() is False
 
 
