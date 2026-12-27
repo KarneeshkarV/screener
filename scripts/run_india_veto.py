@@ -3,12 +3,16 @@ from __future__ import annotations
 
 import gc
 import json
-import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+if __package__:
+    from . import run_all_strategies_monte_carlo as study
+else:
+    import run_all_strategies_monte_carlo as study
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "reports" / "all_strategies_mc" / "veto"
@@ -17,18 +21,6 @@ UNIVERSE_CONFIG = ROOT / "universes.yaml"
 END_DATE = date(2026, 9, 4)
 YEARS = (5, 3, 2, 1)
 WORKERS = 3
-
-sys.path.insert(0, str(ROOT / "scripts"))
-from run_all_strategies_monte_carlo import (  # noqa: E402
-    FAMILIES,
-    METRIC_KEYS,
-    compact_metrics,
-    configure_fmp_sources,
-    expression_strategy_names,
-    jsonable,
-    serialize_equity,
-    write_html,
-)
 
 SIZING = (
     ("equal_slot", "fixed"),
@@ -118,18 +110,40 @@ def record_path(strategy: str, years: int, variant: str, sizing: str) -> Path:
     return OUT / f"india__{strategy}__{years}y__{variant}__{sizing}.json"
 
 
+def _read_record(path: Path) -> dict[str, Any] | None:
+    try:
+        row = json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(row, dict) or not isinstance(row.get("metrics"), dict):
+        return None
+    return row
+
+
+def _pending_books(strategy: str, years: int, variant: str) -> list[tuple[str, str]]:
+    pending = []
+    for sizing, label in SIZING:
+        row = _read_record(record_path(strategy, years, variant, sizing))
+        if (
+            row
+            and "sharpe" in row["metrics"]
+            and not row.get("error")
+            and not row.get("mc_error")
+        ):
+            identity = (
+                row.get("strategy"),
+                row.get("years"),
+                row.get("variant"),
+                row.get("sizing"),
+            )
+            if identity == (strategy, years, variant, sizing):
+                continue
+        pending.append((sizing, label))
+    return pending
+
+
 def job_complete(strategy: str, years: int, variant: str) -> bool:
-    paths = [record_path(strategy, years, variant, sizing) for sizing, _ in SIZING]
-    if not all(path.exists() for path in paths):
-        return False
-    for path in paths:
-        try:
-            row = json.loads(path.read_text())
-        except json.JSONDecodeError:
-            return False
-        if row.get("sizing") not in {sizing for sizing, _ in SIZING}:
-            return False
-    return True
+    return not _pending_books(strategy, years, variant)
 
 
 def archive_stale_veto() -> int:
@@ -137,20 +151,20 @@ def archive_stale_veto() -> int:
         return 0
     ARCHIVE.mkdir(parents=True, exist_ok=True)
     moved = 0
-    for path in list(OUT.glob("*.json")):
-        try:
-            row = json.loads(path.read_text())
-        except json.JSONDecodeError:
-            dest = ARCHIVE / path.name
-            path.replace(dest)
-            moved += 1
-            continue
-        if row.get("sizing") in {sizing for sizing, _ in SIZING}:
+    for path in OUT.glob("*.json"):
+        row = _read_record(path)
+        if row and any(row.get("sizing") == sizing for sizing, _ in SIZING):
             continue
         dest = ARCHIVE / path.name
-        if dest.exists():
-            dest = ARCHIVE / f"{path.stem}__archived.json"
-        path.replace(dest)
+        suffix = 0
+        while True:
+            try:
+                dest.hardlink_to(path)
+                break
+            except FileExistsError:
+                suffix += 1
+                dest = ARCHIVE / f"{path.stem}__archived_{suffix}.json"
+        path.unlink()
         moved += 1
     return moved
 
@@ -174,7 +188,7 @@ def _book_record(
         "run_id": f"india__{strategy}__{years}y__{variant}__{sizing}",
         "market": "india",
         "strategy": strategy,
-        "family": FAMILIES.get(strategy, "other"),
+        "family": study.FAMILIES.get(strategy, "other"),
         "universe": "nifty500_pit",
         "benchmark": "^NSEI",
         "years": years,
@@ -190,7 +204,7 @@ def _book_record(
         "cost_model": extra.get("cost_model", "flat"),
         "slippage_bps": extra.get("slippage_bps", 0.0),
         "metrics": compact,
-        "equity": [] if result is None else serialize_equity(result.equity_curve),
+        "equity": [] if result is None else study.serialize_equity(result.equity_curve),
         "warnings": [] if result is None else list(result.warnings)[:12],
         "mc_error": mc_error,
         "error": error,
@@ -210,12 +224,14 @@ def run_one(
         run_prepared_rolling_backtest,
     )
     from screener.backtester.workflow import resolve_backtest_run
+    from screener.cache import write_text
 
     run_id = f"india__{strategy}__{years}y__{variant}"
-    if job_complete(strategy, years, variant):
+    pending = _pending_books(strategy, years, variant)
+    if not pending:
         return {"run_id": run_id, "status": "skipped", "elapsed": 0.0, "error": None}
     t0 = time.time()
-    configure_fmp_sources()
+    study.configure_fmp_sources()
     error = None
     try:
         request = make_request(strategy, years, extra)
@@ -228,12 +244,16 @@ def run_one(
             end_date=run.end_date,
             fundamental_fetcher=run.fundamental_fetcher,
         )
-        for sizing, sizing_label in SIZING:
-            book_error = None
-            mc_error = None
-            compact = {k: None for k in METRIC_KEYS}
-            compact["excess_return"] = None
-            result = None
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        run = None
+
+    for sizing, sizing_label in pending:
+        book_error = error if run is None else None
+        mc_error = None
+        compact = {k: None for k in study.METRIC_KEYS} | {"excess_return": None}
+        result = None
+        if run is not None:
             try:
                 config = run.config.model_copy(update={"sizing_rule": sizing})
                 result = run_prepared_rolling_backtest(prepared, config)
@@ -249,51 +269,30 @@ def run_one(
                     metrics.update(equity_monte_carlo_metrics(mc))
                 except Exception as exc:
                     mc_error = f"{type(exc).__name__}: {exc}"
-                compact = compact_metrics(metrics)
+                compact = study.compact_metrics(metrics)
             except Exception as exc:
                 book_error = f"{type(exc).__name__}: {exc}"
-                error = error or book_error
-            record = _book_record(
-                strategy=strategy,
-                years=years,
-                variant=variant,
-                extra=extra,
-                sizing=sizing,
-                sizing_label=sizing_label,
-                run=run,
-                result=result,
-                compact=compact,
-                mc_error=mc_error,
-                elapsed=time.time() - t0,
-                error=book_error,
-            )
-            record_path(strategy, years, variant, sizing).write_text(
-                json.dumps(jsonable(record), indent=2, sort_keys=True)
-            )
-            del result
-            gc.collect()
-        del prepared
+        error = error or book_error or mc_error
+        record = _book_record(
+            strategy=strategy,
+            years=years,
+            variant=variant,
+            extra=extra,
+            sizing=sizing,
+            sizing_label=sizing_label,
+            run=run,
+            result=result,
+            compact=compact,
+            mc_error=mc_error,
+            elapsed=time.time() - t0,
+            error=book_error,
+        )
+        write_text(
+            record_path(strategy, years, variant, sizing),
+            json.dumps(study.jsonable(record), indent=2, sort_keys=True),
+        )
+        del result
         gc.collect()
-    except Exception as exc:
-        error = f"{type(exc).__name__}: {exc}"
-        for sizing, sizing_label in SIZING:
-            record = _book_record(
-                strategy=strategy,
-                years=years,
-                variant=variant,
-                extra=extra,
-                sizing=sizing,
-                sizing_label=sizing_label,
-                run=None,
-                result=None,
-                compact={k: None for k in METRIC_KEYS} | {"excess_return": None},
-                mc_error=None,
-                elapsed=time.time() - t0,
-                error=error,
-            )
-            record_path(strategy, years, variant, sizing).write_text(
-                json.dumps(jsonable(record), indent=2, sort_keys=True)
-            )
     return {
         "run_id": run_id,
         "status": "error" if error else "ok",
@@ -307,16 +306,14 @@ def load_veto_rows() -> list[dict[str, Any]]:
     if not OUT.exists():
         return rows
     for path in sorted(OUT.glob("*.json")):
-        try:
-            rows.append(json.loads(path.read_text()))
-        except json.JSONDecodeError:
-            continue
+        if row := _read_record(path):
+            rows.append(row)
     return rows
 
 
 def rebuild_page(planned: int) -> None:
     site = ROOT / "reports" / "all_strategies_mc"
-    write_html(site, load_veto_rows(), total_planned=planned)
+    study.write_html(site, load_veto_rows(), total_planned=planned)
 
 
 def write_status(payload: dict[str, Any]) -> None:
@@ -339,10 +336,10 @@ def job_run(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def main() -> int:
-    configure_fmp_sources()
+    study.configure_fmp_sources()
     OUT.mkdir(parents=True, exist_ok=True)
     moved = archive_stale_veto()
-    strategies = expression_strategy_names()
+    strategies = study.expression_strategy_names()
     print(
         f"strategies {len(strategies)}; archived stale {moved}; "
         f"sizing {[s for s, _ in SIZING]}",

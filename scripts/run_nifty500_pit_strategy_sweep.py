@@ -18,7 +18,9 @@ This is research, not financial advice.
 from __future__ import annotations
 
 import argparse
+import csv
 import gc
+import io
 import json
 import math
 import sys
@@ -28,9 +30,15 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 import pandas as pd
+
+if __package__:
+    from ._study_json import jsonable
+else:
+    from _study_json import jsonable
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT_DIR = ROOT / "reports" / "nifty500_pit_sweep_fmp"
@@ -94,25 +102,6 @@ def configure_fmp_sources() -> None:
 
 def window_start(years: int, end: date = END_DATE) -> date:
     return end - timedelta(days=365 * int(years))
-
-
-def jsonable(value: Any) -> Any:
-    if value is None or isinstance(value, (str, bool, int)):
-        return value
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, date):
-        return value.isoformat()
-    if hasattr(value, "item"):
-        try:
-            return jsonable(value.item())
-        except (ValueError, AttributeError):
-            return str(value)
-    if isinstance(value, dict):
-        return {str(k): jsonable(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [jsonable(v) for v in value]
-    return str(value)
 
 
 def run_path(out_dir: Path, run_id: str) -> Path:
@@ -202,8 +191,36 @@ def compact_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
 
 
 def write_run(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(jsonable(payload), indent=2, sort_keys=True))
+    from screener.cache import write_text
+
+    write_text(path, json.dumps(jsonable(payload), indent=2, sort_keys=True))
+
+
+def read_run(path: Path) -> dict[str, Any] | None:
+    try:
+        row = json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(row, dict):
+        return None
+    for key in ("strategy", "variant", "signal_variant"):
+        if not isinstance(row.get(key), str) or not row[key].strip():
+            return None
+    for key in ("years", "hold", "top"):
+        if type(row.get(key)) is not int or row[key] <= 0:
+            return None
+    metrics = row.get("metrics", {})
+    if not isinstance(metrics, dict):
+        return None
+    if not row.get("error"):
+        if "sharpe" not in metrics:
+            return None
+        score = metrics["sharpe"]
+        if score is not None and (
+            type(score) not in (int, float) or not math.isfinite(score)
+        ):
+            return None
+    return row
 
 
 def expression_strategy_names() -> list[str]:
@@ -766,24 +783,38 @@ def sweep_signal_unit(payload: dict[str, Any]) -> dict[str, Any]:
     skipped = 0
     failed = 0
     t0 = time.time()
-    configure_fmp_sources()
-    pending = []
+    pending = {}
     for years in years_list:
         for job in jobs:
             run_id = f"{strategy}__{years}y__{job['variant']}"
-            if not run_path(out_dir, run_id).exists():
-                pending.append((years, job, run_id))
+            path = run_path(out_dir, run_id)
+            record = read_run(path)
+            if (
+                record
+                and not record.get("error")
+                and (
+                    record["strategy"],
+                    record.get("years"),
+                    record["variant"],
+                    record.get("signal_variant"),
+                )
+                == (strategy, years, job["variant"], signal_variant)
+            ):
+                skipped += 1
+            else:
+                pending.setdefault(years, []).append((job, path))
     if not pending:
         return {
             "strategy": strategy,
             "signal_variant": signal_variant,
             "done": 0,
-            "skipped": len(years_list) * len(jobs),
+            "skipped": skipped,
             "failed": 0,
             "elapsed": 0.0,
             "error": None,
         }
     try:
+        configure_fmp_sources()
         years_for_prepare = 1 if smoke else 5
         request = make_request(
             strategy_name=strategy,
@@ -802,18 +833,13 @@ def sweep_signal_unit(payload: dict[str, Any]) -> dict[str, Any]:
             end_date=run.end_date,
             fundamental_fetcher=run.fundamental_fetcher,
         )
-        for years in years_list:
+        for years, remaining in pending.items():
             start = window_start(years)
             sliced = slice_prepared(prepared, start)
             if sliced is None:
-                failed += 1
+                failed += len(remaining)
                 continue
-            for job in jobs:
-                run_id = f"{strategy}__{years}y__{job['variant']}"
-                path = run_path(out_dir, run_id)
-                if path.exists():
-                    skipped += 1
-                    continue
+            for job, path in remaining:
                 cfg = apply_book_update(run.config, job["update"])
                 t_run = time.time()
                 error = None
@@ -909,10 +935,11 @@ def warm_price_cache() -> str:
 def load_runs(out_dir: Path) -> list[dict[str, Any]]:
     rows = []
     for path in sorted((out_dir / "runs").glob("*.json")):
-        try:
-            rows.append(json.loads(path.read_text()))
-        except json.JSONDecodeError:
-            continue
+        row = read_run(path)
+        if row is None:
+            print(f"Skipping incomplete run {path}", file=sys.stderr)
+        else:
+            rows.append(row)
     return rows
 
 
@@ -941,12 +968,11 @@ def _is_default_core(row: dict[str, Any]) -> bool:
 
 
 def build_markdown(rows: list[dict[str, Any]], universe_note: str) -> str:
-    ok_all = [r for r in rows if not r.get("error")]
-    ok = list(ok_all)
+    ok = [r for r in rows if not r.get("error")]
     failed = [r for r in rows if r.get("error")]
     default_5y = [r for r in ok if _is_default_core(r) and r.get("years") == 5]
     default_5y.sort(
-        key=lambda r: (_metric(r, "sharpe") is None, -(_metric(r, "sharpe") or -999))
+        key=lambda r: (_metric(r, "sharpe") is None, -(_metric(r, "sharpe") or 0))
     )
     lines = [
         "# Nifty 500 PIT strategy sweep",
@@ -965,7 +991,7 @@ def build_markdown(rows: list[dict[str, Any]], universe_note: str) -> str:
         "",
         "- Price source: FMP daily `historical-price-full` (cache `~/.screener/fmp_prices`).",
         "- Fundamentals source: FMP (cache `~/.screener/cache/backtester_fmp_fundamentals`), lag 1 calendar day.",
-        "- Universe: `nifty500_pit` (13 membership snapshots, 850 names ever in the index).",
+        "- Universe: `nifty500_pit`.",
         "- Point-in-time: on. A name is eligible only inside its snapshot window.",
         "- Market: India. Benchmark: `^NSEI`.",
         "- Windows: trailing 5 / 4 / 3 / 2 / 1 calendar years ending 2026-09-01.",
@@ -987,7 +1013,7 @@ def build_markdown(rows: list[dict[str, Any]], universe_note: str) -> str:
         "",
         "PIT crawl gap: 2020-07-25 to 2022-05-04 is one frozen membership, not resolved history.",
         "",
-        f"Runs written: {len(rows)}. Error-free: {len(ok_all)}. Failed: {len(failed)}.",
+        f"Runs written: {len(rows)}. Error-free: {len(ok)}. Failed: {len(failed)}.",
         "",
         "## 5-year baseline ranking (hold 20, top 10, equal_slot, no extra flags)",
         "",
@@ -1012,7 +1038,7 @@ def build_markdown(rows: list[dict[str, Any]], universe_note: str) -> str:
         "",
         "## Beat-Nifty count on the baseline (hold 20, top 10)",
         "",
-        "Count of year windows where total return beats `^NSEI` (Nifty 50). The candidate pool is Nifty 500 PIT.",
+        "Wins against `^NSEI` (Nifty 50) include only windows with both returns. The candidate pool is Nifty 500 PIT.",
         "",
         "| Strategy | Windows beaten | 5y | 4y | 3y | 2y | 1y |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -1025,21 +1051,19 @@ def build_markdown(rows: list[dict[str, Any]], universe_note: str) -> str:
     beat_rows = []
     for name, by_year in by_name.items():
         marks = []
-        beats = 0
         for years in YEARS:
             row = by_year.get(years)
             excess = _metric(row, "excess_return") if row else None
-            if isinstance(excess, (int, float)) and excess > 0:
-                beats += 1
-                marks.append("yes")
-            elif row is None:
+            if type(excess) not in (int, float) or not math.isfinite(excess):
                 marks.append("-")
             else:
-                marks.append("no")
-        beat_rows.append((beats, name, marks))
+                marks.append("yes" if excess > 0 else "no")
+        beat_rows.append((marks.count("yes"), name, marks))
     beat_rows.sort(key=lambda item: (-item[0], item[1]))
     for beats, name, marks in beat_rows:
-        lines.append(f"| `{name}` | {beats}/5 | " + " | ".join(marks) + " |")
+        compared = len(marks) - marks.count("-")
+        tally = f"{beats}/{compared}" if compared else "-"
+        lines.append(f"| `{name}` | {tally} | " + " | ".join(marks) + " |")
 
     lines += [
         "",
@@ -1098,8 +1122,7 @@ def build_markdown(rows: list[dict[str, Any]], universe_note: str) -> str:
         overlay_groups.setdefault(overlay, []).append(float(sharpe) - float(base))
     for overlay, deltas in sorted(overlay_groups.items()):
         improved = sum(1 for d in deltas if d > 0)
-        deltas_sorted = sorted(deltas)
-        mid = deltas_sorted[len(deltas_sorted) // 2]
+        mid = median(deltas)
         lines.append(
             f"| `{overlay}` | {mid:+.2f} | {improved}/{len(deltas)} | {len(deltas)} |"
         )
@@ -1200,56 +1223,28 @@ def build_csv(rows: list[dict[str, Any]]) -> str:
         "error",
         "elapsed_seconds",
     ]
-    lines = [",".join(fields)]
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow(fields)
     for row in rows:
         metrics = row.get("metrics") or {}
         values = []
         for field in fields:
-            if field in metrics or field in {
-                "sharpe",
-                "sortino",
-                "calmar",
-                "cagr",
-                "total_return",
-                "excess_return",
-                "max_drawdown",
-                "hit_rate",
-                "alpha_annual",
-                "beta",
-                "exposure",
-                "benchmark_return",
-                "trade_count",
-                "unique_tickers",
-                "profit_factor",
-            }:
-                raw = metrics.get(field, row.get(field))
-            else:
-                raw = row.get(field)
+            raw = metrics.get(field, row.get(field))
             if isinstance(raw, (list, tuple)):
                 raw = "|".join(str(x) for x in raw)
-            if raw is None:
-                values.append("")
-            else:
-                text = str(raw).replace('"', "'")
-                if "," in text:
-                    values.append(f'"{text}"')
-                else:
-                    values.append(text)
-        lines.append(",".join(values))
-    return "\n".join(lines) + "\n"
-
-
-def build_html(rows: list[dict[str, Any]], universe_note: str) -> str:
-    _ = (rows, universe_note)
-    viewer = Path(__file__).resolve().parent / "nifty500_pit_sweep_viewer.html"
-    return viewer.read_text()
+            # The viewer consumes one physical line per run, even for multiline errors.
+            values.append(" ".join(raw.splitlines()) if isinstance(raw, str) else raw)
+        writer.writerow(values)
+    return output.getvalue()
 
 
 def write_report(out_dir: Path, universe_note: str) -> None:
+    viewer = Path(__file__).with_name("nifty500_pit_sweep_viewer.html").read_text()
     rows = load_runs(out_dir)
     (out_dir / "report.md").write_text(build_markdown(rows, universe_note))
     (out_dir / "results.csv").write_text(build_csv(rows))
-    (out_dir / "index.html").write_text(build_html(rows, universe_note))
+    (out_dir / "index.html").write_text(viewer)
     (out_dir / "configs.json").write_text(
         json.dumps(build_config_catalog(), indent=2) + "\n"
     )
@@ -1267,7 +1262,16 @@ def write_report(out_dir: Path, universe_note: str) -> None:
                     "These expressions read FMP dated fields "
                     "(revenue_up_3q, pe_ttm, eps_growth_yoy, revenue_growth_yoy)."
                 ),
-                "earnings_blackout": "Ran as earnings_blackout_5 and earnings_blackout_21.",
+                "earnings_blackout": sorted(
+                    {
+                        row["signal_variant"]
+                        for row in rows
+                        if str(row.get("signal_variant")).startswith(
+                            "earnings_blackout_"
+                        )
+                        and not row.get("error")
+                    }
+                ),
             },
             indent=2,
         )
@@ -1291,11 +1295,18 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
-    configure_fmp_sources()
     args = parse_args()
     out_dir = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "runs").mkdir(parents=True, exist_ok=True)
+
+    universe_note = ""
+    note_path = out_dir / "universe_note.txt"
+    if note_path.exists():
+        universe_note = note_path.read_text().strip()
+    if args.report_only:
+        write_report(out_dir, universe_note)
+        return 0
 
     names = expression_strategy_names()
     if args.strategies:
@@ -1307,21 +1318,11 @@ def main() -> int:
             return 2
         names = wanted
 
-    universe_note = ""
-    note_path = out_dir / "universe_note.txt"
-    if note_path.exists():
-        universe_note = note_path.read_text().strip()
-    if args.report_only:
-        write_report(out_dir, universe_note)
-        return 0
-
     if not args.skip_warm:
         print("warming Nifty 500 PIT price cache (5y window)...", flush=True)
         universe_note = warm_price_cache()
         print(universe_note, flush=True)
         (out_dir / "universe_note.txt").write_text(universe_note + "\n")
-    elif (out_dir / "universe_note.txt").exists():
-        universe_note = (out_dir / "universe_note.txt").read_text().strip()
 
     units = planned_units(names, args.smoke)
     for unit in units:
@@ -1365,7 +1366,7 @@ def main() -> int:
 
     (out_dir / "sweep_status.json").write_text(json.dumps(jsonable(results), indent=2))
     write_report(out_dir, universe_note)
-    failed_units = [r for r in results if r.get("error")]
+    failed_units = [r for r in results if r.get("error") or r.get("failed")]
     print(
         f"units with prepare/run errors: {len(failed_units)} / {len(results)}",
         flush=True,

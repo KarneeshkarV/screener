@@ -42,6 +42,11 @@ from typing import Any
 
 import pandas as pd
 
+if __package__:
+    from ._study_json import jsonable as _jsonable
+else:
+    from _study_json import jsonable as _jsonable
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUT_DIR = ROOT / "reports" / "next_actions_2026-09-07" / "momentum"
 UNIVERSE_CONFIG = ROOT / "universes.yaml"
@@ -103,24 +108,7 @@ def variant_grid() -> list[VariantSpec]:
 
 
 def jsonable(value: Any) -> Any:
-    if value is None or isinstance(value, (str, bool, int)):
-        return value
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, (date, datetime)):
-        return value.isoformat()
-    if isinstance(value, Path):
-        return str(value)
-    if hasattr(value, "item"):
-        try:
-            return jsonable(value.item())
-        except (ValueError, AttributeError):
-            return str(value)
-    if isinstance(value, dict):
-        return {str(k): jsonable(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple, set)):
-        return [jsonable(v) for v in value]
-    return str(value)
+    return _jsonable(value, convert_sets=True)
 
 
 def write_json(path: Path, payload: Any) -> None:
@@ -235,6 +223,9 @@ def code_fingerprints() -> dict[str, Any]:
             "uv.lock": sha256_file(ROOT / "uv.lock"),
             "universes.yaml": sha256_file(UNIVERSE_CONFIG),
             "scripts/run_india_momentum_comparison.py": sha256_file(Path(__file__)),
+            "scripts/_study_json.py": sha256_file(
+                Path(__file__).with_name("_study_json.py")
+            ),
         },
         "local_edits": {
             "screener/backtester/portfolio.py": local_portfolio_edit_record(),
@@ -1144,10 +1135,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Does not call FMP or live universe resolution."
         ),
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if (
+        args.replay_from is not None
+        and args.replay_from.resolve() == args.out_dir.resolve()
+    ):
+        parser.error(
+            "--out-dir must differ from --replay-from to preserve the source run"
+        )
+    return args
 
 
-def _semantics(variants: list[VariantSpec]) -> dict[str, Any]:
+def _semantics(variants: list[VariantSpec], *, compounding: bool) -> dict[str, Any]:
     return {
         "strategy": STRATEGY,
         "market": MARKET,
@@ -1158,7 +1157,7 @@ def _semantics(variants: list[VariantSpec]) -> dict[str, Any]:
         "top": TOP,
         "initial_capital": INITIAL_CAPITAL,
         "sizing_rule": "equal_slot",
-        "compounding": False,
+        "compounding": compounding,
         "stops_targets_trails": None,
         "entry_order": "moo",
         "cost_model": COST_MODEL,
@@ -1299,6 +1298,10 @@ def run_live(out_dir: Path, variants: list[VariantSpec]) -> int:
     )
     run = resolve_backtest_run(baseline_req)
     base_cfg = run.config
+    write_json(
+        out_dir / "semantics.json",
+        _semantics(variants, compounding=base_cfg.compounding),
+    )
     universe_note = run.universe_note or ""
 
     write_json(
@@ -1457,6 +1460,10 @@ def run_replay(out_dir: Path, replay_from: Path, variants: list[VariantSpec]) ->
     if not isinstance(full_config, dict):
         raise RuntimeError("resolved_config.json missing full_config object")
     base_cfg = restore_backtest_config(full_config)
+    write_json(
+        out_dir / "semantics.json",
+        _semantics(variants, compounding=base_cfg.compounding),
+    )
     universe_note = (resolved_payload.get("universe") or {}).get(
         "universe_note"
     ) or "restored from frozen resolved_config.json"
@@ -1635,7 +1642,6 @@ def main(argv: list[str] | None = None) -> int:
 
     variants = variant_grid()
     assert len(variants) == 12, len(variants)
-    write_json(out_dir / "semantics.json", _semantics(variants))
 
     try:
         if args.replay_from is not None:
