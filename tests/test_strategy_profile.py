@@ -21,6 +21,7 @@ from screener.strategies.spec import (
     registry,
     resolve_strategy_profile,
 )
+from tests.backtest_helpers import rolling_request
 
 
 def _minimal_config() -> BacktestConfig:
@@ -163,57 +164,6 @@ def test_only_strategies_with_a_tradingview_spelling_declare_a_prefilter():
         assert criteria_registry.get_optional(criterion) is not None, strategy_name
 
 
-def _rolling_request(**overrides):
-    from screener.backtester.workflow import BacktestRequest
-
-    values = dict(
-        mode="rolling",
-        context_obj=None,
-        market="us",
-        hold=20,
-        top=10,
-        entry_expr="close > 0",
-        exit_expr=None,
-        strategy_name=None,
-        stop_loss=None,
-        take_profit=None,
-        trailing_stop=None,
-        slippage_bps=0.0,
-        commission_bps=0.0,
-        cost_model="flat",
-        initial_capital=100_000.0,
-        benchmark=None,
-        tickers="AAPL",
-        universe_file=None,
-        max_universe=0,
-        min_price=None,
-        min_avg_dollar_volume=None,
-        adv_window=20,
-        slippage_model="fixed",
-        half_spread_bps=0.0,
-        vol_impact_k=0.1,
-        no_gap_fills=False,
-        entry_order="moo",
-        entry_limit_bps=None,
-        partial_exit_args=(),
-        price_adjustment="full",
-        interval="1d",
-        output_csv=False,
-        report_path=None,
-        open_report=False,
-        sizing_rule="equal_slot",
-        compounding=True,
-        sizing_risk_pct=0.01,
-        sizing_position_pct=0.1,
-        sizing_atr_window=14,
-        sizing_atr_multiple=2.0,
-        sizing_vol_window=20,
-        intraday_only=False,
-    )
-    values.update(overrides)
-    return BacktestRequest(**values)
-
-
 _PROBE_PROFILE = StrategyProfile(
     min_price=12.5,
     min_avg_dollar_volume=4_000_000.0,
@@ -242,7 +192,7 @@ def probe_strategy():
 def test_the_backtest_resolves_the_gates_a_strategy_declares(probe_strategy):
     from screener.backtester.workflow import _effective_gates
 
-    gates = _effective_gates(_rolling_request(strategy_name=probe_strategy))
+    gates = _effective_gates(rolling_request(strategy_name=probe_strategy))
 
     assert gates == _floored(_PROBE_PROFILE)
 
@@ -251,7 +201,7 @@ def test_a_typed_flag_wins_over_the_declared_gate(probe_strategy):
     from screener.backtester.workflow import _effective_gates
 
     gates = _effective_gates(
-        _rolling_request(
+        rolling_request(
             strategy_name=probe_strategy,
             min_price=3.0,
             adv_window=10,
@@ -270,7 +220,7 @@ def test_a_typed_default_adv_window_wins_over_the_declared_gate(probe_strategy):
     from screener.backtester.workflow import _effective_gates
 
     gates = _effective_gates(
-        _rolling_request(
+        rolling_request(
             strategy_name=probe_strategy,
             adv_window=20,
             adv_window_was_explicit=True,
@@ -284,4 +234,4 @@ def test_a_strategy_without_a_profile_keeps_the_effective_defaults():
     from screener.backtester.workflow import _effective_gates
 
     discover_plugins()
-    assert _effective_gates(_rolling_request()) == _floored(DEFAULT_STRATEGY_PROFILE)
+    assert _effective_gates(rolling_request()) == _floored(DEFAULT_STRATEGY_PROFILE)
