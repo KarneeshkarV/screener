@@ -82,7 +82,13 @@ def load_config(path: str | Path) -> ConfigMap:
     suffix = config_path.suffix.lower()
     try:
         if suffix in {".yaml", ".yml"}:
-            loaded = yaml.safe_load(config_path.read_text()) or {}
+            raw = config_path.read_text()
+            loaded = yaml.safe_load(raw)
+            if loaded is None:
+                node = yaml.compose(raw, Loader=yaml.SafeLoader)
+                # An empty YAML document has no scalar text, even after "---".
+                if node is None or node.start_mark.index == node.end_mark.index:
+                    loaded = {}
         elif suffix == ".json":
             loaded = json.loads(config_path.read_text())
         else:

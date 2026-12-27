@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import math
+import sqlite3
+import statistics
 import time
+from contextlib import closing
 from datetime import date
 
 import numpy as np
@@ -26,7 +29,10 @@ from screener.backtester.optimization.cache import (
 )
 from screener.backtester.optimization.grid import grid_search
 from screener.backtester.optimization.trials import (
+    TrialSchemaError,
     load_trial_search_stats,
+    record_attempted_trials,
+    record_trial,
 )
 from screener.backtester.rolling_simulation import (
     _preparation_fingerprint,
@@ -348,6 +354,119 @@ def test_psr_kurtosis_matches_bailey_formula():
     assert _psr(daily, 0.0) == pytest.approx(bailey_psr, rel=1e-9)
 
 
+@pytest.mark.parametrize("operation", ["read", "attempt", "record"])
+def test_incompatible_trial_register_is_preserved(tmp_path, operation):
+    db = tmp_path / "old trials #1.db"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.executescript(
+            "CREATE TABLE trials (experiment_id TEXT, status TEXT, sharpe REAL);"
+            "INSERT INTO trials VALUES ('previous', 'completed', 1.25);"
+        )
+    before = db.read_bytes()
+    with pytest.raises(ValueError, match="trial_key"):
+        if operation == "read":
+            load_trial_search_stats("previous", db_path=db)
+        elif operation == "attempt":
+            record_attempted_trials("new", [("key", {})], db_path=db)
+        else:
+            record_trial(
+                "new",
+                {},
+                status="completed",
+                score=0,
+                metrics={"sharpe": 0},
+                trade_count=1,
+                trial_key="key",
+                db_path=db,
+            )
+    assert db.read_bytes() == before
+
+
+@pytest.mark.parametrize("default", ["", " DEFAULT NULL", " DEFAULT 'user'"])
+def test_extra_required_trial_column_is_checked_before_wal(tmp_path, default):
+    db = tmp_path / "external.db"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.executescript(
+            "CREATE TABLE trials (id INTEGER PRIMARY KEY NOT NULL, experiment_id, "
+            "trial_key, params_json, status, score, sharpe, metrics_json, error, "
+            f"trade_count, created_ts, owner TEXT NOT NULL{default}, "
+            "UNIQUE(experiment_id, trial_key));"
+            "INSERT INTO trials (experiment_id, trial_key, sharpe, owner) "
+            "VALUES ('exp', 'first', 1.25, 'external');"
+        )
+    before = db.read_bytes()
+    assert load_trial_search_stats("exp", db_path=db).sharpes == (1.25,)
+    assert db.read_bytes() == before
+    if default == " DEFAULT 'user'":
+        record_attempted_trials("exp", [("second", {})], db_path=db)
+        assert load_trial_search_stats("exp", db_path=db).n_trials_nominal == 2
+    else:
+        with pytest.raises(TrialSchemaError, match="owner"):
+            record_attempted_trials("exp", [("second", {})], db_path=db)
+        assert db.read_bytes() == before
+
+
+def test_trial_register_requires_unique_identity_before_simulation(
+    tmp_path, monkeypatch
+):
+    db = tmp_path / "trials.db"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(
+            "CREATE TABLE trials (experiment_id, trial_key, params_json, status, score,"
+            " sharpe, metrics_json, error, trade_count, created_ts)"
+        )
+    before = db.read_bytes()
+    monkeypatch.setattr(
+        grid_module,
+        "prepare_rolling_backtest",
+        lambda *a, **kw: pytest.fail("ran simulation"),
+    )
+    with pytest.raises(ValueError, match="unique key.*--trial-db"):
+        grid_search(
+            _config(),
+            StubPriceFetcher({}),
+            {"hold": [3]},
+            runner="rolling",
+            start_date=date(2024, 1, 1),
+            end_date=date(2024, 2, 1),
+            cache_path=tmp_path / "cache.sqlite",
+            trial_db_path=db,
+        )
+    assert db.read_bytes() == before
+
+
+def test_trial_stats_read_live_wal_and_exclude_unscored_trials(tmp_path):
+    db = tmp_path / "live #1?.db"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        for i, value in enumerate([0.0, None, float("inf"), float("nan")]):
+            record_trial(
+                "exp",
+                {},
+                status="completed",
+                score=value,
+                metrics={"sharpe": value} if value is not None else None,
+                trade_count=1,
+                trial_key=str(i),
+                db_path=db,
+            )
+        stats = load_trial_search_stats("exp", db_path=db)
+        assert stats.n_trials_nominal == 4
+        assert stats.sharpes == (0.0,)
+        assert stats.sr_trial_std_annual is None
+
+
+def test_trial_stats_do_not_initialize_storage(tmp_path):
+    db = tmp_path / "trials.db"
+    assert load_trial_search_stats("exp", db_path=db).n_trials_nominal == 0
+    assert not db.exists()
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("CREATE TABLE other (id INTEGER)")
+    before = db.read_bytes()
+    assert load_trial_search_stats("exp", db_path=db).n_trials_nominal == 0
+    assert db.read_bytes() == before
+
+
 def test_trial_register_includes_rejected_and_dispersion(tmp_path):
     bars = make_bars(n=80, seed=21, drift=0.25)
     frames = {"AAA": bars, "SPY": bars}
@@ -374,12 +493,16 @@ def test_trial_register_includes_rejected_and_dispersion(tmp_path):
     stats = load_trial_search_stats(exp, db_path=trial_db)
     assert stats.n_trials_nominal == 3
     assert stats.n_trials_effective is None
-    assert stats.n_trials_scored >= 1
-    if stats.n_trials_scored >= 2:
-        assert stats.sr_trial_std_annual is not None
-        assert stats.sr_trial_std_annual >= 0.0
-    assert 0.0 not in stats.sharpes or any(s != 0.0 for s in stats.sharpes) or True
-    assert all(math.isfinite(s) for s in stats.sharpes)
+    assert stats.n_trials_scored == 3
+    with closing(sqlite3.connect(trial_db)) as conn:
+        rows = conn.execute(
+            "SELECT status, sharpe FROM trials WHERE experiment_id = ?", (exp,)
+        ).fetchall()
+    assert [status for status, _ in rows] == ["rejected"] * 3
+    expected = sorted(sharpe for _, sharpe in rows)
+    assert expected == pytest.approx([8.04682592, 8.80123202, 8.98174925])
+    assert sorted(stats.sharpes) == expected
+    assert stats.sr_trial_std_annual == pytest.approx(statistics.stdev(expected))
 
 
 def test_apply_trial_context_helper_rewrites_dsr():
@@ -591,14 +714,8 @@ def test_attempted_registered_before_execution_on_interrupt(tmp_path, monkeypatc
 
 
 def test_attempted_registration_does_not_lower_a_finished_trial(tmp_path):
-    from screener.backtester.optimization.trials import (
-        load_trial_search_stats,
-        record_attempted_trials,
-        record_trial,
-    )
-
     trial_db = tmp_path / "rerun.db"
-    for i, score in enumerate([1.0, 2.0, 3.0]):
+    for i, score in enumerate([0.0, 2.0, 3.0]):
         record_trial(
             "exp",
             {"p": i},
@@ -618,6 +735,14 @@ def test_attempted_registration_does_not_lower_a_finished_trial(tmp_path):
     after = load_trial_search_stats("exp", db_path=trial_db)
     assert after.n_trials_scored == before.n_trials_scored == 3
     assert after.n_trials_nominal == 4
+    assert sorted(after.sharpes) == sorted(before.sharpes) == [0.0, 2.0, 3.0]
+    with closing(sqlite3.connect(trial_db)) as conn:
+        assert dict(conn.execute("SELECT trial_key, status FROM trials")) == {
+            "k0": "completed",
+            "k1": "completed",
+            "k2": "completed",
+            "k3": "attempted",
+        }
 
 
 def test_universe_file_identity_hashes_contents_not_path(tmp_path):

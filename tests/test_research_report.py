@@ -264,11 +264,18 @@ def test_cli_research_report_offline(tmp_path):
             "total_return",
             "--out",
             str(out),
+            "--json",
+            str(tmp_path / "other.json"),
+            "--html",
+            str(tmp_path / "other.html"),
         ],
         obj=fetcher,
     )
     assert res.exit_code == 0, res.output
     plain = _plain(res.output)
+    assert "research-report ignores --json and --html" in plain
+    assert not (tmp_path / "other.json").exists()
+    assert not (tmp_path / "other.html").exists()
     assert "Stage 1/3" in plain
     assert "Stage 2/3" in plain
     assert "Stage 3/3" in plain
