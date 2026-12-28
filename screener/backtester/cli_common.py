@@ -275,7 +275,7 @@ def _opt_exit(mode: str) -> OptionDecorator:
 
 def _opt_strategy(mode: str) -> OptionDecorator:
     help_text = (
-        "Named strategy shortcut (overrides --entry/--exit if given)."
+        "Named strategy shortcut. Explicit --entry and --exit expressions override the corresponding strategy expressions."
         if mode == "historical"
         else "Named strategy shortcut."
     )

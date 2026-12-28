@@ -1055,7 +1055,12 @@ def _snapshot_rows(
         date_role = _snapshot_date_role(date_col)
         frame = frame.copy()
         frame[date_col] = pd.to_datetime(frame[date_col], errors="coerce")
-        frame = frame[frame[date_col].notna()]
+        invalid = frame[date_col].isna()
+        if invalid.any():
+            rows_with_errors = ", ".join(str(i + 2) for i in frame.index[invalid][:10])
+            raise ValueError(
+                f"{source}: invalid {date_col} in CSV rows {rows_with_errors}"
+            )
         for timestamp, group in frame.groupby(date_col, sort=True):
             snapshot_date = pd.Timestamp(cast(Any, timestamp)).date()
             if snapshot_date <= as_of:

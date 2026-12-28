@@ -873,13 +873,13 @@ def required_lookback(node: Node) -> int:
 
     def need(n: Node) -> int:
         if isinstance(n, Call):
-            inner = max((need(arg) for arg in n.args), default=0)
             if (
                 n.name in ROLLING_FUNCS
                 and len(n.args) == 2
                 and isinstance(n.args[1], Num)
             ):
                 return need(n.args[0]) + int(n.args[1].value)
+            inner = max((need(arg) for arg in n.args), default=0)
             if n.name == "atr" and len(n.args) == 1 and isinstance(n.args[0], Num):
                 return max(inner, int(n.args[0].value))
             if (

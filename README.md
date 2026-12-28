@@ -576,7 +576,7 @@ Backtests sentiment-scored earnings entries: buy one or two sessions before a
 report (E-1/E-2), exit at E. Wrapped by `just earnings-backtest`.
 
 ```bash
-uv run screener earnings-backtest -m us --years 3 --strategy drift --entry-days 1
+uv run screener earnings-backtest -m us --years 3 --strategy combined_score --days-before 1
 just earnings-backtest -m india --years 2 --csv > trades.csv
 ```
 

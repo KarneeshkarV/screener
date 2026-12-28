@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import io
 import json
+import sqlite3
+from contextlib import closing
 from datetime import UTC, date, datetime
 
 import pandas as pd
+import pytest
 from click.testing import CliRunner
 
 import screener.backtester.data as backtester_data
@@ -590,6 +593,66 @@ def _minimal_result(cfg):
         benchmark_curve=equity,
         metrics={"total_return": 0.0, "trade_count": 0},
     )
+
+
+@pytest.mark.parametrize(
+    "document", ["false", "0", "[]", '""', "null", "~", "[1]", "!!null", '!!null ""']
+)
+def test_yaml_requires_a_mapping_even_for_falsey_values(tmp_path, document):
+    path = tmp_path / "screener.yaml"
+    path.write_text(document)
+    result = CliRunner().invoke(cli, ["--config", str(path), "screen", "--help"])
+    assert result.exit_code != 0
+    assert "top-level mapping" in result.output
+
+
+@pytest.mark.parametrize("document", ["", "# comment", "---", "--- # empty\n...", "{}"])
+def test_empty_yaml_has_no_defaults(tmp_path, document):
+    from screener.config import load_config
+
+    path = tmp_path / "screener.yaml"
+    path.write_text(document)
+    assert load_config(path) == {}
+
+
+@pytest.mark.parametrize("command", ["grid", "walk-forward", "research-report"])
+def test_optimizer_explains_incompatible_register(command, tmp_path):
+    db = tmp_path / "trials.db"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("CREATE TABLE trials (experiment_id, status, sharpe)")
+    before = db.read_bytes()
+    args = [
+        "optimize",
+        command,
+        "--tickers",
+        "AAA",
+        "--entry",
+        "close > 0",
+        "--start",
+        "2023-01-01",
+        "--end",
+        "2025-01-01",
+        "--cache",
+        str(tmp_path / "cache.sqlite"),
+        "--trial-db",
+        str(db),
+    ]
+    if command == "research-report":
+        args.extend(["--out", str(tmp_path / "report")])
+    result = CliRunner().invoke(cli, args, obj=StubPriceFetcher({}))
+    assert result.exit_code == 1, result.output
+    assert "Error: Incompatible trials table" in result.output
+    assert "trial_key" in result.output and "--trial-db" in result.output
+    assert db.read_bytes() == before
+
+
+@pytest.mark.parametrize("command", ["grid", "walk-forward"])
+def test_optimizer_rejects_empty_hold_grid(command):
+    result = CliRunner().invoke(
+        cli, ["optimize", command, "--hold", ",", "--years", "1"]
+    )
+    assert result.exit_code == 2
+    assert "--hold" in result.output and "at least one hold period" in result.output
 
 
 def test_yaml_config_supplies_command_defaults(tmp_path, monkeypatch):

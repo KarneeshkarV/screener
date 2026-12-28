@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
-import tempfile
 import time
 from datetime import date
 from pathlib import Path
@@ -19,7 +19,7 @@ from screener.backtester.price_frames import (
     drop_index_freq,
     naive_normalized_index,
 )
-from screener.cache import CACHE_AREA_DEFAULTS, write_json
+from screener.cache import CACHE_AREA_DEFAULTS, write_frame, write_json
 
 CACHE_DIR = CACHE_AREA_DEFAULTS["prices"]
 FMP_CACHE_DIR = CACHE_AREA_DEFAULTS["fmp_prices"]
@@ -28,7 +28,8 @@ EMPTY_HISTORY_TTL_SECONDS = 24 * 60 * 60
 COVERAGE_TTL_SECONDS = 7 * 24 * 60 * 60
 
 COVERAGE_TOLERANCE = pd.Timedelta(days=3)
-COVERAGE_VERSION = 2
+# Older coverage and scale markers could be published after a failed price write.
+COVERAGE_VERSION = 3
 
 
 def cache_path(ticker: str, cache_dir: Path = CACHE_DIR) -> Path:
@@ -169,27 +170,16 @@ def load_cached_frame(
 
 def save_cached_frame(
     ticker: str, frame: pd.DataFrame, cache_dir: Path = CACHE_DIR
-) -> None:
-    cache_dir.mkdir(parents=True, exist_ok=True)
+) -> bool:
     destination = cache_path(ticker, cache_dir)
-    descriptor = -1
-    temporary: Path | None = None
     try:
-        descriptor, temporary_name = tempfile.mkstemp(
-            prefix=f".{destination.name}.", suffix=".tmp", dir=cache_dir
+        write_frame(destination, frame)
+    except (OSError, ValueError, pa.ArrowException) as exc:
+        logging.getLogger(__name__).warning(
+            "Cannot cache prices at %s: %s", destination, exc
         )
-        temporary = Path(temporary_name)
-        os.close(descriptor)
-        descriptor = -1
-        frame.to_parquet(temporary)
-        os.replace(temporary, destination)
-    except (OSError, ValueError):
-        return
-    finally:
-        if descriptor >= 0:
-            os.close(descriptor)
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+        return False
+    return True
 
 
 def empty_history_path(ticker: str, cache_dir: Path = CACHE_DIR) -> Path:
@@ -268,9 +258,18 @@ def reply_covers(reply: pd.DataFrame, known: pd.DataFrame) -> bool:
     )
 
 
-def reply_replaces(reply: pd.DataFrame, known: pd.DataFrame | None) -> bool:
-    """Whether a vendor reply holds every cached session, so it may overwrite them."""
-    return known is None or bool(known.index.isin(reply.index).all())
+def reply_replaces(
+    reply: pd.DataFrame,
+    known: pd.DataFrame | None,
+    *,
+    observed: pd.DataFrame | None = None,
+) -> bool:
+    """A replacement must retain both cached bars and bars seen in another reply."""
+    return all(
+        frame.index.isin(reply.index).all()
+        for frame in (known, observed)
+        if frame is not None
+    )
 
 
 def coverage_path(ticker: str, cache_dir: Path = CACHE_DIR) -> Path:
@@ -363,7 +362,7 @@ def record_coverage(
 
 
 def scale_verified_path(ticker: str, cache_dir: Path = CACHE_DIR) -> Path:
-    return cache_path(ticker, cache_dir).with_suffix(".scale.json")
+    return cache_path(ticker, cache_dir).with_suffix(".scale-v2.json")
 
 
 def has_scale_verified(ticker: str, cache_dir: Path = CACHE_DIR) -> bool:

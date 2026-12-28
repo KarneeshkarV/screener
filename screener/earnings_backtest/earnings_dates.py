@@ -139,94 +139,96 @@ def fetch_earnings_dates_yf(
             ed = ed[ed.index.normalize() >= cutoff]
             return _earnings_to_records(ed, ticker) if not ed.empty else []
 
-        try:
-            return call_yfinance_with_timeout(_request)
-        except Exception as exc:
-            logger.debug(
-                "earnings_dates_failed", extra={"ticker": ticker, "error": str(exc)}
-            )
-            return []
+        return call_yfinance_with_timeout(_request)
 
-    records = cached_json_call(
-        "earnings_yf",
-        (ticker, years, "release-time"),
-        ttl_seconds=EARNINGS_CACHE_DAYS * 86_400,
-        refresh=False,
-        fetch=_fetch,
-    )
+    try:
+        records = cached_json_call(
+            "earnings_yf",
+            (ticker, years, "release-time"),
+            ttl_seconds=EARNINGS_CACHE_DAYS * 86_400,
+            refresh=False,
+            fetch=_fetch,
+            best_effort_write=True,
+        )
+    except Exception as exc:
+        logger.debug(
+            "earnings_dates_failed", extra={"ticker": ticker, "error": str(exc)}
+        )
+        return None
     return _earnings_from_records(records)
 
 
 def fetch_earnings_dates_nse() -> pd.DataFrame | None:
 
     def _fetch() -> list[dict[str, Any]]:
-        try:
-            NSELive = _optional.load("jugaad_data.nse").NSELive
+        NSELive = _optional.load("jugaad_data.nse").NSELive
 
-            nse = NSELive()
-            announcements = nse.corporate_announcements()
-            if not announcements:
-                return []
-
-            rows: list[dict[str, Any]] = []
-            for ann in announcements:
-                desc = str(ann.get("desc", "")).lower()
-                text = str(ann.get("attchmntText", "")).lower()
-                if "intimation" in desc or "board meeting to be held" in text:
-                    continue
-                if any(
-                    kw in desc or kw in text
-                    for kw in [
-                        "financial result",
-                        "earnings",
-                        "quarterly result",
-                        "audited financial",
-                        "unaudited financial",
-                    ]
-                ):
-                    symbol = ann.get("symbol", "")
-                    dt_str = ann.get("sort_date", "")
-                    if not symbol or not dt_str:
-                        continue
-                    try:
-                        ann_ts = pd.Timestamp(dt_str)
-                        ann_date = ann_ts.normalize()
-                    except Exception:
-                        continue
-                    rows.append(
-                        {
-                            "ticker": f"{symbol}.NS",
-                            "earnings_date": ann_date,
-                            "announcement_timestamp": _announcement_timestamp_iso(
-                                ann_ts, f"{symbol}.NS"
-                            ),
-                            "released_before_close": _released_before_close(
-                                ann_ts, f"{symbol}.NS"
-                            ),
-                            "date_source": "nse",
-                            "is_estimated": False,
-                            "desc": ann.get("desc", ""),
-                        }
-                    )
-
-            if not rows:
-                return []
-            df = pd.DataFrame(rows)
-            df["earnings_date"] = pd.to_datetime(df["earnings_date"]).dt.strftime(
-                "%Y-%m-%d"
-            )
-            return cast("list[dict[str, Any]]", df.to_dict("records"))
-        except Exception as exc:
-            logger.warning("nse_earnings_fetch_failed", extra={"error": str(exc)})
+        nse = NSELive()
+        announcements = nse.corporate_announcements()
+        if not announcements:
             return []
 
-    cached = cached_json_call(
-        "earnings_nse",
-        ("corporate_announcements", "release-time"),
-        ttl_seconds=SENTIMENT_CACHE_DAYS * 86_400,
-        refresh=False,
-        fetch=_fetch,
-    )
+        rows: list[dict[str, Any]] = []
+        for ann in announcements:
+            desc = str(ann.get("desc", "")).lower()
+            text = str(ann.get("attchmntText", "")).lower()
+            if "intimation" in desc or "board meeting to be held" in text:
+                continue
+            if any(
+                kw in desc or kw in text
+                for kw in [
+                    "financial result",
+                    "earnings",
+                    "quarterly result",
+                    "audited financial",
+                    "unaudited financial",
+                ]
+            ):
+                symbol = ann.get("symbol", "")
+                dt_str = ann.get("sort_date", "")
+                if not symbol or not dt_str:
+                    continue
+                try:
+                    ann_ts = pd.Timestamp(dt_str)
+                    ann_date = ann_ts.normalize()
+                except Exception:
+                    continue
+                rows.append(
+                    {
+                        "ticker": f"{symbol}.NS",
+                        "earnings_date": ann_date,
+                        "announcement_timestamp": _announcement_timestamp_iso(
+                            ann_ts, f"{symbol}.NS"
+                        ),
+                        "released_before_close": _released_before_close(
+                            ann_ts, f"{symbol}.NS"
+                        ),
+                        "date_source": "nse",
+                        "is_estimated": False,
+                        "desc": ann.get("desc", ""),
+                    }
+                )
+
+        if not rows:
+            return []
+        df = pd.DataFrame(rows)
+        df["earnings_date"] = pd.to_datetime(df["earnings_date"]).dt.strftime(
+            "%Y-%m-%d"
+        )
+        return cast("list[dict[str, Any]]", df.to_dict("records"))
+
+    try:
+        cached = cached_json_call(
+            "earnings_nse",
+            ("corporate_announcements", "release-time"),
+            ttl_seconds=SENTIMENT_CACHE_DAYS * 86_400,
+            refresh=False,
+            fetch=_fetch,
+            best_effort_write=True,
+        )
+    except Exception as exc:
+        logger.warning("nse_earnings_fetch_failed", extra={"error": str(exc)})
+        return None
     if not cached:
         return None
     df = pd.DataFrame(cached)
@@ -337,6 +339,7 @@ def fetch_earnings_dates_openscreener(
             ttl_seconds=EARNINGS_CACHE_DAYS * 86_400,
             refresh=False,
             fetch=_fetch,
+            best_effort_write=True,
         )
     except Exception as exc:
         logger.debug(
@@ -405,17 +408,11 @@ def fetch_earnings_dates_fmp(
     def _fetch() -> list[dict[str, Any]]:
         api_key = fmp.resolve_api_key()
         if not api_key:
-            return []
-        try:
-            client = fmp.FmpClient(api_key, base_url=fmp.FMP_V3_BASE_URL)
-            payload = client.get(f"historical/earning_calendar/{ticker}")
-        except Exception as exc:
-            logger.debug(
-                "fmp_earnings_failed", extra={"ticker": ticker, "error": str(exc)}
-            )
-            return []
-        if not isinstance(payload, list) or not payload:
-            return []
+            raise ValueError("FMP key unavailable")
+        client = fmp.FmpClient(api_key, base_url=fmp.FMP_V3_BASE_URL)
+        payload = client.get(f"historical/earning_calendar/{ticker}")
+        if not isinstance(payload, list):
+            raise ValueError("Unexpected FMP earnings response")
 
         cutoff = pd.Timestamp(date.today() - timedelta(days=years * 365))
         records: list[dict[str, Any]] = []
@@ -459,11 +456,10 @@ def fetch_earnings_dates_fmp(
             ttl_seconds=EARNINGS_CACHE_DAYS * 86_400,
             refresh=False,
             fetch=_fetch,
+            best_effort_write=True,
         )
     except Exception as exc:
-        logger.debug(
-            "fmp_earnings_cache_failed", extra={"ticker": ticker, "error": str(exc)}
-        )
+        logger.debug("fmp_earnings_failed", extra={"ticker": ticker, "error": str(exc)})
         return None
     return _earnings_from_records(records)
 
