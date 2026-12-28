@@ -7,26 +7,31 @@ on:
       - main
       - master
 
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  UV_NO_SYNC: "1"
+
 jobs:
-  checks:
+  static:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
+      - &checkout
         uses: actions/checkout@v4
 
-      - name: Install uv
+      - &uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Set up Python
+      - &python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Install dependencies
-        run: uv sync --all-extras --all-groups
-
-      - name: Run tests with coverage
-        run: uv run pytest --cov --cov-report=term-missing:skip-covered
+      - &sync
+        name: Install dependencies
+        run: uv sync --locked --all-extras --all-groups
 
       - name: Run lint
         run: uv run ruff check $(git ls-files '*.py')
@@ -42,3 +47,63 @@ jobs:
 
       - name: Check generated skill copies
         run: just check-skills
+
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    outputs:
+      count: ${{ strategy.job-total }}
+    steps:
+      - *checkout
+      - *uv
+      - *python
+      - *sync
+      - name: Run tests with coverage
+        env:
+          SHARD_INDEX: ${{ strategy.job-index }}
+          SHARD_COUNT: ${{ strategy.job-total }}
+          PYTHONHASHSEED: "0"
+          COVERAGE_FILE: coverage.${{ strategy.job-index }}
+        run: uv run python -m pytest -p scripts.ci_shard --cov --cov-report= --cov-fail-under=0
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tests-${{ strategy.job-index }}
+          path: |
+            coverage.${{ strategy.job-index }}
+            collection.${{ strategy.job-index }}
+          if-no-files-found: error
+          retention-days: 30
+
+  checks:
+    needs: [static, tests]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require static checks and every test shard
+        run: test "${{ needs.static.result }}" = success && test "${{ needs.tests.result }}" = success
+
+      - *checkout
+      - *uv
+      - *python
+      - *sync
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: tests-*
+          path: shards
+          merge-multiple: true
+
+      - name: Verify collection and enforce the full coverage floor
+        env:
+          SHARD_COUNT: ${{ needs.tests.outputs.count }}
+        run: |
+          test "$SHARD_COUNT" -gt 0
+          for ((i = 0; i < SHARD_COUNT; i++)); do
+            cmp shards/collection.0 "shards/collection.$i"
+            test -s "shards/coverage.$i"
+          done
+          uv run coverage combine shards/coverage.*
+          uv run coverage report --show-missing --skip-covered
