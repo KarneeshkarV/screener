@@ -21,7 +21,6 @@ from screener.backtester.metrics import (
     bar_returns,
     compute_metrics,
     equity_curve_sharpe,
-    result_view,
     sharpe_moments_from_returns,
 )
 from screener.backtester.models import BacktestConfig
@@ -212,7 +211,7 @@ def test_expected_shortfall_95_mean_of_left_tail():
     assert abs(_expected_shortfall(returns, alpha=0.95) - expected) < 1e-12
 
 
-def test_compute_metrics_emits_new_keys_and_slot_occupancy_label():
+def test_compute_metrics_emits_calendar_and_tail_risk_keys():
     idx = pd.date_range("2022-01-03", periods=40, freq="B")
     equity = pd.Series(np.linspace(100.0, 110.0, len(idx)), index=idx)
     metrics = compute_metrics(equity, pd.Series(dtype=float), [], slot_count=1)
@@ -221,12 +220,6 @@ def test_compute_metrics_emits_new_keys_and_slot_occupancy_label():
     assert "max_drawdown_duration_days" in metrics
     assert "expected_shortfall_95" in metrics
     assert "exposure" in metrics
-    labels = {row.key: row.label for row in result_view(metrics)}
-    assert labels["exposure"] == "Avg Slot Occupancy"
-    assert labels["sharpe"] == "Sharpe (rf hurdle)"
-    assert labels["sortino"] == "Sortino (rf hurdle)"
-    assert labels["risk_free_rate"] == "Risk-Free Hurdle (ann.)"
-    assert labels["calendar_cagr"] == "Calendar CAGR"
 
 
 def test_help_lists_risk_free_rate_on_backtest_and_optimize():
@@ -240,7 +233,6 @@ def test_help_lists_risk_free_rate_on_backtest_and_optimize():
         result = runner.invoke(cli, argv)
         assert result.exit_code == 0, result.output
         assert "--risk-free-rate" in result.output
-        assert "not cash interest" in result.output.lower() or "hurdle" in result.output
 
 
 def test_yaml_config_and_flag_propagate_risk_free_rate(tmp_path, monkeypatch):

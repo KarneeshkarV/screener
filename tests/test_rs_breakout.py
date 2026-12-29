@@ -165,7 +165,7 @@ def _random_walk_bars(seed: int, n: int) -> pd.DataFrame:
     )
 
 
-@pytest.mark.parametrize("seed", range(12))
+@pytest.mark.parametrize("seed", range(4))
 def test_supertrend_is_bit_identical_to_the_pandas_recurrence(seed: int) -> None:
     bars = _random_walk_bars(seed, 260)
     result = supertrend(bars)

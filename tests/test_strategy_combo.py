@@ -44,7 +44,6 @@ def test_strategy_registered() -> None:
     discover_plugins()
     spec = registry.get_optional("mom_lowvol_combo")
     assert spec is not None
-    assert spec.entry == "mom_12_1 > 0 and vol_252 > 0"
     assert spec.prepare_bars is not None
     assert spec.required_lookback() == 253
 

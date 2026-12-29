@@ -533,9 +533,6 @@ def test_effective_date_accepts_filing_date_spelling():
     assert fundamentals._effective_date(
         {"fillingDate": "2024-05-10"}, lag_days=1
     ) == pd.Timestamp("2024-05-11")
-    assert fundamentals._effective_date(
-        {"acceptedDate": "2024-05-10 16:30:00"}, lag_days=0
-    ) == pd.Timestamp("2024-05-11")
 
 
 def test_intraday_filing_is_not_visible_on_its_own_close_at_zero_lag():
@@ -702,12 +699,6 @@ def test_fmp_fetcher_init_normalizes_config():
     assert fetcher.refresh is False
 
 
-def test_fundamental_fetchers_declare_supported_markets():
-    assert fundamentals.FMPFundamentalFetcher.markets == frozenset({"us", "india"})
-    assert fundamentals.OpenScreenerFundamentalFetcher.markets == frozenset({"india"})
-    assert fundamentals.YFinanceFundamentalFetcher.markets == frozenset({"india"})
-
-
 def test_fmp_fetcher_keeps_india_suffix_but_strips_us(monkeypatch):
     captured_keys: list[tuple] = []
 
@@ -765,10 +756,6 @@ def test_fmp_fetcher_fetch_threaded_handles_provider_failures(monkeypatch):
     assert set(out) == {"AAA", "BBB"}
     assert out["AAA"].empty
     assert out["BBB"].empty
-
-
-def test_fundamental_fetcher_protocol_has_no_market_argument():
-    assert "market" not in fundamentals.FundamentalFetcher.fetch.__annotations__
 
 
 def test_openscreener_fetcher_fetch_threaded(monkeypatch, fake_provider):

@@ -75,8 +75,6 @@ def test_declared_columns_are_reachable_from_the_expression(name: str) -> None:
     spec = resolve_strategy_spec(name)
     assert spec is not None
     assert spec.bar_columns, f"{name}: declared no bar_columns"
-    trades = STRATEGIES[name](_ohlcv(band=CASES[name][2]))
-    assert isinstance(trades, list)
 
 
 def test_converted_names_stay_in_both_views() -> None:

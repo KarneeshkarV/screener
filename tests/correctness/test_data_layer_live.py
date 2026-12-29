@@ -39,9 +39,6 @@ class TestAaplHistoricalSanity:
     def test_index_is_tz_naive(self, aapl_frame):
         assert aapl_frame.index.tz is None, "Index must be tz-naive"
 
-    def test_index_is_datetimeindex(self, aapl_frame):
-        assert isinstance(aapl_frame.index, pd.DatetimeIndex)
-
     def test_close_in_sane_band(self, aapl_frame):
         close = aapl_frame["close"]
         assert (close > 100).all(), f"Close below $100: {close.min()}"
@@ -66,16 +63,6 @@ class TestAaplHistoricalSanity:
 
     def test_at_least_3_trading_days(self, aapl_frame):
         assert len(aapl_frame) >= 3
-
-
-@pytest.mark.network
-def test_tv_to_yf_aapl_roundtrip(tmp_path):
-    symbol = tv_to_yf("NASDAQ:AAPL", "us")
-    assert symbol == "AAPL"
-    fetcher = YFinancePriceFetcher(cache_dir=tmp_path, auto_adjust=True)
-    results = fetcher.fetch([symbol], date(2023, 1, 9), date(2023, 1, 13))
-    assert symbol in results
-    assert not results[symbol].empty
 
 
 @pytest.mark.network

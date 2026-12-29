@@ -107,16 +107,6 @@ def test_no_filters_configured_returns_the_empty_sentinel():
     assert _precompute_filter_signals(bars_by_ticker, _Cfg(None, None, 20)) == {}
 
 
-def test_ragged_ticker_is_not_contaminated_by_its_neighbours():
-    short = _bars(25, seed=3, start="2024-02-01")
-    bars_by_ticker = {"A": _bars(60, seed=1), "B": _bars(60, seed=2), "SHORT": short}
-    result = _precompute_filter_signals(bars_by_ticker, _Cfg(1.0, 1000.0, 20))
-    assert result["SHORT"].index.equals(short.index)
-    pd.testing.assert_series_equal(
-        result["SHORT"], _reference({"SHORT": short}, _Cfg(1.0, 1000.0, 20))["SHORT"]
-    )
-
-
 def test_alone_matches_grouped_for_the_same_ticker():
     cfg = _Cfg(100.0, 400_000.0, 10)
     target = _bars(60, seed=1)

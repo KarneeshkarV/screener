@@ -14,7 +14,6 @@ from screener.earnings_backtest.metrics import (
     event_daily_returns,
 )
 from screener.ledger import (
-    CALENDAR_DAYS_PER_YEAR,
     TRADING_DAYS_PER_YEAR,
     compute_event_trade_summary,
     trade_return_sharpe_by_holding_period,
@@ -39,8 +38,6 @@ def test_trade_return_sharpe_uses_calendar_year_annualization() -> None:
         float(np.mean(returns) / np.std(returns) * math.sqrt(252.0 / avg_hold)), 4
     )
 
-    assert CALENDAR_DAYS_PER_YEAR == 365.25
-    assert TRADING_DAYS_PER_YEAR == 252.0
     assert trade_return_sharpe_by_holding_period(returns, avg_hold) == expected_cal
     assert (
         trade_return_sharpe_by_holding_period(
@@ -146,7 +143,6 @@ def test_compute_event_trade_summary_reports_portfolio_sharpe_and_drawdown() -> 
     assert summary["portfolio_total_return_pct"] == pytest.approx(
         (1.10 * 0.80 * 1.15 - 1.0) * 100.0, abs=1e-4
     )
-    assert isinstance(summary["portfolio_sharpe"], float)
 
     same_day_loss = [_StubTrade(date(2024, 1, 2), date(2024, 1, 2), -10.0)]
     loss_summary = compute_event_trade_summary(same_day_loss, strategy="intraday")

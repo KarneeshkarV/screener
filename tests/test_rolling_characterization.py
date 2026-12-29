@@ -149,18 +149,6 @@ def test_rolling_default_compounding_raises_final_equity_above_frozen():
     assert float(compounded.equity_curve.iloc[-1]) > float(frozen.equity_curve.iloc[-1])
 
 
-def test_rolling_backtest_exercises_all_exit_reasons():
-    fetcher = StubPriceFetcher(_DATA)
-    result = run_rolling_backtest(
-        _cfg(),
-        fetcher,
-        start_date=_INDEX[0].date(),
-        end_date=_INDEX[-1].date(),
-    )
-    reasons = {str(t.exit_reason) for t in result.trades}
-    assert {"stop", "time", "eod"} <= reasons
-
-
 def test_prepared_backtest_reuses_signals_for_runtime_only_changes():
     fetcher = StubPriceFetcher(_DATA)
     cfg = _cfg()
@@ -264,7 +252,6 @@ def test_unregistered_bars_affecting_field_invalidates_reuse():
 
     assert not prepared.bars_by_tv["AAA"].equals(rebuilt.bars_by_tv["AAA"])
 
-    assert "truncate_leading_bars" not in _LEGACY_PREPARATION_CONFIG_FIELDS
     assert base.model_dump(
         mode="json", include=_LEGACY_PREPARATION_CONFIG_FIELDS
     ) == changed.model_dump(mode="json", include=_LEGACY_PREPARATION_CONFIG_FIELDS)

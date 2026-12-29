@@ -435,6 +435,7 @@ def test_fetch_openscreener_rows(monkeypatch):
         "fetch_earnings_dates_openscreener",
         lambda t, years: df if t == "GOOD.NS" else None,
     )
+    monkeypatch.setattr(earnings_dates.time, "sleep", lambda _seconds: None)
     rows = earnings_dates._fetch_openscreener_earnings_rows(
         ["GOOD.NS", "BAD.NS"], 3, 50
     )

@@ -157,16 +157,6 @@ def test_fixed_slippage_skips_unused_liquidity_work(monkeypatch):
     assert outcome.trade is not None
 
 
-def test_gap_down_stop_fills_at_open_worse_than_stop_ref():
-    assert _resolve_stop_fill(bar_open=90.0, stop_ref=95.0, gap_fills=True) == 90.0
-
-
-def test_gap_up_target_fills_at_open_better_than_target_ref():
-    assert (
-        _resolve_target_fill(bar_open=110.0, target_ref=105.0, gap_fills=True) == 110.0
-    )
-
-
 def test_gap_fills_false_preserves_legacy_behavior():
     assert _resolve_stop_fill(bar_open=90.0, stop_ref=95.0, gap_fills=False) == 95.0
     assert (

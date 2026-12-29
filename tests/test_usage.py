@@ -220,13 +220,12 @@ def test_second_pair_is_not_dropped_while_flush_is_running(monkeypatch):
 def test_screener_usage_env_opt_out(monkeypatch):
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setenv("SCREENER_USAGE", "0")
-    monkeypatch.setattr(
-        usage,
-        "_connect",
-        lambda: (_ for _ in ()).throw(AssertionError("should not connect")),
-    )
+    connects: list[bool] = []
+    monkeypatch.setattr(usage, "_connect", lambda: connects.append(True))
     usage.record_feature_usage("screen")
     usage.record_feature_invocation("screen")
+    usage.flush_usage(timeout_s=2.0)
+    assert not connects
 
 
 def test_record_feature_invocation_flattens_params(monkeypatch):
@@ -282,7 +281,7 @@ def test_record_pair_is_non_blocking_for_slow_client(monkeypatch):
 
     class SlowClient(FakeClient):
         def execute(self, stmt: str, args: list[object] | None = None):
-            time_mod.sleep(0.4)
+            time_mod.sleep(0.1)
             return super().execute(stmt, args)
 
     client = SlowClient()
@@ -451,18 +450,13 @@ def test_usage_invocation_normalizers_cover_scalar_and_empty_values():
     assert usage._normalize_criteria("ema") == "ema"
 
 
-def test_record_feature_invocation_early_returns(monkeypatch):
+def test_record_feature_invocation_is_off_under_pytest(monkeypatch):
     monkeypatch.setenv("PYTEST_CURRENT_TEST", "tests/test_usage.py::x")
-    monkeypatch.setattr(
-        usage,
-        "_connect",
-        lambda: (_ for _ in ()).throw(AssertionError("should not connect")),
-    )
+    connects: list[bool] = []
+    monkeypatch.setattr(usage, "_connect", lambda: connects.append(True))
     usage.record_feature_invocation("screen")
-
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    monkeypatch.setattr(usage, "_connect", lambda: None)
-    usage.record_feature_invocation("screen")
+    usage.flush_usage(timeout_s=2.0)
+    assert not connects
 
 
 def test_feature_usage_counts_maps_rows(monkeypatch):
@@ -506,18 +500,13 @@ def test_invocation_rollup_no_client(monkeypatch):
     assert usage.invocation_rollup() == []
 
 
-def test_record_feature_usage_early_returns(monkeypatch):
+def test_record_feature_usage_is_off_under_pytest(monkeypatch):
     monkeypatch.setenv("PYTEST_CURRENT_TEST", "tests/test_usage.py::x")
-    monkeypatch.setattr(
-        usage,
-        "_connect",
-        lambda: (_ for _ in ()).throw(AssertionError("should not connect")),
-    )
+    connects: list[bool] = []
+    monkeypatch.setattr(usage, "_connect", lambda: connects.append(True))
     usage.record_feature_usage("screen")
-
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    monkeypatch.setattr(usage, "_connect", lambda: None)
-    usage.record_feature_usage("screen")
+    usage.flush_usage(timeout_s=2.0)
+    assert not connects
 
 
 def test_feature_usage_counts_no_client(monkeypatch):

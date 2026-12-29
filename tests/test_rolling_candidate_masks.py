@@ -83,12 +83,6 @@ def test_a_signal_never_carries_into_a_session_the_ticker_missed() -> None:
     assert not result["T"].iloc[10:12].any()
 
 
-def test_nan_in_a_float_signal_series_reads_as_no_signal() -> None:
-    series = pd.Series([1.0, np.nan, 0.0, 1.0], index=MASTER[:4])
-    result = _signal_mask_matrix({"T": series}, {"T": _bars(MASTER[:4])}, MASTER, ["T"])
-    assert list(result["T"].iloc[:4]) == [True, False, False, True]
-
-
 def test_a_duplicated_bar_label_still_raises_the_pandas_message() -> None:
     index = pd.DatetimeIndex(list(MASTER[:3]) + [MASTER[2]])
     values = np.array([True, False, True, False])

@@ -37,11 +37,6 @@ def _ohlcv(n: int = 700) -> pd.DataFrame:
     )
 
 
-def test_ported_strategies_registered():
-    for name in PORTED_STRATEGIES:
-        assert name in STRATEGIES
-
-
 def test_ported_strategies_smoke():
     df = _ohlcv()
 

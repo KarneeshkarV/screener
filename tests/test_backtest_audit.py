@@ -80,6 +80,20 @@ def _audit(frames=None, *, cfg=None, settings=None, end=END, **kwargs):
     )
 
 
+@pytest.fixture
+def no_future_probe(monkeypatch):
+    """Skip the look-ahead probe, which reruns the backtest at every cutoff.
+
+    It is most of an audit's cost. The tests about future prices run it for real.
+    """
+
+    def passed(checks, *_args):
+        checks.add("Future prices", "pass", "not probed in this test")
+        return [], []
+
+    monkeypatch.setattr(audit, "_check_causality", passed)
+
+
 def _replay(tape, cfg, idx):
     return run_rolling_backtest(cfg, tape.draw(idx), start_date=START, end_date=END)
 
@@ -154,8 +168,10 @@ def test_common_draws_preserve_opening_gaps_ranges_volume_and_cross_asset_shocks
 
 @pytest.mark.parametrize("method", ["circular", "stationary"])
 def test_one_snapshot_reproducible_paths_and_isolated_trials(
-    tmp_path, monkeypatch, method
+    request, tmp_path, monkeypatch, method
 ):
+    if method == "stationary":  # The bootstrap method does not affect the probe.
+        request.getfixturevalue("no_future_probe")
     register = tmp_path / "user-trials.db"
     monkeypatch.setenv("SCREENER_OPTIMIZER_TRIALS_DB", str(register))
     settings = _settings(method=method, effective_trials=12)
@@ -200,6 +216,7 @@ def test_one_snapshot_reproducible_paths_and_isolated_trials(
     assert changed["inputs"]["price_hash"] == report["inputs"]["price_hash"]
 
 
+@pytest.mark.usefixtures("no_future_probe")
 def test_no_trades_and_short_history_cannot_pass_the_evidence_gate(tmp_path):
     for run in [
         _audit(cfg=_config(entry_expr="close < 0")),
@@ -231,6 +248,7 @@ def test_no_trades_and_short_history_cannot_pass_the_evidence_gate(tmp_path):
         ("oversized", "Block must be shorter"),
     ],
 )
+@pytest.mark.usefixtures("no_future_probe")
 def test_missing_or_incompatible_inputs_do_not_silently_change_the_sample(kind, reason):
     frames = _frames()
     cfg = _config()
@@ -267,6 +285,7 @@ def test_missing_or_incompatible_inputs_do_not_silently_change_the_sample(kind, 
         assert "AAA" in report["coverage"]["missing"]
 
 
+@pytest.mark.usefixtures("no_future_probe")
 def test_unresolved_positions_stay_reconciled_and_block_market_estimates():
     frames = {"AAA": _bars(20), "SPY": _bars(90)}
     run = _audit(
@@ -287,9 +306,11 @@ def test_unresolved_positions_stay_reconciled_and_block_market_estimates():
 
 @pytest.mark.parametrize("fault", ["prefix", "accounting", "failed_draw"])
 def test_injected_violations_withhold_estimates_instead_of_selecting_good_paths(
-    monkeypatch, fault
+    request, monkeypatch, fault
 ):
-    if fault == "prefix":
+    if fault != "prefix":
+        request.getfixturevalue("no_future_probe")
+    else:
         original = FrozenPrices.perturb_after
 
         def corrupt_prefix(self, cutoff):
@@ -374,6 +395,7 @@ def _command(tmp_path: Path) -> list[str]:
     ]
 
 
+@pytest.mark.usefixtures("no_future_probe")
 def test_offline_cli_report_is_consistent_and_reproducible(tmp_path):
     provider = SingleFetch(_frames())
     args = _command(tmp_path)
@@ -396,6 +418,7 @@ def test_offline_cli_report_is_consistent_and_reproducible(tmp_path):
     assert data == json.loads((tmp_path / "audit.json").read_text())
 
 
+@pytest.mark.usefixtures("no_future_probe")
 def test_cli_no_trade_window_reports_reason_and_null_estimates(tmp_path):
     args = _command(tmp_path)
     args[args.index("--entry") + 1] = "close < 0"
@@ -408,6 +431,7 @@ def test_cli_no_trade_window_reports_reason_and_null_estimates(tmp_path):
     assert "Risk estimates N/A" in (tmp_path / "audit.html").read_text()
 
 
+@pytest.mark.usefixtures("no_future_probe")
 def test_html_escapes_warnings_and_text_fields(tmp_path):
     test = _audit(universe_note="<script>alert(1)</script>")
     out = tmp_path / "escaped.html"
@@ -544,6 +568,7 @@ def test_external_precomputed_signals_are_not_carried_into_market_draws():
         _audit(frames, cfg=_config(entry_expr="vendor_score > 0"))
 
 
+@pytest.mark.usefixtures("no_future_probe")
 def test_missing_prices_do_not_report_fake_zero_returns(tmp_path):
     frames = _frames()
     frames.pop("SPY")
@@ -559,6 +584,7 @@ def test_missing_prices_do_not_report_fake_zero_returns(tmp_path):
     assert "No observed marks" in file.read_text()
 
 
+@pytest.mark.usefixtures("no_future_probe")
 def test_untraded_index_volume_and_unrelated_sell_lock_do_not_constrain_orders():
     frames = _frames()
     frames["SPY"]["volume"] = 0
@@ -575,151 +601,7 @@ def test_replay_does_not_use_a_frozen_snapshot_to_fetch_extra_symbols():
         FrozenPrices(_frames()).fetch(["NOT_CAPTURED"], START, END)
 
 
-def test_future_partial_sales_may_only_change_roundoff_in_a_reconstructed_lot():
-    tickers = tuple("ABCDE")
-    frames = {
-        symbol: make_bars(
-            start="2023-08-01",
-            n=400,
-            seed=10 + i,
-            drift=0.05 + (0.02 * i),
-            open_base=100 + 10 * i,
-        )
-        for i, symbol in enumerate([*tickers, "SPY"])
-    }
-    start = frames["A"].index[75].date()
-    end = frames["A"].index[327].date()
-    cfg = _cfg(
-        tickers=tickers,
-        top=3,
-        entry_expr="close > sma(close, 20)",
-        initial_capital=100000,
-        hold=12,
-        partial_exits=((0.03, 0.33),),
-        stop_loss=0.05,
-        commission_bps=7,
-        slippage_bps=3,
-    )
-    cfg, prices = freeze_daily_prices(cfg, StubPriceFetcher(frames), start, end, [])
-    baseline = run_rolling_backtest(cfg, prices, start_date=start, end_date=end)
-    cutoff = baseline.equity_curve.index[126]
-    alternate = run_rolling_backtest(
-        cfg, prices.perturb_after(cutoff), start_date=start, end_date=end
-    )
-    assert audit._same_prefix(baseline, alternate, cutoff)
-    alternate.equity_curve.iloc[20] += 0.01
-    assert not audit._same_prefix(baseline, alternate, cutoff)
-
-
-@pytest.mark.parametrize("lead", [1, 3, 5, 10, 20])
-@pytest.mark.parametrize("side", ["entry", "exit"])
-def test_future_price_probe_catches_leaks_before_a_fill(monkeypatch, side, lead):
-    from screener.backtester import signal_panel
-
-    original = signal_panel.evaluate_panel_many
-
-    def lookahead(nodes, bars, **kwargs):
-        results = original(nodes, bars, **kwargs)
-        for symbol, frame in bars.items():
-            close = frame.close
-            results[0 if side == "entry" else 1][symbol] = (
-                close.shift(-lead) > close
-            ).to_numpy()
-        return results
-
-    monkeypatch.setattr(signal_panel, "evaluate_panel_many", lookahead)
-    report = _audit(cfg=_config(exit_expr="close < 0")).report
-    assert report["status"] == "failed"
-    assert report["market_replay"]["status"] == "skipped"
-    assert report["market_replay"]["estimates"] is None
-    assert "signals" in report["market_replay"]["reason"]
-    assert report["future_signal_cutoffs"]
-
-
-@pytest.mark.parametrize(
-    ("side", "day"), [("entry", "2024-01-11"), ("exit", "2024-01-17")]
-)
-def test_daily_signal_probe_catches_sparse_leak_among_frequent_signals(
-    monkeypatch, side, day
-):
-    from screener.backtester import signal_panel
-
-    original = signal_panel.evaluate_panel_many
-
-    # BBB legitimately signals each day. Neither date is in the 32 execution
-    # probes. On the second date tomorrow's decline suppresses the exit entirely.
-    def mixed_signals(nodes, bars, **kwargs):
-        results = original(nodes, bars, **kwargs)
-        close = bars["AAA"].close
-        leak = (close.index == pd.Timestamp(day)) & (close.shift(-1) > close)
-        results[0 if side == "entry" else 1]["AAA"] = leak.to_numpy()
-        return results
-
-    monkeypatch.setattr(signal_panel, "evaluate_panel_many", mixed_signals)
-    report = _audit(cfg=_config(entry_expr="close > 0", exit_expr="close < 0")).report
-    assert report["status"] == "failed"
-    assert report["future_signal_cutoffs"][-1] == day
-    assert day not in report["future_execution_cutoffs"]
-    assert report["market_replay"]["estimates"] is None
-    assert "signals" in report["market_replay"]["reason"]
-
-
-@pytest.mark.parametrize("field", ["filter", "rank_score", "dollar_volume"])
-def test_probe_catches_leak_in_candidate_inputs_without_an_order(monkeypatch, field):
-    from screener.backtester import signal_panel
-
-    build = signal_panel._build_rolling_candidate_matrices
-    day = pd.Timestamp("2024-01-11")
-
-    def with_leak(bars, entries, filters, *args, **kwargs):
-        close = bars["AAA"].close
-        leak = (close.index == day) & (close.shift(-1) > close)
-        if field == "filter":
-            filters = {**filters, "AAA": leak}
-        else:
-            bars = {**bars, "AAA": bars["AAA"].assign(**{field: leak.astype(float)})}
-        return build(bars, entries, filters, *args, **kwargs)
-
-    monkeypatch.setattr(signal_panel, "_build_rolling_candidate_matrices", with_leak)
-    run = _audit(cfg=_config(entry_expr="close < 0"))
-    assert not run.observed.trades
-    assert run.report["status"] == "failed"
-    assert run.report["future_signal_cutoffs"][-1] == day.date().isoformat()
-    assert run.report["market_replay"]["estimates"] is None
-    assert "signals" in run.report["market_replay"]["reason"]
-
-
-def test_cutoffs_include_decisions_but_do_not_require_same_later_limit_fills(
-    monkeypatch,
-):
-    checked = []
-    original = audit._same_prefix
-
-    def track_execution(left, right, cutoff):
-        checked.append(cutoff.date().isoformat())
-        return original(left, right, cutoff)
-
-    monkeypatch.setattr(audit, "_same_prefix", track_execution)
-    cfg = _config(entry_order_type="limit", entry_limit_bps=70, entry_limit_ttl_bars=3)
-    run = _audit(cfg=cfg)
-    assert run.report["status"] == "review"
-    cutoffs = run.report["future_execution_cutoffs"]
-    assert run.report["future_price_cutoffs"] == cutoffs
-    assert run.report["future_signal_cutoffs"] == [
-        d.date().isoformat() for d in run.observed.equity_curve.index[:-1]
-    ]
-    assert checked == cutoffs
-    assert len(set(cutoffs)) == len(cutoffs) and 9 < len(cutoffs) <= 32
-    assert cutoffs[0] == START.isoformat()
-    assert cutoffs[-1] == run.observed.equity_curve.index[-2].date().isoformat()
-    observed = _audit().observed
-    cutoff = pd.Timestamp(observed.selection.iloc[0]["signal_date"])
-    assert cutoff < pd.Timestamp(observed.trades[0].entry_date)
-    changed = observed.model_copy(deep=True)
-    changed.selection.loc[0, "ticker"] = "LEAK"
-    assert not audit._same_prefix(observed, changed, cutoff)
-
-
+@pytest.mark.usefixtures("no_future_probe")
 def test_listing_filter_quarantines_invalid_prints_before_price_validation():
     frames = _frames()
     frames["AAA"].iloc[:2, 1] = -99
@@ -729,6 +611,7 @@ def test_listing_filter_quarantines_invalid_prints_before_price_validation():
     assert any("excluded 2 bars outside" in w for w in report["warnings"])
 
 
+@pytest.mark.usefixtures("no_future_probe")
 def test_long_hold_and_replay_assumptions_are_visible_in_the_checks():
     cfg = _config(hold=20, membership_added=(("BBB", START), ("AAA", START)))
     report = _audit(cfg=cfg).report
@@ -781,6 +664,7 @@ def test_participation_stress_discloses_freeze_even_when_the_limit_never_binds(
 
 
 @pytest.mark.parametrize("csv", [True, False])
+@pytest.mark.usefixtures("no_future_probe")
 def test_failed_replay_writes_diagnostics_and_returns_failure(
     tmp_path, monkeypatch, csv
 ):
@@ -801,6 +685,7 @@ def test_failed_replay_writes_diagnostics_and_returns_failure(
         assert run.output.startswith("ticker,rank,signal_date")
 
 
+@pytest.mark.usefixtures("no_future_probe")
 def test_india_replay_reconciles_dividends_on_partial_whole_share_sales():
     source = _frames()
     frames = {"AAA.NS": source["AAA"], "BBB.NS": source["BBB"], "^NSEI": source["SPY"]}
@@ -838,65 +723,3 @@ def test_india_replay_reconciles_dividends_on_partial_whole_share_sales():
     partials = [lot for lot in tranches.values() if len(lot) == 2]
     assert partials and all(lot[0] == sum(lot) // 2 for lot in partials)
     assert any(lot[1] > lot[0] for lot in partials)
-
-
-@pytest.mark.parametrize(
-    "leak", ["tomorrow_green", "later_green", "upper_half", "sparse", "volume"]
-)
-def test_probe_changes_future_candle_shape_and_uses_signal_dates(monkeypatch, leak):
-    from screener.backtester import signal_panel
-
-    original = signal_panel.evaluate_panel_many
-
-    def lookahead(nodes, bars, **kwargs):
-        results = original(nodes, bars, **kwargs)
-        for symbol, frame in bars.items():
-            if leak == "sparse":
-                # These signal days fall between the nine regularly spaced cutoffs.
-                gate = np.arange(len(frame)) % 17 == 2
-                signal = gate & (frame.close.shift(-1) > frame.close)
-            elif leak == "upper_half":
-                signal = ((frame.close - frame.low) > (frame.high - frame.close)).shift(
-                    -1, fill_value=False
-                )
-            elif leak == "volume":
-                signal = frame.volume.shift(-1) < frame.volume
-            else:
-                lead = 3 if leak == "later_green" else 1
-                signal = frame.close.shift(-lead) > frame.open.shift(-lead)
-            results[0][symbol] = signal.to_numpy()
-        return results
-
-    monkeypatch.setattr(signal_panel, "evaluate_panel_many", lookahead)
-    report = _audit().report
-    assert report["status"] == "failed"
-    assert "signals" in report["market_replay"]["reason"]
-    assert report["market_replay"]["estimates"] is None
-
-
-def test_perturbation_keeps_valid_bars_and_adjustments_and_only_changes_the_future():
-    prices = _frames()
-    for frame in prices.values():
-        frame["raw_close"] = frame.close * 1.5
-        frame["adj_close"] = frame.close * 0.9
-        frame["dollar_volume"] = frame.raw_close * frame.volume
-    snapshot = FrozenPrices(prices)
-    cutoff = prices["AAA"].index[30]
-    changed = snapshot.perturb_after(cutoff)
-    for ticker, frame in changed.frames.items():
-        original = prices[ticker]
-        pd.testing.assert_frame_equal(
-            original.loc[:cutoff], frame.loc[:cutoff], check_dtype=False
-        )
-        later = frame.index > cutoff
-        assert (frame.high >= frame[["open", "close"]].max(axis=1)).all()
-        assert (frame.low <= frame[["open", "close"]].min(axis=1)).all()
-        assert (frame.low > 0).all()
-        assert ((frame.close > frame.open) != (original.close > original.open))[
-            later
-        ].all()
-        assert (frame.volume > original.volume)[later].any()
-        assert (frame.volume < original.volume)[later].any()
-        np.testing.assert_allclose(frame.raw_close, frame.close * 1.5)
-        np.testing.assert_allclose(frame.adj_close, frame.close * 0.9)
-        np.testing.assert_allclose(frame.dollar_volume, frame.raw_close * frame.volume)

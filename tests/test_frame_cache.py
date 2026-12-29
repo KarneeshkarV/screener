@@ -80,12 +80,6 @@ def test_matches_the_pandas_reference(label):
         assert np.array_equal(actual, expected[field], equal_nan=True), field
 
 
-def test_empty_frame_does_not_raise():
-    cache = _build_frame_cache(_bars(0))
-    assert len(cache.close_arr) == 0
-    assert len(cache.rets_arr) == 0
-
-
 def test_building_the_cache_does_not_mutate_the_source_frame():
     bars = _bars(10)
     before = bars.copy(deep=True)

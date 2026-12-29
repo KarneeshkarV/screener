@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import socket
+import tempfile
 from collections.abc import Iterable
 from datetime import date
 from types import SimpleNamespace
@@ -8,7 +11,48 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from screener.providers import FakeProvider
+# screener reads Path.home() at import time. Redirect it first, or tests write
+# into the developer's real price cache, history and optimizer trial register.
+_TEST_HOME = tempfile.TemporaryDirectory(prefix="screener-tests-")
+os.environ["HOME"] = _TEST_HOME.name
+
+from screener import resilience  # noqa: E402
+from screener.providers import FakeProvider  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def offline(request, monkeypatch):
+    """Refuse real connections and give each test fresh provider state."""
+    if "network" in request.keywords:
+        return
+
+    def refuse(target):
+        # Failed is not an Exception, so provider fallbacks cannot swallow it.
+        pytest.fail(f"offline test tried to reach {target}")
+
+    connect = socket.socket.connect
+
+    def local_only(sock, address):
+        if sock.family != socket.AF_UNIX:
+            refuse(address)
+        return connect(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", local_only)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a, **k: refuse(host))
+    # yfinance talks through libcurl, which bypasses the socket module.
+    monkeypatch.setattr(
+        "curl_cffi.requests.Session.request",
+        lambda self, method, url, *a, **k: refuse(url),
+    )
+    # Breakers, rate limits and the holiday calendar are process-wide. Without a
+    # reset, one test's simulated outage or calendar decides the next test's result.
+    monkeypatch.setattr(resilience, "_BREAKERS", {})
+    monkeypatch.setattr(resilience._RATE_LIMITER, "_next_allowed", {})
+    monkeypatch.setitem(
+        resilience.call_with_resilience.__kwdefaults__, "sleep", lambda _seconds: None
+    )
+    monkeypatch.setattr("screener.unusual_volume.nse_client._CALENDAR._holidays", {})
+    monkeypatch.setattr("screener.backtester.data._retry_sleep", lambda _seconds: None)
 
 
 def make_bars(

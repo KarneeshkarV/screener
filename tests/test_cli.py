@@ -25,15 +25,6 @@ from tests.conftest import StubPriceFetcher, make_bars
 _AS_OF = datetime(2026, 8, 1, 12, 0, tzinfo=UTC)
 
 
-def test_help_includes_backtest_historical():
-    runner = CliRunner()
-    res = runner.invoke(cli, ["--help"])
-    assert res.exit_code == 0
-    assert "--config" in res.output
-    assert "backtest-historical" in res.output
-    assert "backtest-rolling" in res.output
-
-
 def test_package_cli_matches_main_wrapper():
     runner = CliRunner()
     main_res = runner.invoke(cli, ["--help"])
@@ -156,10 +147,7 @@ def test_screen_auto_temp_report(tmp_path, monkeypatch):
     html = report.read_text(encoding="utf-8")
     assert 'id="screen-summary"' in html
     assert 'id="screen-results"' in html
-    assert "Important Metrics" in html
-    assert "--surface:" in html
     assert 'data-echart="screen-top-change-spec"' in html
-    assert '"token:neg"' in html
 
 
 def test_screen_prints_the_table_before_it_renders_the_report(tmp_path, monkeypatch):
@@ -909,13 +897,3 @@ def test_backtest_historical_accepts_the_lowest_valid_hold():
 
     assert res.exit_code == 0, res.output
     assert "Total Return" in res.output
-
-
-def test_candidates_help_does_not_claim_the_screen_gives_the_same_answer():
-    res = CliRunner().invoke(cli, ["backtest-rolling", "--help"])
-    assert res.exit_code == 0
-    help_text = " ".join(res.output.split())
-
-    assert "same answer" not in help_text
-    assert "next bar to fill on" in help_text
-    assert "one bar behind the screen" in help_text

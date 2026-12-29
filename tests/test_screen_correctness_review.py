@@ -9,7 +9,7 @@ from screener import history, scanner
 from screener.api import screen
 from screener.backtester.sessions import drop_incomplete_sessions
 from screener.commands.screen import screen as screen_command
-from screener.screen_candidates import resolve_screen_strategy, resolve_universe_field
+from screener.screen_candidates import resolve_universe_field
 from screener.screen_workflow import ScreenRequest, run_screen_workflow
 from screener.strategies.spec import PrepareCtx, registry
 from screener.symbols import tv_to_yf
@@ -210,6 +210,9 @@ def test_mark_minervini_masks_rank_reference(membership_kind):
 @pytest.mark.parametrize("symbol", ["NYSE:BRK.B", "BRK.B", "BRK-B"])
 def test_share_class_translation(symbol):
     assert tv_to_yf(symbol, "us") == "BRK-B"
+
+
+def test_india_symbols_map_to_their_yahoo_exchange_suffix():
     assert tv_to_yf("BSE:TCS", "india") == "TCS.BO"
     assert tv_to_yf("TCS.NS", "india") == "TCS.NS"
 
@@ -270,7 +273,6 @@ def test_exact_screen_timestamp_is_utc(offline_screen, tmp_path):
     offline_screen({"AAA": bars, "SPY": bars})
     result = screen(criteria="ema", universe=exact_universe(tmp_path, ["AAA"]))
     assert result.as_of.tzinfo == UTC
-    assert (datetime.now(UTC) - result.as_of).total_seconds() >= 0
 
 
 def test_dynamic_policy_fingerprint_uses_resolved_definition(offline_screen, tmp_path):
@@ -357,9 +359,3 @@ def test_snapshot_timestamp_normalizes_legacy_naive_utc(monkeypatch):
     )
     result = screen(criteria="above_avg_volume")
     assert result.as_of == stamp.replace(tzinfo=UTC)
-
-
-def test_minervini_declares_no_reference_changing_prefilter():
-    strategy = resolve_screen_strategy(("mark_minervini",))
-    assert strategy is not None
-    assert strategy.tv_prefilter is None

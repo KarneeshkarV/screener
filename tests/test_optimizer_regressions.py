@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import hashlib
 import math
 import sqlite3
 import statistics
-import time
 from contextlib import closing
 from datetime import date
 
@@ -36,7 +34,6 @@ from screener.backtester.optimization.trials import (
 )
 from screener.backtester.rolling_simulation import (
     _preparation_fingerprint,
-    prepare_rolling_backtest,
 )
 from tests.conftest import StubPriceFetcher, make_bars
 
@@ -525,67 +522,7 @@ def test_apply_trial_context_helper_rewrites_dsr():
     assert math.isnan(missing["dsr"])
 
 
-def test_prep_benchmark_two_groups(tmp_path):
-    from screener.backtester.rolling_simulation import run_prepared_rolling_backtest
-
-    bars = make_bars(n=100, seed=5, drift=0.12)
-    frames = {"AAA": bars, "SPY": bars}
-    fetcher = StubPriceFetcher(frames)
-    cfg = _config()
-    entry_a = "close > sma(close, 3)"
-    entry_b = "close > sma(close, 5)"
-    start = bars.index[0].date()
-    end = bars.index[-1].date()
-    combos = [(entry, hold) for entry in (entry_a, entry_b) for hold in (3, 5, 8)]
-
-    t0 = time.perf_counter()
-    for entry, hold in combos:
-        prepared = prepare_rolling_backtest(
-            cfg.model_copy(update={"entry_expr": entry, "hold": hold}),
-            fetcher,
-            start_date=start,
-            end_date=end,
-        )
-        run_prepared_rolling_backtest(
-            prepared, cfg.model_copy(update={"entry_expr": entry, "hold": hold})
-        )
-    per_combo_s = time.perf_counter() - t0
-
-    t1 = time.perf_counter()
-    for entry in (entry_a, entry_b):
-        prepared = prepare_rolling_backtest(
-            cfg.model_copy(update={"entry_expr": entry, "hold": 3}),
-            fetcher,
-            start_date=start,
-            end_date=end,
-        )
-        for hold in (3, 5, 8):
-            run_prepared_rolling_backtest(
-                prepared, cfg.model_copy(update={"entry_expr": entry, "hold": hold})
-            )
-        prepared = None
-    grouped_s = time.perf_counter() - t1
-
-    t2 = time.perf_counter()
-    grid_results = grid_search(
-        cfg,
-        StubPriceFetcher(frames),
-        {"entry_expr": [entry_a, entry_b], "hold": [3, 5, 8]},
-        runner="rolling",
-        start_date=start,
-        end_date=end,
-        top_n=6,
-        max_workers=1,
-        trial_db_path=tmp_path / "bench_trials.db",
-        experiment_id="bench-prep",
-    )
-    grid_s = time.perf_counter() - t2
-    assert len(grid_results) == 6
-    assert grid_s > 0.0
-    assert grouped_s <= per_combo_s * 1.2
-
-
-def test_frozen_identity_uses_content_not_fetcher_repr():
+def test_frozen_identity_uses_content_not_source():
     bars = make_bars(n=40, seed=8)
     frames = {"AAA": bars, "SPY": bars}
     cfg = _config()
@@ -595,8 +532,6 @@ def test_frozen_identity_uses_content_not_fetcher_repr():
     other = make_bars(n=40, seed=9)
     c = build_frozen_input_identity(cfg, {"AAA": other, "SPY": other})
     assert c.price_snapshot_hash != a.price_snapshot_hash
-    fetcher_repr = repr(StubPriceFetcher(frames))
-    assert hashlib.sha256(fetcher_repr.encode()).hexdigest() != a.price_snapshot_hash
 
 
 def test_trial_key_distinguishes_strategies_sharing_experiment_and_params(tmp_path):

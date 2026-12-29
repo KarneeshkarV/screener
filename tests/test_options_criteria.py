@@ -281,4 +281,3 @@ def test_options_signals_command_dispatches_criterion(monkeypatch):
     assert result.exit_code == 0, result.output
     assert calls[0][0] == "high_iv_rank"
     assert calls[0][1] == {"market": "us", "limit": 3, "output_csv": False}
-    assert calls[0][1]["limit"] == 3

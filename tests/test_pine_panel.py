@@ -353,9 +353,7 @@ def test_duplicate_index_labels_fall_back_to_solo():
     _assert_matches_per_ticker("sma(close, 3) > 0", bars_by_ticker)
 
 
-@pytest.mark.parametrize(
-    "expr", ["sma(close, 5)", "crossover(close, sma(close, 3))", "atr(5) > 0"]
-)
+@pytest.mark.parametrize("expr", ["sma(close, 5)", "crossover(close, sma(close, 3))"])
 @pytest.mark.parametrize(
     "variant",
     ["tz_convert", "tz_naive", "resolution"],

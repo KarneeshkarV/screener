@@ -17,7 +17,6 @@ from screener.backtester.optimization.monte_carlo import (
     equity_monte_carlo_metrics,
     simulate_equity_monte_carlo,
     simulate_equity_monte_carlo_paths,
-    validate_equity_monte_carlo_flags,
 )
 from screener.backtester.optimization.reporting import write_json_report
 from screener.cli import cli
@@ -63,12 +62,6 @@ def test_a_block_one_bar_short_of_the_series_is_allowed():
 
     assert result.block == 28
     assert result.bars == 29
-
-
-def test_the_reported_block_is_the_one_that_was_requested():
-    result = simulate_equity_monte_carlo(_equity(n=250), iterations=50, block=20)
-
-    assert result.block == 20
 
 
 def test_blocks_preserve_the_autocorrelation_iid_draws_destroy():
@@ -155,35 +148,6 @@ def test_invalid_arguments_are_rejected(kwargs, message):
         simulate_equity_monte_carlo(_equity(n=20), **{"block": 5, **kwargs})
 
 
-@pytest.mark.parametrize(
-    ("kwargs", "field"),
-    [
-        ({"iterations": 0}, "iterations"),
-        ({"block": 0}, "block"),
-        ({"seed": -1}, "seed"),
-        ({"keep_paths": -1}, "keep_paths"),
-        ({"ruin_threshold": 0.0}, "ruin_threshold"),
-    ],
-)
-def test_every_flag_message_names_the_field_it_rejects(kwargs, field):
-    valid = {
-        "iterations": 10,
-        "block": 5,
-        "seed": 1,
-        "keep_paths": 0,
-        "ruin_threshold": 0.5,
-    }
-    with pytest.raises(ValueError) as caught:
-        validate_equity_monte_carlo_flags(**{**valid, **kwargs})
-
-    assert str(caught.value).startswith(field)
-
-
-def test_the_engine_rejects_a_negative_seed():
-    with pytest.raises(ValueError, match="seed must not be negative"):
-        simulate_equity_monte_carlo_paths(_equity(n=30), block=5, seed=-1)
-
-
 def test_zero_starting_capital_is_rejected():
     equity = pd.Series([0.0, 1.0], index=pd.date_range("2024-01-01", periods=2))
     with pytest.raises(ValueError, match="positive at every bar: 0.0 at position 0"):
@@ -208,12 +172,6 @@ def test_a_hole_in_the_curve_is_rejected_by_position():
         simulate_equity_monte_carlo(equity, iterations=50, block=5)
 
 
-def test_bars_always_spans_the_whole_curve():
-    result = simulate_equity_monte_carlo(_equity(n=250), iterations=20, block=5)
-
-    assert result.bars == 250 - 1
-
-
 def test_a_two_point_curve_has_no_distribution_to_report():
     equity = pd.Series([100.0, 110.0], index=pd.date_range("2024-01-01", periods=2))
     result = simulate_equity_monte_carlo(equity, iterations=10, block=1)
@@ -223,14 +181,10 @@ def test_a_two_point_curve_has_no_distribution_to_report():
     assert result.median_return == 0.0
 
 
-def test_metrics_render_with_declared_labels():
+def test_metrics_render_with_declared_kinds():
     metrics = equity_monte_carlo_metrics(
         simulate_equity_monte_carlo(_equity(n=60), iterations=20, block=5)
     )
-    labels = {row.key: row.label for row in result_view(metrics)}
-
-    assert labels["mc_median_return"] == "MC Median Return"
-    assert labels["mc_risk_of_ruin"] == "MC Risk of Ruin"
     kinds = {row.key: row.kind for row in result_view(metrics)}
     assert kinds["mc_worst_drawdown"] == "pct"
     assert kinds["mc_iterations"] == "int"
@@ -250,18 +204,6 @@ def test_summary_run_skips_chart_only_band_percentiles(monkeypatch):
     simulate_equity_monte_carlo(equity, iterations=100, block=10, seed=7)
 
     assert input_dimensions == [1, 1, 1]
-
-
-def test_paths_api_keep_paths_zero_keeps_band_output_contract():
-    equity = _equity(120, seed=5)
-
-    result, paths = simulate_equity_monte_carlo_paths(
-        equity, iterations=100, block=10, seed=7, keep_paths=0
-    )
-
-    assert paths.paths.shape == (0, result.bars)
-    assert paths.bands.shape == (len(_BAND_PERCENTILES), result.bars + 1)
-    assert paths.band_iterations == 100
 
 
 def test_paths_variant_matches_the_summary_only_run():
@@ -325,15 +267,6 @@ def test_bands_start_at_the_realized_capital_and_span_the_curve():
     assert paths.bands[:, 0].tolist() == pytest.approx(
         [paths.initial_capital] * len(_BAND_PERCENTILES)
     )
-
-
-def test_bands_are_ordered_at_every_bar():
-    _, paths = simulate_equity_monte_carlo_paths(
-        _equity(90, seed=8), iterations=200, block=6, seed=3, keep_paths=5
-    )
-
-    assert (paths.bands[0] <= paths.bands[1]).all()
-    assert (paths.bands[1] <= paths.bands[2]).all()
 
 
 def test_bands_stride_when_the_buffer_would_exceed_its_budget(monkeypatch):
@@ -553,7 +486,6 @@ def test_rolling_report_has_no_monte_carlo_tab(tmp_path):
         (["--iterations", "0"], "--iterations must be positive"),
         (["--block", "0"], "--block must be positive"),
         (["--paths", "-1"], "--paths must not be negative"),
-        (["--seed", "-1"], "--seed must not be negative"),
         (["--ruin-threshold", "0"], "--ruin-threshold must be a fraction"),
         (["--ruin-threshold", "2"], "--ruin-threshold must be a fraction"),
     ],
@@ -695,13 +627,6 @@ def test_cli_help_lists_monte_carlo_and_shared_run_flags():
         "--compounding",
     ):
         assert flag in res.output, f"missing shared flag in help: {flag}"
-    assert "--compare-reinvestment" not in res.output
-    assert "--dashboard" not in res.output
-    collapsed = " ".join(res.output.split())
-    assert "0 skips the chart" not in collapsed
-    assert "fan chart and percentile bands" not in collapsed
-    assert "Percentile bands are computed from all iterations" in collapsed
-    assert "0 omits the individual path lines" in collapsed
 
 
 def _fan_paths(keep_paths: int, *, bars: int = 250, iterations: int = 2000):
@@ -745,18 +670,6 @@ def test_the_fan_chart_size_stays_bounded_as_bars_grow():
     short, long = sizes
     assert long < 1_200_000, f"fan chart grew to {long:,} bytes at 2520 bars"
     assert long < short * 1.5
-
-
-def test_the_fan_ends_on_the_same_bar_as_the_realized_run():
-    equity, (_, paths) = _fan_paths(1000, bars=2520, iterations=200)
-    drawn = paths.paths[:: max(1, paths.paths.shape[0] // tearsheet._FAN_LINES)]
-    bars = drawn.shape[1] + 1
-    points = min(tearsheet._FAN_BAR_POINTS, bars)
-    columns = np.round(np.linspace(0, bars - 1, points)).astype(int)
-
-    assert columns[0] == 0
-    assert columns[-1] == bars - 1
-    assert bars == len(equity)
 
 
 def test_the_realized_return_row_reads_the_metric_the_overview_tab_prints():

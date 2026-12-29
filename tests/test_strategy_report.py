@@ -36,8 +36,6 @@ def test_strategy_report_metrics(
 
 def test_report_is_reproducible() -> None:
     report = build_report()
-    assert "# Paper-Backed Factor Strategy Report" in report
     assert "| 12-1 Momentum | 2.61 | 37.87% | 10.47%" in report
     assert "| Low Volatility | 7.60 | 21.10% | 10.47%" in report
     assert "| Momentum + Low-Vol Combo | 5.42 | 32.88% | 10.47%" in report
-    assert "Basu 1/PE value (1977)" in report

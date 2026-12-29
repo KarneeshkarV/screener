@@ -192,19 +192,6 @@ def test_api_does_not_import_click_adapters() -> None:
     assert "click" not in imports
 
 
-def test_screen_outcome_carries_the_frame() -> None:
-    outcome = ScreenOutcome(
-        mode=ScreenMode.CSV,
-        market="us",
-        label="ema",
-        total=1,
-        df=pd.DataFrame({"name": ["AAPL"]}),
-        as_of=datetime(2026, 8, 1, 12, 0, tzinfo=UTC),
-    )
-    assert isinstance(outcome.df, pd.DataFrame)
-    assert list(outcome.df["name"]) == ["AAPL"]
-
-
 def test_public_dataclasses_stay_frozen() -> None:
     request = ScreenRequest(
         market="us",
@@ -325,11 +312,8 @@ def test_signals_are_consumable_without_pandas() -> None:
     assert lines[0].split()[0] == "NSE:AAA"
 
 
-def test_stale_data_error_is_exported_and_raises() -> None:
-    assert isinstance(api.StaleDataError(), Exception)
+def test_stale_data_error_is_exported_as_a_runtime_error() -> None:
     assert issubclass(api.StaleDataError, RuntimeError)
-    with pytest.raises(api.StaleDataError):
-        raise api.StaleDataError("no fresh data")
 
 
 def test_signals_skips_identity_less_rows_and_keeps_ranks_dense() -> None:

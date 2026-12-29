@@ -56,17 +56,15 @@ def test_the_all_extra_covers_every_other_extra() -> None:
     assert covered == set(extras) - {"all"}
 
 
-@pytest.mark.parametrize("module", sorted(_optional.EXTRA_FOR_MODULE))
-def test_optional_dependencies_stay_off_the_screen_path(module: str) -> None:
-    probe = (
-        f"import sys; import screener.screen_workflow; print({module!r} in sys.modules)"
-    )
+def test_optional_dependencies_stay_off_the_screen_path() -> None:
+    probe = "import sys; import screener.screen_workflow; print(*sys.modules)"
     result = subprocess.run(
         [sys.executable, "-c", probe], capture_output=True, text=True, check=True
     )
-    assert result.stdout.strip() == "False", (
-        f"{module} loads on the screen path but is declared optional "
-        f"({_optional.EXTRA_FOR_MODULE[module]} extra)"
+    loaded = set(result.stdout.split())
+    assert "screener.screen_workflow" in loaded
+    assert loaded.isdisjoint(_optional.EXTRA_FOR_MODULE), (
+        "declared optional but loaded on the screen path"
     )
 
 

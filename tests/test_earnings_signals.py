@@ -21,7 +21,6 @@ from screener.earnings_backtest.engine import (
     run_earnings_backtest,
 )
 from screener.earnings_backtest.strategies import (
-    SignalResult,
     analyst_sentiment,
     combined_score,
     iv_sentiment,
@@ -139,11 +138,6 @@ def test_iv_sentiment_bullish_low_pc_high_iv():
     assert res.details["median_iv_pct"] == 60.0
 
 
-def test_iv_sentiment_mid_pc_moderate_iv():
-    res = iv_sentiment("AAA", IDX[59], {"pc_ratio": 0.85, "median_iv": 35.0})
-    assert 0.0 < res.score < 1.0
-
-
 def test_iv_sentiment_bearish_high_pc_low_iv():
     res = iv_sentiment("AAA", IDX[59], {"pc_ratio": 1.5, "median_iv": 10.0})
     bullish = iv_sentiment("AAA", IDX[59], {"pc_ratio": 0.5, "median_iv": 60.0})
@@ -172,11 +166,6 @@ def test_combined_score_skips_unknown_and_neutral_iv():
 
 def test_combined_score_empty_returns_zero():
     assert combined_score({"iv_sentiment": 0.5}) == 0.0
-
-
-def test_signal_result_is_frozen_dataclass():
-    sr = SignalResult("AAA", IDX[0], "x", 0.5, True, {})
-    assert sr.ticker == "AAA"
 
 
 def test_resolve_strategies_variants():
@@ -567,7 +556,3 @@ def test_cli_earnings_pead_quintiles_table(monkeypatch):
     assert res.exit_code == 0
     assert "PEAD Backtest Summary" in res.output
     assert "Quintile" in res.output
-
-
-def test_print_pead_quintiles_empty_is_noop():
-    cli_module._print_pead_quintiles({})

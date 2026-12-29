@@ -36,7 +36,6 @@ def test_resolve_scorer_single_returns_named_recipe() -> None:
     spec = resolve_scorer(["value"])
     assert spec.name == "value"
     assert "price_earnings_ttm" in spec.columns
-    assert "cheap" in spec.description.lower() or "p/e" in spec.description.lower()
 
 
 def test_resolve_scorer_multi_blends_and_unions_columns() -> None:
@@ -390,12 +389,6 @@ def test_negative_pe_does_not_win_value_rank() -> None:
         OUTPUT_SCORE_COLUMN, ascending=False
     )
     assert scored.iloc[0]["name"] == "OK"
-
-
-def test_momentum_12_1_is_bar_derived_not_a_snapshot_recipe() -> None:
-    spec = get_scorer("momentum_12_1")
-    assert spec.bar_score is not None
-    assert spec.columns == ()
 
 
 def test_mark_minervini_ranks_full_trend_stack_and_near_high() -> None:

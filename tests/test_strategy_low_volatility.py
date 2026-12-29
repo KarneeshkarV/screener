@@ -7,7 +7,6 @@ import pytest
 from screener.backtester.models import BacktestConfig
 from screener.backtester.rolling_simulation import run_rolling_backtest
 from screener.strategies.plugins.low_volatility import realized_volatility
-from screener.strategies.spec import discover_plugins, registry
 from tests.conftest import StubPriceFetcher
 
 _N = 320
@@ -30,15 +29,6 @@ def _noisy_trend(start: float, daily_growth: float, noise: float, volume: float)
             "volume": pd.Series(volume, index=_INDEX, dtype=float),
         }
     )
-
-
-def test_strategy_registered() -> None:
-    discover_plugins()
-    spec = registry.get_optional("low_volatility")
-    assert spec is not None
-    assert spec.entry == "vol_252 > 0"
-    assert spec.prepare_bars is not None
-    assert spec.required_lookback() == 253
 
 
 def test_realized_vol_is_causal_and_ordered() -> None:

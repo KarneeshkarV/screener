@@ -7,12 +7,6 @@ import pytest
 from screener.parallel import parallel_map
 
 
-def test_parallel_map_collects_results_in_input_order() -> None:
-    out = parallel_map(lambda x: x * 2, [1, 2, 3], max_workers=2)
-
-    assert out == [2, 4, 6]
-
-
 def test_parallel_map_preserves_input_order_when_later_items_finish_first() -> None:
     others_done = Event()
     pending = {"count": 3}

@@ -331,14 +331,6 @@ def test_estimated_half_spread_slippage_uses_per_fill_value():
     assert sell == pytest.approx(99.0)
 
 
-def test_composite_with_estimated_half_spread():
-    model = CompositeSlippage(
-        models=(FixedBpsSlippage(bps=10.0), EstimatedHalfSpreadSlippage())
-    )
-    frac = model.adverse_fraction("buy", 0, 0, 0, half_spread=0.005)
-    assert frac == pytest.approx(0.001 + 0.005)
-
-
 def test_cli_spread_proxy_wraps_selected_slippage_model():
     model = build_slippage_model("fixed", 10.0, 0.0, 0.0, spread_proxy=True)
     assert isinstance(model, CompositeSlippage)

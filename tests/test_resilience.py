@@ -67,12 +67,14 @@ def test_returns_fallback_after_exhausting_retries() -> None:
 def test_circuit_opens_and_closes_after_success() -> None:
     breaker = CircuitBreaker(
         "unit",
-        CircuitBreakerConfig(failure_threshold=2, cooldown_seconds=0.0),
+        CircuitBreakerConfig(failure_threshold=2, cooldown_seconds=60.0),
     )
 
     breaker.record_failure()
-    breaker.record_failure()
     breaker.before_call()
+    breaker.record_failure()
+    with pytest.raises(CircuitOpenError):
+        breaker.before_call()
     breaker.record_success()
     breaker.before_call()
 

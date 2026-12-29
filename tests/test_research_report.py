@@ -15,7 +15,6 @@ from screener.backtester.models import BacktestConfig, BacktestResult, Trade
 from screener.backtester.optimization.grid import GridSearchResult
 from screener.backtester.optimization.monte_carlo import simulate_equity_monte_carlo
 from screener.backtester.optimization.research_report import (
-    EVIDENCE_INTEGRITY_NOTE,
     INSUFFICIENT_DATA_VERDICT,
     PASS_VERDICT,
     compute_parameter_stability,
@@ -401,10 +400,8 @@ def test_research_report_helper_edge_cases():
         )
         == PASS_VERDICT
     )
-    assert "descriptive checks passed" in PASS_VERDICT
     assert "not validated alpha" in PASS_VERDICT.lower()
     assert format_result_value(float("nan"), "ratio") == "-"
-    assert "data-integrity" in EVIDENCE_INTEGRITY_NOTE
 
 
 def test_run_research_report_empty_oos_is_insufficient_not_full_period(

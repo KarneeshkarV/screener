@@ -162,11 +162,6 @@ def test_parse_section_robust_to_messy_shapes():
     assert not_list.rows == []
 
 
-def test_report_section_raw_roundtrips():
-    section = ReportSection("S", [SectionRow("label", ["1", "2"])])
-    assert section.raw() == [{"label": ["1", "2"]}]
-
-
 def test_match_sections_case_insensitive_substring():
     report = parse_report(_REPORT_PAYLOAD)
     assert report is not None
@@ -445,7 +440,6 @@ def test_cli_report_lists_sections_by_default(monkeypatch):
     monkeypatch.setattr(filings_module, "load_report", lambda *a, **k: _sample_report())
     res = CliRunner().invoke(cli, ["filings", "report", "AAPL", "--year", "2024"])
     assert res.exit_code == 0
-    assert "73 sections" not in res.output
     assert "Cover Page" in res.output and "Revenue_2" in res.output
 
 

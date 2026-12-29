@@ -63,10 +63,6 @@ def test_load_run_roundtrip(history_db):
     assert snap.rows["rank"].tolist() == [1, 2, 3]
 
 
-def test_load_run_missing_returns_none(history_db):
-    assert history_mod.load_run(999) is None
-
-
 def test_find_run_respects_on_or_before(history_db):
     old_id = _seed_run("us", "ema", ["AAA"], date(2024, 2, 1))
     new_id = _seed_run("us", "ema", ["BBB"], date(2024, 3, 1))

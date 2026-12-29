@@ -19,10 +19,3 @@ def test_every_stage_registers_a_plain_and_a_lower_circuit_strategy():
         assert locked.exit == "lower_lock > 0"
         assert plain.required_lookback is not None
         assert plain.required_lookback() > 252
-
-
-def test_strategy_name_tags_the_lower_circuit_variant():
-    assert strategy_name("s4_volpen") == "india_mom_s4_volpen"
-    assert (
-        strategy_name("s4_volpen", lower_circuit_exit=True) == "india_mom_s4_volpen_lc"
-    )

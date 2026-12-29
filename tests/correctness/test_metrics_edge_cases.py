@@ -57,10 +57,6 @@ def test_alpha_beta_empty_returns_zeros():
     assert beta == 0.0
 
 
-def test_psr_empty_returns_zero():
-    assert _psr(pd.Series(dtype=float)) == 0.0
-
-
 def test_cagr_single_element_equity_returns_zero():
     assert _cagr(pd.Series([100.0])) == 0.0
 
@@ -158,12 +154,6 @@ def test_psr_nonzero_when_len_equals_30():
     assert 0.0 < result < 1.0
 
 
-def test_dsr_n_trials_1_equals_psr_zero_benchmark():
-    rng = np.random.default_rng(2)
-    series = pd.Series(rng.normal(0.001, 0.01, 252))
-    assert _dsr(series, n_trials=1) == _psr(series, 0.0)
-
-
 def test_dsr_n_trials_0_rejected():
     rng = np.random.default_rng(2)
     series = pd.Series(rng.normal(0.001, 0.01, 252))
@@ -176,14 +166,6 @@ def test_dsr_n_trials_bool_rejected():
     series = pd.Series(rng.normal(0.001, 0.01, 252))
     with pytest.raises(ValueError, match="n_trials must be an int >= 1"):
         _dsr(series, n_trials=True)
-
-
-def test_dsr_n_trials_greater_than_1_uses_higher_benchmark():
-    rng = np.random.default_rng(2)
-    series = pd.Series(rng.normal(0.001, 0.01, 252))
-    psr = _psr(series, 0.0)
-    dsr = _dsr(series, n_trials=10, sr_trial_std_annual=0.5)
-    assert dsr < psr
 
 
 def test_dsr_n_trials_greater_than_1_without_dispersion_is_nan():

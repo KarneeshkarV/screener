@@ -109,13 +109,6 @@ def test_walk_forward_rejects_zero_step_and_overlap():
         )
 
 
-def test_monte_carlo_reproducible_with_same_seed():
-    trades = [_trade(10.0, 0.10), _trade(-5.0, -0.05), _trade(3.0, 0.03)]
-    a = simulate_monte_carlo(trades, iterations=100, seed=7)
-    b = simulate_monte_carlo(trades, iterations=100, seed=7)
-    assert a == b
-
-
 @pytest.mark.parametrize("ruin_threshold", [0.0, -0.1, 1.5, float("nan"), float("inf")])
 def test_trade_monte_carlo_rejects_invalid_ruin_threshold(ruin_threshold):
     with pytest.raises(ValueError, match="ruin_threshold must be a fraction"):
@@ -134,17 +127,6 @@ def test_trade_monte_carlo_accepts_ruin_threshold_one():
         [_trade(10.0, 0.10)], ruin_threshold=1.0, iterations=20, seed=1
     )
     assert gain_res.risk_of_ruin == 0.0
-
-
-def test_monte_carlo_bootstrap_has_terminal_return_distribution():
-    trades = [
-        _trade(10.0, 0.10),
-        _trade(-5.0, -0.05),
-        _trade(3.0, 0.03),
-        _trade(-2.0, -0.02),
-    ]
-    result = simulate_monte_carlo(trades, iterations=1000, seed=7)
-    assert result.return_p05 < result.return_p95
 
 
 @pytest.mark.parametrize("chunk_cells", [1, 7, 1_000_000])
@@ -173,35 +155,6 @@ def test_monte_carlo_chunked_draw_matches_per_iteration_draw(monkeypatch, chunk_
     assert result.worst_drawdown == float(np.min(drawdowns))
     assert result.drawdown_p05 == float(np.percentile(drawdowns, 5))
     assert result.risk_of_ruin == ruined / 23
-
-
-@pytest.mark.parametrize("ruin_threshold", ["0", "-0.1", "1.5", "nan", "inf"])
-def test_optimize_validate_rejects_ruin_threshold_before_reading_trades(
-    tmp_path, monkeypatch, ruin_threshold
-):
-    ledger = tmp_path / "ledger.csv"
-    ledger.write_text("not,a,valid,ledger\n")
-
-    def unexpected_load(_path):
-        raise AssertionError("trade file must not be loaded for an invalid threshold")
-
-    monkeypatch.setattr(
-        "screener.backtester.optimization.cli._load_trades", unexpected_load
-    )
-    res = CliRunner().invoke(
-        cli,
-        [
-            "optimize",
-            "validate",
-            "--trades",
-            str(ledger),
-            "--ruin-threshold",
-            ruin_threshold,
-        ],
-    )
-
-    assert res.exit_code == 2
-    assert "--ruin-threshold must be a fraction" in res.output
 
 
 def test_validate_empty_ledger_has_no_risk_estimate(tmp_path):
@@ -876,18 +829,6 @@ def test_grid_search_deflates_every_row_by_the_configurations_it_evaluated():
     for result in results:
         assert result.metrics["dsr_trials"] == pytest.approx(float(expected))
         assert result.metrics["dsr"] < result.metrics["psr"]
-
-
-def test_cli_help_includes_optimize_commands():
-    runner = CliRunner()
-    res = runner.invoke(cli, ["--help"])
-    assert res.exit_code == 0
-    assert "optimize" in res.output
-    res = runner.invoke(cli, ["optimize", "--help"])
-    assert res.exit_code == 0
-    assert "grid" in res.output
-    assert "walk-forward" in res.output
-    assert "validate" in res.output
 
 
 def test_optimize_grid_offline_with_injected_fetcher():

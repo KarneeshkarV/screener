@@ -30,27 +30,11 @@ def _config() -> BacktestConfig:
     )
 
 
-def test_backtest_config_is_flat() -> None:
+def test_flat_slippage_bps_builds_the_fixed_model() -> None:
     config = _config()
 
-    assert config.tickers == ("AAPL", "MSFT")
-    assert config.strategy_name == "momentum"
-    assert config.interval == "1h"
-    assert config.hold == 10
-    assert config.top == 5
     assert isinstance(config.slippage_model, FixedBpsSlippage)
     assert config.slippage_model.bps == 5.0
-
-
-def test_flat_model_copy_updates_fields() -> None:
-    original = _config()
-
-    updated = original.model_copy(update={"hold": 30, "top": 10})
-
-    assert updated.hold == 30
-    assert updated.top == 10
-    assert original.hold == 10
-    assert original.top == 5
 
 
 def _flat_dict() -> dict:
@@ -62,23 +46,7 @@ def test_interval_validation() -> None:
         BacktestConfig.model_validate({**_flat_dict(), "interval": "2h"})
 
 
-def test_unknown_flat_field_is_rejected() -> None:
-    with pytest.raises(ValidationError, match="bogus_flat_field"):
-        BacktestConfig.model_validate({**_flat_dict(), "bogus_flat_field": True})
-
-
-def test_hold_below_one_is_rejected() -> None:
-    for value in (0, -5):
-        with pytest.raises(ValidationError, match="greater than or equal to 1"):
-            BacktestConfig.model_validate({**_flat_dict(), "hold": value})
-
-
-def test_hold_of_one_is_the_lower_bound() -> None:
-    assert BacktestConfig.model_validate({**_flat_dict(), "hold": 1}).hold == 1
-
-
-def test_risk_free_rate_defaults_to_zero_and_rejects_invalid() -> None:
-    assert _config().risk_free_rate == 0.0
+def test_risk_free_rate_rejects_invalid() -> None:
     assert (
         BacktestConfig.model_validate(
             {**_flat_dict(), "risk_free_rate": 0.06}

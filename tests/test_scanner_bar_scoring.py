@@ -174,16 +174,6 @@ def _plan_limit(scorer_name: str | None, *, limit: int, order_by: str) -> int:
     ).fetch_limit
 
 
-def test_bar_derived_scorer_over_fetches_far_less_than_a_snapshot_scorer():
-    limit = 50
-    bars = _plan_limit(BAR_SCORER, limit=limit, order_by=OUTPUT_SCORE_COLUMN)
-    snapshot = _plan_limit(SNAPSHOT_SCORER, limit=limit, order_by=OUTPUT_SCORE_COLUMN)
-
-    assert bars == 250
-    assert snapshot == 500
-    assert bars > limit
-
-
 def test_over_fetch_floors_hold_for_a_small_limit():
     assert _plan_limit(BAR_SCORER, limit=5, order_by=OUTPUT_SCORE_COLUMN) == 200
     assert _plan_limit(SNAPSHOT_SCORER, limit=5, order_by=OUTPUT_SCORE_COLUMN) == 500

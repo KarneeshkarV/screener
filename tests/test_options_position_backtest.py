@@ -13,6 +13,7 @@ from screener.options.bt_models import OptionsBacktestConfig
 from screener.options.models import OptionChain, OptionContract
 from screener.options.nse_bhavcopy import normalize_bhavcopy_options
 from screener.options.position_backtest import run_options_position_backtest
+from screener.unusual_volume import nse_client
 from tests.conftest import StubPriceFetcher
 
 FIXTURE = Path(__file__).parent / "fixtures" / "nse_fo_bhavcopy_options_sample.csv"
@@ -462,10 +463,7 @@ def test_cli_smoke_with_injected_loader(monkeypatch):
     }
     bars = _underlying_bars(d0, d2)
     fetcher = StubPriceFetcher({"RELIANCE.NS": bars})
-    monkeypatch.setattr(
-        "screener.options.position_backtest.is_trading_day",
-        _WEEKDAY,
-    )
+    monkeypatch.setitem(nse_client._CALENDAR._holidays, 2026, set())
     runner = CliRunner()
     res = runner.invoke(
         options_cli.options,
