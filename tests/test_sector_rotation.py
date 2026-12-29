@@ -648,3 +648,46 @@ def test_cli_one_day_resolves_weekend_and_holiday_end_before_start(as_of, expect
     )
     assert result.exit_code == 0, result.output
     assert f"2026-01-01,{expected_end}" in result.stdout
+
+
+def test_monthly_batches_match_daily_marks_exactly():
+    dates = pd.bdate_range("2024-12-31", "2026-02-02")
+    prices = np.random.default_rng(42).uniform(10, 500, (len(dates), 17))
+    prices[:12, 0] = np.nan
+    prices[-5, 3] = np.nan
+    closes = pd.DataFrame(prices, index=dates)
+    curve, coverage = build_sector_basket(closes)
+
+    expected = pd.Series(np.nan, index=dates)
+    expected.iloc[0] = 100.0
+    value = 1.0
+    for i in range(1, len(dates)):
+        if i == 1 or dates[i].month != dates[i - 1].month:
+            previous = closes.iloc[i - 1].dropna()
+            units = (value / len(previous)) / previous
+        marks = closes.iloc[i].reindex(units.index)
+        if marks.isna().any():
+            break
+        value = float((units * marks).sum())
+        expected.iloc[i] = value * 100
+    pd.testing.assert_series_equal(curve, expected, check_exact=True)
+    pd.testing.assert_series_equal(
+        coverage, closes.notna().mean(axis=1), check_exact=True
+    )
+
+
+def test_duplicate_session_uses_last_close_and_volume_without_changing_marks():
+    prices = _prices()
+    day = pd.Timestamp("2026-01-05")
+    prices["^CRSLDX"] = prices["^CRSLDX"].drop(day)
+    for ticker in ("AAA.NS", "BBB.NS", "CCC.NS"):
+        frame = prices[ticker].assign(volume=1.0)
+        last = pd.DataFrame({"close": [50.0], "volume": [0.0]}, index=[day])
+        prices[ticker] = pd.concat([frame, last])
+    selection = select_sector_groups(_catalogue())
+    window = dict(start=date(2026, 1, 2), end=date(2026, 1, 6))
+    result = compute_sector_rotation(selection, prices, **window)
+    assert day not in result.curves.index
+    prices["CCC.NS"].iloc[-1, 1] = 1.0
+    result = compute_sector_rotation(selection, prices, **window)
+    assert result.curves.loc[day, "machines"] == pytest.approx(252.5)
