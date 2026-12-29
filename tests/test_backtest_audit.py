@@ -170,7 +170,8 @@ def test_common_draws_preserve_opening_gaps_ranges_volume_and_cross_asset_shocks
 def test_one_snapshot_reproducible_paths_and_isolated_trials(
     request, tmp_path, monkeypatch, method
 ):
-    if method == "stationary":  # The bootstrap method does not affect the probe.
+    probed = method == "circular"  # The bootstrap method does not affect the probe.
+    if not probed:
         request.getfixturevalue("no_future_probe")
     register = tmp_path / "user-trials.db"
     monkeypatch.setenv("SCREENER_OPTIMIZER_TRIALS_DB", str(register))
@@ -185,7 +186,8 @@ def test_one_snapshot_reproducible_paths_and_isolated_trials(
     assert report["status"] == "review"
     assert report["observed"]["ledger_difference"] == pytest.approx(0, abs=1e-7)
     checks = {r["name"]: r["status"] for r in report["checks"]}
-    assert checks["Future prices"] == "pass" and checks["Universe"] == "unknown"
+    assert not probed or checks["Future prices"] == "pass"
+    assert checks["Universe"] == "unknown"
     assert (
         checks["Walk-forward integrity"] == "pass" and checks["Calendar"] == "unknown"
     )

@@ -392,7 +392,8 @@ def test_a_failed_ticker_is_logged_and_returns_a_dated_empty_frame(monkeypatch, 
     assert "AAA" in caplog.text and "BBB" in caplog.text
 
 
-def test_openscreener_provider_rejects_non_india_market():
+@pytest.mark.parametrize("provider", ["openscreener", "yfinance"])
+def test_india_only_providers_reject_other_markets(provider):
     res = CliRunner().invoke(
         cli,
         [
@@ -404,7 +405,7 @@ def test_openscreener_provider_rejects_non_india_market():
             "--entry",
             "close > 0",
             "--fundamentals-provider",
-            "openscreener",
+            provider,
         ],
         obj=StubPriceFetcher({}),
     )

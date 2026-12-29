@@ -507,7 +507,9 @@ def test_output_sort_render_markdown_and_json_helpers(tmp_path):
     assert _sort_by_buildup([buying, buildup])[0].symbol == "CCC"
     assert "FII 5d net" in _fii_dii_footer([buying])
     assert _fii_dii_footer([selling]) == ""
+    assert _color_direction("QUIET_ACCUMULATION") == "[cyan]QUIET ACC[/cyan]"
     assert _color_direction("UNKNOWN") == "UNKNOWN"
+    assert _color_strength("EXTREME") == "[bold red]EXTREME[/bold red]"
     assert _color_strength("LOW") == "LOW"
     assert _json_safe({"a": [float("nan"), pd.NA], "b": (1, 2)}) == {
         "a": [None, None],
@@ -519,6 +521,9 @@ def test_output_sort_render_markdown_and_json_helpers(tmp_path):
     console = Console(record=True, width=180)
     render_rich([], "us", as_of, console)
     render_rich([buying, selling, buildup], "india", as_of, console)
+    rendered = console.export_text()
+    assert "No unusual-volume events" in rendered
+    assert "Market-wide FII/DII" in rendered
 
     md_path = tmp_path / "uv.md"
     write_markdown([buying, selling, buildup], md_path, "india", as_of)

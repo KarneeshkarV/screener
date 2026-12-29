@@ -226,3 +226,8 @@ def test_perturbation_keeps_valid_bars_and_adjustments_and_only_changes_the_futu
         np.testing.assert_allclose(frame.raw_close, frame.close * 1.5)
         np.testing.assert_allclose(frame.adj_close, frame.close * 0.9)
         np.testing.assert_allclose(frame.dollar_volume, frame.raw_close * frame.volume)
+
+
+def test_too_few_sessions_to_probe_is_unknown_and_not_a_pass():
+    checks = {row["name"]: row["status"] for row in _audit({}).report["checks"]}
+    assert checks["Future prices"] == "unknown"

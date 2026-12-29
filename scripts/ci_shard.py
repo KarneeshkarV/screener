@@ -7,8 +7,8 @@ module fixtures and cross-test assertions stay on one runner.
 import os
 from pathlib import Path
 
-# Rough seconds for the files that dominate the suite. Everything else is treated
-# as DEFAULT_SECONDS. A stale number costs balance, never coverage.
+# Extra cost of the slowest files, in units of an average file. A stale number
+# costs balance, never coverage.
 SLOW_FILES = {
     "test_backtest_audit.py": 25,
     "test_screen_backtest_reconciliation.py": 22,
@@ -17,23 +17,25 @@ SLOW_FILES = {
     "test_optimizer_regressions.py": 7,
     "test_optimizer_correctness_fixes.py": 5,
     "test_research_report.py": 4,
-    "test_rs_breakout.py": 3,
-    "test_sector_rotation.py": 2,
-    "test_price_cache_split_rescale.py": 2,
-    "test_optimization.py": 2,
 }
-DEFAULT_SECONDS = 0.25
+
+
+def is_test_file(name: str) -> bool:
+    """Match pytest's default python_files patterns."""
+    return name.endswith(".py") and (
+        name.startswith("test_") or name.endswith("_test.py")
+    )
 
 
 def assign_shards(files: list[str], count: int) -> list[list[str]]:
     """Give each file, slowest first, to the shard with the least work so far."""
     shards: list[list[str]] = [[] for _ in range(count)]
     load = [0.0] * count
-    weight = {f: SLOW_FILES.get(Path(f).name, DEFAULT_SECONDS) for f in files}
-    for file in sorted(files, key=lambda f: (-weight[f], f)):
+    cost = {file: SLOW_FILES.get(Path(file).name, 1) for file in files}
+    for file in sorted(files, key=lambda f: (-cost[f], f)):
         target = load.index(min(load))
         shards[target].append(file)
-        load[target] += weight[file]
+        load[target] += cost[file]
     return shards
 
 
@@ -43,8 +45,24 @@ def pytest_configure(config):
     if count < 1 or not 0 <= index < count:
         raise ValueError(f"Invalid shard {index} of {count}")
     root = config.rootpath
-    files = [str(p.relative_to(root)) for p in (root / "tests").rglob("test_*.py")]
+    files = [
+        str(path.relative_to(root))
+        for path in (root / "tests").rglob("*.py")
+        if is_test_file(path.name)
+    ]
     mine = assign_shards(files, count)[index]
-    # The final job checks that the shards together ran every test file.
-    Path(f"files.{index}").write_text("\n".join(mine) + "\n", encoding="utf-8")
+    if not mine:  # No arguments would make pytest run the whole suite.
+        raise ValueError(f"Shard {index} of {count} has no files")
     config.args[:] = mine
+
+
+def pytest_deselected(items):
+    raise ValueError(f"CI must run every test, but {len(items)} were deselected")
+
+
+def pytest_collection_finish(session):
+    # The final job checks that every test file contributed tests to some shard.
+    files = sorted({item.nodeid.split("::")[0] for item in session.items})
+    Path(f"files.{os.environ['SHARD_INDEX']}").write_text(
+        "\n".join(files) + "\n", encoding="utf-8"
+    )

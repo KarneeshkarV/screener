@@ -897,3 +897,13 @@ def test_backtest_historical_accepts_the_lowest_valid_hold():
 
     assert res.exit_code == 0, res.output
     assert "Total Return" in res.output
+
+
+def test_candidates_help_does_not_claim_the_screen_gives_the_same_answer():
+    res = CliRunner().invoke(cli, ["backtest-rolling", "--help"])
+    assert res.exit_code == 0
+    help_text = " ".join(res.output.split())
+
+    assert "same answer" not in help_text
+    assert "next bar to fill on" in help_text
+    assert "one bar behind the screen" in help_text

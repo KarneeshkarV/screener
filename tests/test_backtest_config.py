@@ -57,3 +57,18 @@ def test_risk_free_rate_rejects_invalid() -> None:
         BacktestConfig.model_validate({**_flat_dict(), "risk_free_rate": -0.01})
     with pytest.raises(ValidationError):
         BacktestConfig.model_validate({**_flat_dict(), "risk_free_rate": float("nan")})
+
+
+def test_hold_below_one_is_rejected() -> None:
+    for value in (0, -5):
+        with pytest.raises(ValidationError, match="greater than or equal to 1"):
+            BacktestConfig.model_validate({**_flat_dict(), "hold": value})
+
+
+def test_hold_of_one_is_the_lower_bound() -> None:
+    assert BacktestConfig.model_validate({**_flat_dict(), "hold": 1}).hold == 1
+
+
+def test_unknown_flat_field_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="bogus_flat_field"):
+        BacktestConfig.model_validate({**_flat_dict(), "bogus_flat_field": True})

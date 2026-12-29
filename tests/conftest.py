@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import os
 import socket
 import tempfile
@@ -13,8 +14,12 @@ import pytest
 
 # screener reads Path.home() at import time. Redirect it first, or tests write
 # into the developer's real price cache, history and optimizer trial register.
+# SCREENER_HISTORY_DB and SCREENER_OPTIMIZER_TRIALS_DB would override the redirect.
 _TEST_HOME = tempfile.TemporaryDirectory(prefix="screener-tests-")
 os.environ["HOME"] = _TEST_HOME.name
+for _name in [n for n in os.environ if n.startswith("SCREENER_")]:
+    if _name != "SCREENER_LIVE_TESTS":
+        del os.environ[_name]
 
 from screener import resilience  # noqa: E402
 from screener.providers import FakeProvider  # noqa: E402
@@ -24,9 +29,12 @@ from screener.providers import FakeProvider  # noqa: E402
 def offline(request, monkeypatch):
     """Refuse real connections and give each test fresh provider state."""
     if "network" in request.keywords:
+        yield
         return
+    refused = []
 
     def refuse(target):
+        refused.append(target)
         # Failed is not an Exception, so provider fallbacks cannot swallow it.
         pytest.fail(f"offline test tried to reach {target}")
 
@@ -38,12 +46,14 @@ def offline(request, monkeypatch):
         return connect(sock, address)
 
     monkeypatch.setattr(socket.socket, "connect", local_only)
+    monkeypatch.setattr(socket.socket, "connect_ex", local_only)
     monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a, **k: refuse(host))
     # yfinance talks through libcurl, which bypasses the socket module.
-    monkeypatch.setattr(
-        "curl_cffi.requests.Session.request",
-        lambda self, method, url, *a, **k: refuse(url),
-    )
+    if importlib.util.find_spec("curl_cffi"):
+        monkeypatch.setattr(
+            "curl_cffi.requests.Session.request",
+            lambda self, method, url, *a, **k: refuse(url),
+        )
     # Breakers, rate limits and the holiday calendar are process-wide. Without a
     # reset, one test's simulated outage or calendar decides the next test's result.
     monkeypatch.setattr(resilience, "_BREAKERS", {})
@@ -53,6 +63,9 @@ def offline(request, monkeypatch):
     )
     monkeypatch.setattr("screener.unusual_volume.nse_client._CALENDAR._holidays", {})
     monkeypatch.setattr("screener.backtester.data._retry_sleep", lambda _seconds: None)
+    yield
+    # A failure raised in a background thread never reaches the test itself.
+    assert not refused, f"offline test tried to reach {refused}"
 
 
 def make_bars(

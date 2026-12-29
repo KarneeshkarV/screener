@@ -104,6 +104,6 @@ jobs:
           for ((i = 0; i < SHARD_COUNT; i++)); do
             test -s "shards/coverage.$i"
           done
-          diff <(git ls-files tests | grep '/test_[^/]*\.py$' | sort) <(sort shards/files.*)
+          diff <(git ls-files tests | grep -E '/(test_[^/]*|[^/]*_test)\.py$' | sort) <(sort shards/files.*)
           uv run coverage combine shards/coverage.*
           uv run coverage report --show-missing --skip-covered

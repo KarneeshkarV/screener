@@ -8,6 +8,7 @@ import pandas as pd
 from screener.backtester.historical import run_backtest
 from screener.backtester.models import BacktestConfig
 from screener.backtester.vivek_equity import (
+    required_history_bars,
     prepare_vivek_equity_tool_frame,
 )
 from screener.strategies.expressions import resolve_strategy
@@ -119,3 +120,7 @@ def test_run_backtest_with_vivek_equity_tool_strategy():
     assert result.trades[0].ticker == "AAA"
     assert result.trades[0].signal_date == signal_day
     assert result.trades[0].exit_reason == "exit_expr"
+
+
+def test_vivek_equity_required_history_matches_trend_length():
+    assert required_history_bars() == 40

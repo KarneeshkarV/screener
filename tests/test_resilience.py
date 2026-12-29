@@ -64,7 +64,11 @@ def test_returns_fallback_after_exhausting_retries() -> None:
     assert attempts == 2
 
 
-def test_circuit_opens_and_closes_after_success() -> None:
+def test_circuit_opens_and_closes_after_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 1000.0
+    monkeypatch.setattr(resilience.time, "monotonic", lambda: now)
     breaker = CircuitBreaker(
         "unit",
         CircuitBreakerConfig(failure_threshold=2, cooldown_seconds=60.0),
@@ -73,9 +77,13 @@ def test_circuit_opens_and_closes_after_success() -> None:
     breaker.record_failure()
     breaker.before_call()
     breaker.record_failure()
+    now += 59.0
     with pytest.raises(CircuitOpenError):
         breaker.before_call()
+    now += 1.0
+    breaker.before_call()
     breaker.record_success()
+    breaker.record_failure()
     breaker.before_call()
 
 
