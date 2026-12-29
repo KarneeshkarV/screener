@@ -21,6 +21,7 @@ from screener.backtester.metrics import (
     bar_returns,
     compute_metrics,
     equity_curve_sharpe,
+    result_view,
     sharpe_moments_from_returns,
 )
 from screener.backtester.models import BacktestConfig
@@ -220,6 +221,12 @@ def test_compute_metrics_emits_calendar_and_tail_risk_keys():
     assert "max_drawdown_duration_days" in metrics
     assert "expected_shortfall_95" in metrics
     assert "exposure" in metrics
+    labels = {row.key: row.label for row in result_view(metrics)}
+    assert labels["exposure"] == "Avg Slot Occupancy"
+    assert labels["sharpe"] == "Sharpe (rf hurdle)"
+    assert labels["sortino"] == "Sortino (rf hurdle)"
+    assert labels["risk_free_rate"] == "Risk-Free Hurdle (ann.)"
+    assert labels["calendar_cagr"] == "Calendar CAGR"
 
 
 def test_help_lists_risk_free_rate_on_backtest_and_optimize():
@@ -233,6 +240,7 @@ def test_help_lists_risk_free_rate_on_backtest_and_optimize():
         result = runner.invoke(cli, argv)
         assert result.exit_code == 0, result.output
         assert "--risk-free-rate" in result.output
+        assert "not cash interest" in result.output.lower() or "hurdle" in result.output
 
 
 def test_yaml_config_and_flag_propagate_risk_free_rate(tmp_path, monkeypatch):

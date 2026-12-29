@@ -36,7 +36,7 @@ def test_resolve_scorer_single_returns_named_recipe() -> None:
     spec = resolve_scorer(["value"])
     assert spec.name == "value"
     assert "price_earnings_ttm" in spec.columns
-    assert spec.description
+    assert "cheap" in spec.description.lower() or "p/e" in spec.description.lower()
 
 
 def test_resolve_scorer_multi_blends_and_unions_columns() -> None:

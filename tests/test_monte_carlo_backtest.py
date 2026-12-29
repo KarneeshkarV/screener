@@ -627,6 +627,11 @@ def test_cli_help_lists_monte_carlo_and_shared_run_flags():
         "--compounding",
     ):
         assert flag in res.output, f"missing shared flag in help: {flag}"
+    collapsed = " ".join(res.output.split())
+    assert "0 skips the chart" not in collapsed
+    assert "fan chart and percentile bands" not in collapsed
+    assert "Percentile bands are computed from all iterations" in collapsed
+    assert "0 omits the individual path lines" in collapsed
 
 
 def _fan_paths(keep_paths: int, *, bars: int = 250, iterations: int = 2000):

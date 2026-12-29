@@ -38,15 +38,17 @@ def offline(request, monkeypatch):
         # Failed is not an Exception, so provider fallbacks cannot swallow it.
         pytest.fail(f"offline test tried to reach {target}")
 
-    connect = socket.socket.connect
+    def local_only(original):
+        def connect(sock, address):
+            if sock.family != socket.AF_UNIX:
+                refuse(address)
+            return original(sock, address)
 
-    def local_only(sock, address):
-        if sock.family != socket.AF_UNIX:
-            refuse(address)
-        return connect(sock, address)
+        return connect
 
-    monkeypatch.setattr(socket.socket, "connect", local_only)
-    monkeypatch.setattr(socket.socket, "connect_ex", local_only)
+    for name in ("connect", "connect_ex"):
+        original = getattr(socket.socket, name)
+        monkeypatch.setattr(socket.socket, name, local_only(original))
     monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a, **k: refuse(host))
     # yfinance talks through libcurl, which bypasses the socket module.
     if importlib.util.find_spec("curl_cffi"):
@@ -54,6 +56,8 @@ def offline(request, monkeypatch):
             "curl_cffi.requests.Session.request",
             lambda self, method, url, *a, **k: refuse(url),
         )
+    # A project .env would restore the SCREENER_ settings cleared above.
+    monkeypatch.setattr("screener.config._DOTENV_LOADED", True)
     # Breakers, rate limits and the holiday calendar are process-wide. Without a
     # reset, one test's simulated outage or calendar decides the next test's result.
     monkeypatch.setattr(resilience, "_BREAKERS", {})
