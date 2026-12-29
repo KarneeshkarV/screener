@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import date
 
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 from click.testing import CliRunner
 
+from screener import cache, resilience
 from screener.cli import cli
 from screener.commands import rs_breakout as rs_breakout_cli
 from screener.indicators.frames import wilder_atr
@@ -25,6 +28,8 @@ from screener.rs_breakout import (
     supertrend,
     write_json,
 )
+from screener.unusual_volume import delivery, nse_client
+from screener.unusual_volume.filters import fetch_fno_ban_list
 from tests.conftest import StubPriceFetcher
 
 
@@ -337,6 +342,57 @@ def test_rs_breakout_cli_runs_offline(monkeypatch):
     assert res.exit_code == 0, res.output
     assert "INDIA RS Breakout Screen" in res.output
     assert "AAA" in res.output
+
+
+def test_rs_breakout_cli_reads_cached_delivery_after_nse_outage(
+    monkeypatch, tmp_path
+) -> None:
+    requested: list[str] = []
+
+    def unreachable(_session, _method, url, **_kwargs):
+        requested.append(url)
+        raise requests.ConnectionError("stub: NSE unreachable")
+
+    monkeypatch.setattr(requests.Session, "request", unreachable)
+    monkeypatch.setattr(resilience, "_BREAKERS", {})
+    monkeypatch.setitem(
+        resilience.call_with_resilience.__kwdefaults__, "sleep", lambda _s: None
+    )
+    monkeypatch.setattr(nse_client, "_tls", threading.local())
+    monkeypatch.setattr(nse_client, "_CALENDAR", nse_client.TradingCalendar())
+    monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path / "cache")
+    monkeypatch.setattr(delivery, "CACHE_DIR", tmp_path)
+    for day, pct in (("29-Apr-2026", 45.0), ("30-Apr-2026", 55.0)):
+        path = tmp_path / f"sec_bhavdata_full_{day.replace('-', '')}bhav.csv"
+        path.write_text(
+            "SYMBOL, SERIES, DATE1, TTL_TRD_QNTY, DELIV_QTY, DELIV_PER\n"
+            f"AAA, EQ, {day}, 100000, {pct * 1000:.0f}, {pct}\n"
+        )
+    bars = _trend_bars(100.0, 150.0)
+    bars.iloc[-1, bars.columns.get_loc("volume")] = 160_000.0
+    fetcher = StubPriceFetcher({"AAA.NS": bars, "^NSEI": _trend_bars(100.0, 110.0)})
+
+    for _ in range(5):
+        fetch_fno_ban_list()
+    with pytest.raises(resilience.CircuitOpenError):
+        resilience.get_breaker("nse").before_call()
+    requested.clear()
+
+    out = tmp_path / "result.json"
+    res = CliRunner().invoke(
+        cli,
+        ["rs-breakout", "--tickers", "AAA", "--as-of", "2026-04-30"]
+        + ["--json", str(out), "--md", str(tmp_path / "result.md")],
+        obj=fetcher,
+    )
+
+    assert res.exit_code == 0, res.output
+    full = json.loads(out.read_text())["full"]
+    assert [
+        (row["symbol"], row["delivery_pct"], row["previous_delivery_pct"])
+        for row in full
+    ] == [("AAA", 55.0, 45.0)]
+    assert requested == []
 
 
 def test_write_json_serializes_result_dates(tmp_path) -> None:

@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 from rich.console import Console
 
-from screener import cache, pledge, rs_breakout
+from screener import cache, pledge, resilience, rs_breakout
 from screener.unusual_volume import fii_dii, nse_client, option_chain, service
 from screener.unusual_volume.delivery import compute_delivery_metrics, overlay_events
 from screener.unusual_volume.detector import Event
@@ -333,6 +333,79 @@ def test_html_error_bhavcopy_is_discarded_and_refetched(monkeypatch, tmp_path):
     assert load() is None
     assert not (tmp_path / "bhav.csv").exists()
     assert load()["SYMBOL"].tolist() == ["AAA"]
+
+
+_DELIVERY_DAY = date(2026, 4, 30)
+_DELIVERY_FILE = "sec_bhavdata_full_30Apr2026bhav.csv"
+_DELIVERY_CSV = "SYMBOL, SERIES\nAAA, EQ\n"
+
+
+@pytest.fixture
+def nse_downloads(monkeypatch):
+    monkeypatch.setattr(resilience, "_BREAKERS", {})
+    downloads: list[date] = []
+
+    def full_bhavcopy_save(dt, dest):
+        path = Path(dest) / _DELIVERY_FILE
+        if not path.exists():
+            downloads.append(dt)
+            path.write_text(_DELIVERY_CSV)
+        return str(path)
+
+    monkeypatch.setattr(
+        nse_client._optional,
+        "load",
+        lambda name: type("M", (), {"full_bhavcopy_save": full_bhavcopy_save}),
+    )
+    return downloads
+
+
+def _fail_nse(times: int) -> resilience.CircuitBreaker:
+    breaker = resilience.get_breaker("nse")
+    for _ in range(times):
+        breaker.record_failure()
+    return breaker
+
+
+def test_open_breaker_serves_cached_delivery_file(nse_downloads, tmp_path):
+    (tmp_path / _DELIVERY_FILE).write_text(_DELIVERY_CSV)
+    _fail_nse(5)
+
+    df = nse_client.load_delivery_bhavcopy_csv(_DELIVERY_DAY, tmp_path)
+
+    assert df is not None
+    assert df["SYMBOL"].tolist() == ["AAA"]
+    assert nse_downloads == []
+
+
+@pytest.mark.parametrize("on_disk", [None, "<!DOCTYPE html>\n"])
+def test_open_breaker_blocks_delivery_download(nse_downloads, tmp_path, on_disk):
+    if on_disk is not None:
+        (tmp_path / _DELIVERY_FILE).write_text(on_disk)
+    _fail_nse(5)
+
+    assert nse_client.load_delivery_bhavcopy_csv(_DELIVERY_DAY, tmp_path) is None
+    assert nse_downloads == []
+
+
+def test_cached_delivery_read_does_not_reset_breaker(nse_downloads, tmp_path):
+    (tmp_path / _DELIVERY_FILE).write_text(_DELIVERY_CSV)
+    breaker = _fail_nse(4)
+
+    assert nse_client.load_delivery_bhavcopy_csv(_DELIVERY_DAY, tmp_path) is not None
+    breaker.record_failure()
+
+    with pytest.raises(resilience.CircuitOpenError):
+        breaker.before_call()
+
+
+def test_delivery_cache_name_matches_jugaad(monkeypatch, tmp_path):
+    archives = pytest.importorskip("jugaad_data.nse").NSEArchives()
+    monkeypatch.setattr(archives, "full_bhavcopy_raw", lambda dt: _DELIVERY_CSV)
+
+    saved = archives.full_bhavcopy_save(_DELIVERY_DAY, str(tmp_path))
+
+    assert Path(saved).name == nse_client._full_bhavcopy_filename(_DELIVERY_DAY)
 
 
 def test_calendar_includes_weekend_special_sessions():
