@@ -24,35 +24,63 @@ class SectorRotationResult:
     warnings: tuple[str, ...]
 
 
+def _has_close(frame: pd.DataFrame | None) -> bool:
+    return frame is not None and "close" in frame and not frame.empty
+
+
+def _daily_values(series: pd.Series) -> pd.Series:
+    values = pd.to_numeric(series, errors="coerce").astype(float)
+    dates = series.index
+    if not isinstance(dates, pd.DatetimeIndex):
+        dates = pd.DatetimeIndex(pd.to_datetime(dates))
+    values.index = dates.tz_localize(None).normalize()
+    if not values.index.is_unique:
+        values = values[~values.index.duplicated(keep="last")]
+    if not values.index.is_monotonic_increasing:
+        values = values.sort_index()
+    return values
+
+
 def _usable_close(frame: pd.DataFrame | None) -> pd.Series:
-    if frame is None or frame.empty or "close" not in frame:
+    if frame is None or not _has_close(frame):
         return pd.Series(dtype=float, index=pd.DatetimeIndex([]))
-    close = pd.to_numeric(frame["close"], errors="coerce").astype(float)
-    close.index = (
-        pd.DatetimeIndex(pd.to_datetime(close.index)).tz_localize(None).normalize()
-    )
-    close = close[~close.index.duplicated(keep="last")].sort_index()
+    close = _daily_values(frame["close"])
     return close.where(np.isfinite(close) & (close > 0))
 
 
-def _missing_benchmark_sessions(
-    selection: SectorSelection,
-    prices: Mapping[str, pd.DataFrame],
-    benchmark_sessions: pd.DatetimeIndex,
-    end: date,
-) -> list[pd.Timestamp]:
-    stock_sessions: set[pd.Timestamp] = set()
-    anchor = benchmark_sessions[0]
+@dataclass(frozen=True)
+class _MemberHistory:
+    closes: dict[str, pd.Series]
+    sessions: pd.DatetimeIndex
+
+    def missing_sessions(
+        self, benchmark_sessions: pd.DatetimeIndex, end: date
+    ) -> list[pd.Timestamp]:
+        start = self.sessions.searchsorted(benchmark_sessions[0])
+        stop = self.sessions.searchsorted(pd.Timestamp(end), side="right")
+        return list(self.sessions[start:stop].difference(benchmark_sessions))
+
+
+def _member_history(
+    selection: SectorSelection, prices: Mapping[str, pd.DataFrame]
+) -> _MemberHistory:
+    closes: dict[str, pd.Series] = {}
+    sessions = pd.DatetimeIndex([])
     for group in selection.groups:
         for ticker in group.members:
+            if ticker in closes:
+                continue
             frame = prices.get(tv_to_yf(ticker, selection.catalogue.market))
             close = _usable_close(frame)
+            closes[ticker] = close
+            if close.empty:
+                continue
+            traded = close.notna().to_numpy()
             if frame is not None and "volume" in frame:
-                volume = frame.copy()
-                volume["close"] = volume["volume"]
-                close = close.where(_usable_close(volume).reindex(close.index).notna())
-            stock_sessions.update(close.loc[anchor : str(end)].dropna().index)
-    return sorted(stock_sessions - set(benchmark_sessions))
+                values = _daily_values(frame["volume"]).to_numpy()
+                traded = traded & np.isfinite(values) & (values > 0)
+            sessions = sessions.union(pd.DatetimeIndex(close.index[traded]))
+    return _MemberHistory(closes, sessions)
 
 
 def _format_sessions(sessions: list[pd.Timestamp]) -> str:
@@ -61,9 +89,9 @@ def _format_sessions(sessions: list[pd.Timestamp]) -> str:
 
 
 def _benchmark_window_sessions(
-    frame: pd.DataFrame | None, start: date, end: date
+    close: pd.Series, start: date, end: date
 ) -> pd.DatetimeIndex:
-    close = _usable_close(frame).loc[: str(end)].dropna()
+    close = close.loc[: str(end)].dropna()
     anchors = close.index[close.index <= pd.Timestamp(start)]
     index = pd.DatetimeIndex(close.index)
     return index[index >= anchors[-1]] if len(anchors) else index[:0]
@@ -78,31 +106,34 @@ def build_sector_basket(
         raise ValueError("Sector rotation: basket sessions must be unique and sorted")
     closes = closes.astype(float).where(np.isfinite(closes) & (closes > 0))
     coverage = closes.notna().sum(axis=1) / closes.shape[1]
-    curve = pd.Series(np.nan, index=closes.index, dtype=float)
-    if closes.empty or float(coverage.iloc[0]) < minimum_coverage:
-        return curve, coverage
-    holdings = closes.iloc[0].notna()
-    units = (1.0 / int(holdings.sum())) / closes.iloc[0][holdings]
-    curve.iloc[0] = 100.0
-    value = 1.0
-    for i in range(1, len(closes)):
-        previous_date = closes.index[i - 1]
-        current_date = closes.index[i]
-        if (previous_date.year, previous_date.month) != (
-            current_date.year,
-            current_date.month,
-        ):
-            previous = closes.iloc[i - 1]
-            if float(coverage.iloc[i - 1]) < minimum_coverage:
-                break
-            holdings = previous.notna()
-            units = (value / int(holdings.sum())) / previous[holdings]
-        marks = closes.iloc[i].reindex(units.index)
-        if marks.isna().any() or float(coverage.iloc[i]) < minimum_coverage:
+    curve = np.full(len(closes), np.nan)
+    if closes.empty or coverage.iloc[0] < minimum_coverage:
+        return pd.Series(curve, index=closes.index), coverage
+
+    prices = closes.to_numpy()
+    covered = coverage.to_numpy() >= minimum_coverage
+    dates = pd.DatetimeIndex(closes.index)
+    months = dates.year * 12 + dates.month
+    changes = np.flatnonzero(months[1:] != months[:-1]) + 1
+    curve[0] = 100.0
+    unscaled_value = 1.0
+    first = 1
+    for stop in np.append(changes, len(prices)):
+        if stop == first:
+            continue
+        previous = prices[first - 1]
+        held = np.isfinite(previous)
+        units = (unscaled_value / int(held.sum())) / previous[held]
+        marks = prices[first:stop, held]
+        missing = np.flatnonzero(~covered[first:stop] | np.isnan(marks).any(axis=1))
+        count = int(missing[0]) if missing.size else len(marks)
+        values = np.ascontiguousarray(marks[:count] * units).sum(axis=1)
+        curve[first : first + count] = values * 100.0
+        if missing.size:
             break
-        value = float((units * marks).sum())
-        curve.iloc[i] = value * 100.0
-    return curve, coverage
+        unscaled_value = float(values[-1])
+        first = stop
+    return pd.Series(curve, index=closes.index), coverage
 
 
 def _return_percent(close: pd.Series) -> float:
@@ -146,16 +177,35 @@ def compute_sector_rotation(
     benchmark: str | None = None,
     minimum_coverage: float = 0.8,
 ) -> SectorRotationResult:
+    benchmark = benchmark or selection.catalogue.benchmark
+    return _compute_sector_rotation(
+        selection,
+        _member_history(selection, prices),
+        _usable_close(prices.get(benchmark)),
+        start=start,
+        end=end,
+        benchmark=benchmark,
+        minimum_coverage=minimum_coverage,
+    )
+
+
+def _compute_sector_rotation(
+    selection: SectorSelection,
+    member_history: _MemberHistory,
+    benchmark_close: pd.Series,
+    *,
+    start: date,
+    end: date,
+    benchmark: str,
+    minimum_coverage: float,
+) -> SectorRotationResult:
     if start >= end:
         raise ValueError("Sector rotation: start must be before end")
     if not 0 < minimum_coverage <= 1:
         raise ValueError("Sector rotation: minimum coverage must be in (0, 1]")
-    benchmark = benchmark or selection.catalogue.benchmark
     if not selection.groups:
         raise ValueError("Sector rotation: at least one group is required")
-    benchmark_close = _usable_close(prices.get(benchmark)).loc[
-        str(start - timedelta(days=400)) : str(end)
-    ]
+    benchmark_close = benchmark_close.loc[str(start - timedelta(days=400)) : str(end)]
     if benchmark_close.empty:
         raise ValueError("Sector rotation: benchmark prices are missing or invalid")
     anchors = benchmark_close.index[benchmark_close.index <= pd.Timestamp(start)]
@@ -169,8 +219,8 @@ def compute_sector_rotation(
         raise ValueError(
             "Sector rotation: benchmark prices are missing or invalid in the analysis window"
         )
-    missing_sessions = _missing_benchmark_sessions(
-        selection, prices, pd.DatetimeIndex(benchmark_window.index), end
+    missing_sessions = member_history.missing_sessions(
+        pd.DatetimeIndex(benchmark_window.index), end
     )
     warnings = [selection.catalogue.membership_note]
     if missing_sessions:
@@ -205,9 +255,7 @@ def compute_sector_rotation(
     for group in selection.groups:
         histories = pd.DataFrame(
             {
-                ticker: _usable_close(
-                    prices.get(tv_to_yf(ticker, selection.catalogue.market))
-                ).reindex(benchmark_close.index)
+                ticker: member_history.closes[ticker].reindex(benchmark_close.index)
                 for ticker in group.members
             },
             index=benchmark_close.index,
@@ -310,14 +358,10 @@ def fetch_sector_rotation(
     )
     prices = fetcher.fetch(tickers, start - timedelta(days=400), end)
     fallback_warnings: list[str] = []
-    empty = [ticker for ticker in tickers if _usable_close(prices.get(ticker)).empty]
+    empty = [ticker for ticker in tickers if not _has_close(prices.get(ticker))]
     if empty and fallback is not None:
         replacements = fallback.fetch(empty, start - timedelta(days=400), end)
-        recovered = [
-            ticker
-            for ticker in empty
-            if not _usable_close(replacements.get(ticker)).empty
-        ]
+        recovered = [ticker for ticker in empty if _has_close(replacements.get(ticker))]
         prices = {**prices, **{ticker: replacements[ticker] for ticker in recovered}}
         if recovered:
             fallback_warnings.append(
@@ -335,12 +379,9 @@ def fetch_sector_rotation(
     if not benchmark_close.empty:
         start = benchmark_close.index[-1].date() - (end - start)
     fallback_warning: str | None = None
-    sessions = _benchmark_window_sessions(prices.get(benchmark), start, end)
-    missing = (
-        _missing_benchmark_sessions(selection, prices, sessions, end)
-        if len(sessions)
-        else []
-    )
+    member_history = _member_history(selection, prices)
+    sessions = _benchmark_window_sessions(benchmark_close, start, end)
+    missing = member_history.missing_sessions(sessions, end) if len(sessions) else []
     if missing and fallback is None:
         fallback_warning = (
             f"Benchmark {benchmark}: FMP fallback not tried because FMP_API_KEY "
@@ -354,26 +395,33 @@ def fetch_sector_rotation(
         replacement = fallback.fetch([benchmark], start - timedelta(days=400), end).get(
             benchmark
         )
-        replacement_sessions = _benchmark_window_sessions(replacement, start, end)
+        replacement_close = _usable_close(replacement)
+        replacement_sessions = _benchmark_window_sessions(replacement_close, start, end)
         if (
             replacement is not None
             and len(replacement_sessions)
             and replacement_sessions[0] <= sessions[0]
             and replacement_sessions[-1] >= sessions[-1]
-            and not _missing_benchmark_sessions(
-                selection, prices, replacement_sessions, end
-            )
+            and not member_history.missing_sessions(replacement_sessions, end)
         ):
-            prices = {**prices, benchmark: replacement}
+            benchmark_close = replacement_close
+            if any(
+                tv_to_yf(t, selection.catalogue.market) == benchmark
+                for t in member_history.closes
+            ):
+                member_history = _member_history(
+                    selection, {**prices, benchmark: replacement}
+                )
             fallback_warning = (
                 f"Benchmark {benchmark}: the primary provider has no price for "
                 f"{len(missing)} session(s) where member stocks traded "
                 f"({_format_sessions(missing)}); FMP history was used for the "
                 "entire benchmark."
             )
-    result = compute_sector_rotation(
+    result = _compute_sector_rotation(
         selection,
-        prices,
+        member_history,
+        benchmark_close,
         start=start,
         end=end,
         benchmark=benchmark,
