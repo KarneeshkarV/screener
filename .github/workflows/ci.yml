@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5]
     outputs:
       count: ${{ strategy.job-total }}
     steps:
@@ -74,7 +74,7 @@ jobs:
           name: tests-${{ strategy.job-index }}
           path: |
             coverage.${{ strategy.job-index }}
-            collection.${{ strategy.job-index }}
+            files.${{ strategy.job-index }}
           if-no-files-found: error
           retention-days: 30
 
@@ -96,14 +96,14 @@ jobs:
           path: shards
           merge-multiple: true
 
-      - name: Verify collection and enforce the full coverage floor
+      - name: Verify every test file ran and enforce the full coverage floor
         env:
           SHARD_COUNT: ${{ needs.tests.outputs.count }}
         run: |
           test "$SHARD_COUNT" -gt 0
           for ((i = 0; i < SHARD_COUNT; i++)); do
-            cmp shards/collection.0 "shards/collection.$i"
             test -s "shards/coverage.$i"
           done
+          diff <(git ls-files tests | grep '/test_[^/]*\.py$' | sort) <(sort shards/files.*)
           uv run coverage combine shards/coverage.*
           uv run coverage report --show-missing --skip-covered
