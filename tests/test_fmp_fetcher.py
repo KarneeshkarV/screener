@@ -660,9 +660,10 @@ def test_exchange_fallback_skips_retry_when_nse_has_data():
     inner = _ExchangeStubFetcher({"RELIANCE.NS": _bse_frame()})
     fetcher = ExchangeFallbackPriceFetcher(inner)
 
-    fetcher.fetch(["RELIANCE.NS"], date(2024, 1, 1), date(2024, 1, 5))
+    out = fetcher.fetch(["RELIANCE.NS"], date(2024, 1, 1), date(2024, 1, 5))
 
     assert inner.calls == [["RELIANCE.NS"]]
+    assert out["RELIANCE.NS"].equals(_bse_frame())
 
 
 def test_exchange_fallback_ignores_non_nse_symbols():
