@@ -176,12 +176,20 @@ def _discard_non_bhavcopy(path: Path) -> bool:
     return True
 
 
+def _full_bhavcopy_filename(d: date) -> str:
+    # Must match the name jugaad's full_bhavcopy_save writes.
+    return f"sec_bhavdata_full_{d.strftime('%d%b%Y')}bhav.csv"
+
+
 def save_delivery_bhavcopy(
     dt: date,
     cache_dir: Path,
     *,
     resilience_call=call_with_resilience,
 ) -> Path | None:
+    cached = cache_dir / _full_bhavcopy_filename(dt)
+    if cached.is_file() and not _discard_non_bhavcopy(cached):
+        return cached
     full_bhavcopy_save = _optional.load("jugaad_data.nse").full_bhavcopy_save
 
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -222,7 +230,7 @@ def load_delivery_bhavcopy_csv(
 def cash_bhavcopy_cache_path(d: date, cache_root: Path) -> Path:
     day_dir = cache_root / d.isoformat()
     day_dir.mkdir(parents=True, exist_ok=True)
-    return day_dir / f"sec_bhavdata_full_{d.strftime('%d%b%Y')}bhav.csv"
+    return day_dir / _full_bhavcopy_filename(d)
 
 
 def read_cash_bhavcopy_raw(
