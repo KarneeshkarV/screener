@@ -71,6 +71,8 @@ def _parse_cutoff(value: str) -> date | datetime:
     "exit",
     "strategy",
     "stop-loss",
+    "stop-atr",
+    "stop-atr-window",
     "take-profit",
     "trailing-stop",
     "slippage-bps",
