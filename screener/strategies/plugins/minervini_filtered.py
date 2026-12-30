@@ -16,6 +16,8 @@ from screener.tradeable import tradeable_span, tradeable_window
 
 
 def _add_quality_features(frame: pd.DataFrame) -> pd.DataFrame:
+    if frame is None or frame.empty:
+        return frame
     close = frame["close"].astype(float)
     volume = frame.get("volume")
     s50 = close.rolling(50).mean()

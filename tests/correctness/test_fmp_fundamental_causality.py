@@ -358,3 +358,86 @@ def test_fmp_later_income_shares_do_not_overwrite_earlier_balance_shares():
     assert frame_after.loc[
         pd.Timestamp("2024-02-02"), "book_value_per_share"
     ] == pytest.approx(5.0)
+
+
+def test_fmp_never_represents_quarterly_margins_or_roa_as_ttm():
+    payload = {
+        "ratios": [
+            {
+                "date": "2023-12-31",
+                "acceptedDate": "2024-02-01",
+                "grossProfitMargin": 0.4,
+                "netProfitMargin": 0.1,
+                "returnOnAssets": 0.02,
+                "dividendYield": 0.01,
+            }
+        ],
+    }
+    fields = ("gross_margin_ttm", "net_margin_ttm", "roa_ttm", "dividend_yield_ttm")
+
+    frame = fundamentals._normalize_fmp_payload(payload, fields=fields, lag_days=1)
+
+    for field in fields:
+        assert frame.empty or frame[field].isna().all()
+
+
+def test_fmp_ttm_margins_and_roa_sum_four_quarters():
+    ends = ["2023-12-31", "2023-09-30", "2023-06-30", "2023-03-31"]
+    income = [
+        {
+            "date": end,
+            "acceptedDate": f"{end[:4]}-{end[5:7]}-28",
+            "revenue": 100.0 * (i + 1),
+            "grossProfit": 40.0 * (i + 1),
+            "netIncome": 10.0 * (i + 1),
+        }
+        for i, end in enumerate(ends)
+    ]
+    income[0]["acceptedDate"] = "2024-02-01"
+    balance = [
+        {"date": "2023-12-31", "acceptedDate": "2024-02-10", "totalAssets": 2000.0}
+    ]
+
+    frame = fundamentals._normalize_fmp_payload(
+        {"income": income, "balance": balance},
+        fields=("gross_margin_ttm", "net_margin_ttm", "roa_ttm"),
+        lag_days=1,
+    )
+
+    assert frame.loc["2024-02-02", "gross_margin_ttm"] == pytest.approx(40.0)
+    assert frame.loc["2024-02-02", "net_margin_ttm"] == pytest.approx(10.0)
+    assert frame["roa_ttm"].first_valid_index() == pd.Timestamp("2024-02-11")
+    assert frame.loc["2024-02-11", "roa_ttm"] == pytest.approx(5.0)
+
+
+def test_fmp_ttm_ratio_keys_are_scaled_to_percent():
+    payload = {
+        "income": [{"date": "2023-12-31", "acceptedDate": "2024-02-01"}],
+        "balance": [{"date": "2023-12-31", "acceptedDate": "2024-02-01"}],
+        "ratios": [{"date": "2023-12-31", "grossProfitMarginTTM": 2.5}],
+    }
+
+    frame = fundamentals._normalize_fmp_payload(
+        payload, fields=("gross_margin_ttm",), lag_days=1
+    )
+
+    assert frame["gross_margin_ttm"].dropna().tolist() == [pytest.approx(250.0)]
+
+
+def test_fmp_asset_growth_matches_prior_year_by_period_window():
+    payload = {
+        "income": [
+            {"date": "2024-03-31", "acceptedDate": "2024-05-01", "revenue": 1.0},
+            {"date": "2023-03-30", "acceptedDate": "2023-05-01", "revenue": 1.0},
+        ],
+        "balance": [
+            {"date": "2024-03-31", "acceptedDate": "2024-05-01", "totalAssets": 120},
+            {"date": "2023-03-30", "acceptedDate": "2023-05-01", "totalAssets": 100},
+        ],
+    }
+
+    frame = fundamentals._normalize_fmp_payload(
+        payload, fields=("asset_growth",), lag_days=1
+    )
+
+    assert frame.loc["2024-05-02", "asset_growth"] == pytest.approx(20.0)
