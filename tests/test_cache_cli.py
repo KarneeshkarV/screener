@@ -77,28 +77,28 @@ def test_cache_clean_dry_run_deletes_nothing(cache_dirs):
 
 
 def test_cache_clean_removes_only_old_files(cache_dirs):
-    old = cache_dirs["panels"] / "legacy.parquet"
-    fresh = cache_dirs["panels"] / "fii_dii.parquet"
+    old = cache_dirs["bhavcopy"] / "legacy.parquet"
+    fresh = cache_dirs["bhavcopy"] / "recent.parquet"
     _write(old, b"o" * 10, age_days=40)
     _write(fresh, b"f" * 10)
     res = CliRunner().invoke(cli, ["cache", "clean", "--older-than", "30"])
     assert res.exit_code == 0, res.output
     assert not old.exists()
     assert fresh.exists()
-    assert f"Removed [panels] {old}" in res.output
+    assert f"Removed [bhavcopy] {old}" in res.output
     assert "Reclaimed 10 B from 1 file(s)" in res.output
 
 
 def test_cache_clean_dir_option_scopes_to_one_dir(cache_dirs):
-    panels_old = cache_dirs["panels"] / "old_panel.parquet"
+    bhavcopy_old = cache_dirs["bhavcopy"] / "old_bhavcopy.parquet"
     prices_old = cache_dirs["prices"] / "old_price.parquet"
-    _write(panels_old, age_days=40)
+    _write(bhavcopy_old, age_days=40)
     _write(prices_old, age_days=40)
     res = CliRunner().invoke(
-        cli, ["cache", "clean", "--older-than", "30", "--dir", "panels"]
+        cli, ["cache", "clean", "--older-than", "30", "--dir", "bhavcopy"]
     )
     assert res.exit_code == 0, res.output
-    assert not panels_old.exists()
+    assert not bhavcopy_old.exists()
     assert prices_old.exists()
 
 
@@ -146,3 +146,29 @@ def test_cache_clean_preserves_universe_membership_history_and_prunes_downloads(
     assert "nifty50_snapshots.csv" not in real.output
     assert "custom_history.csv" not in real.output
     assert "from 2 file(s)" in real.output
+
+
+@pytest.mark.parametrize("extra_args", [[], ["--dir", "panels"]])
+def test_cache_clean_preserves_panels_history(cache_dirs, extra_args):
+    fii_dii = cache_dirs["panels"] / "fii_dii.parquet"
+    other_panel = cache_dirs["panels"] / "nested" / "other.parquet"
+    _write(fii_dii, b"p" * 20, age_days=100)
+    _write(other_panel, b"q" * 10, age_days=100)
+
+    dry = CliRunner().invoke(
+        cli, ["cache", "clean", "--older-than", "0", "--dry-run", *extra_args]
+    )
+    assert dry.exit_code == 0, dry.output
+    assert "fii_dii.parquet" not in dry.output
+    assert "other.parquet" not in dry.output
+    assert "Would reclaim 0 B from 0 file(s)" in dry.output
+    assert fii_dii.exists()
+    assert other_panel.exists()
+
+    real = CliRunner().invoke(cli, ["cache", "clean", "--older-than", "0", *extra_args])
+    assert real.exit_code == 0, real.output
+    assert fii_dii.exists()
+    assert other_panel.exists()
+    assert "fii_dii.parquet" not in real.output
+    assert "other.parquet" not in real.output
+    assert "Reclaimed 0 B from 0 file(s)" in real.output

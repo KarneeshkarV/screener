@@ -44,8 +44,10 @@ def _format_mtime(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M")
 
 
-def _is_membership_history(area: str, path: Path) -> bool:
-    return area == "universes" and not path.name.endswith((".v2.txt", ".json"))
+def _is_accumulated_history(area: str, path: Path) -> bool:
+    return area == "panels" or (
+        area == "universes" and not path.name.endswith((".v2.txt", ".json"))
+    )
 
 
 def _resolve_dirs(dir_name: str | None) -> dict[str, Path]:
@@ -117,8 +119,8 @@ def cache_status() -> None:
 def cache_clean(older_than: int, dir_name: str | None, dry_run: bool) -> None:
     """Delete cache files older than --older-than days.
 
-    Index membership history from `universes sync` and `universes backfill`
-    is always kept.
+    Index membership history from `universes sync` and `universes backfill`,
+    plus accumulated `panels` history such as FII/DII flows, are always kept.
     """
     dirs = _resolve_dirs(dir_name)
     cutoff = time.time() - older_than * 86400
@@ -127,7 +129,7 @@ def cache_clean(older_than: int, dir_name: str | None, dry_run: bool) -> None:
     reclaimed = 0
     for name, root in dirs.items():
         for path in _iter_files(root):
-            if _is_membership_history(name, path):
+            if _is_accumulated_history(name, path):
                 continue
             try:
                 stat = path.stat()
