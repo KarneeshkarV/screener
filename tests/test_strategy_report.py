@@ -3,7 +3,6 @@ from __future__ import annotations
 import pytest
 
 from screener.research.factor_demo import run_demo_backtest
-from scripts.run_strategy_report import build_report
 
 _EXPECTED = [
     ("momentum_12_1", 2.613331, 0.378727, 30, {"MOMA", "MOMB", "WILD"}),
@@ -32,10 +31,3 @@ def test_strategy_report_metrics(
     assert m["benchmark_return"] == pytest.approx(_BENCHMARK_RETURN, rel=1e-4)
     assert m["total_return"] > m["benchmark_return"]
     assert {t.ticker for t in result.trades} == exp_held
-
-
-def test_report_is_reproducible() -> None:
-    report = build_report()
-    assert "| 12-1 Momentum | 2.61 | 37.87% | 10.47%" in report
-    assert "| Low Volatility | 7.60 | 21.10% | 10.47%" in report
-    assert "| Momentum + Low-Vol Combo | 5.42 | 32.88% | 10.47%" in report

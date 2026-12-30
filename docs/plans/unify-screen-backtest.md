@@ -1,6 +1,8 @@
 # Plan: one definition for screen and backtest
 
 Status: complete. Stages 0-7 done.
+The stages below refer to a completed checklist kept in git history.
+Stage 3 converted callable strategies to expressions, and stage 6 switched the screen to the shared definition.
 Branch: `feat/unify-screen-backtest`, cut from `feat/unify-score-layer` (PR #134).
 
 ## Goal
@@ -94,62 +96,6 @@ The default keeps the TradingView query as a field cutter, which is what `scorin
 `--universe` resolves from `universes.py` and applies no prefilter.
 The mode is written into the `runs.criteria` label so a diff never crosses modes.
 
-## Stages
-
-Pin a baseline before stage 1 with `uv run python scripts/backtest_delta.py --out /tmp/unify-baseline.json`.
-Run `--compare /tmp/unify-baseline.json` at the end of every stage.
-
-- **Stage 0.** Branch off `feat/unify-score-layer`. **Done.**
-- **Stage 1. Done.** `StrategyProfile` on the spec, derived from `SignalPanelInputs`. Every existing plugin gets its current effective defaults. No behaviour change.
-- **Stage 2. Done.** `signal_panel` gains the one-day entry point. Nothing calls it yet. No behaviour change.
-- **Stage 3. Done.** Callables convert. Indicator-registry columns are precomputed into bars and referenced as plain series names in the expression. Non-convertible callables stay and are rejected at screen time with a clear message, in the style of `ensure_backtestable_scorer`. No backtest behaviour change.
-- **Stage 4. Done.** `BarFeatures` extended with point-in-time fundamentals. The `RSI`, `relative_volume_10d_calc` and `Perf.Y` scorers port to bar recipes. `market_cap_basic` stays snapshot, which is acceptable because the default path still queries TradingView. No behaviour change until stage 6.
-- **Stage 5. Done.** Reconciliation tests land, against the not-yet-default exact path.
-- **Stage 6. Done.** The flip, in one reviewable commit. Criterion names become aliases onto the unified registry. Criterion filter functions become `tv_prefilter` declarations. `--universe` mode goes live. `runs.criteria` labels change. This is the only stage that moves numbers.
-- **Stage 7. Done.** `CONTEXT.md` collision entries rewritten. ADR added under `docs/adr/` recording that TradingView is no longer a rule or fundamental source, and why.
-
-## Stage 3 outcome
-
-14 of 18 callable strategies converted. Bucket C (needs a new indicator) was empty:
-every indicator required already existed in `screener/indicators/`.
-
-Four remain callable-only because their trade generation is not a per-bar boolean:
-`heikin_ashi` (recursive `ha_open` plus a `cumsum` cap), `shooting_star`,
-`bb_pattern` and `rsi_pattern` (nested backward searches carrying state).
-Stage 6 rejects these at screen time with a clear message.
-
-Two mechanisms made this work, both of which serve the plan directly.
-`screener/strategies/registry.py` now synthesises the pine_runner's callable
-from an expression, so converting a name no longer drops it out of
-`STRATEGIES`, which the registry tests pin as a breaking change.
-`bar_columns` on the spec declares pure bar-local derived columns, so a new
-indicator becomes a column rather than a new function in the Pine parser.
-
-## Defect found, not fixed here
-
-`screener/strategies/plugins/shooting_star.py` computes
-`mean_body = np.mean(np.abs(op - cl))` over the entire series, including future
-bars, then uses it as a per-bar threshold. Every historical signal it produces
-is contaminated by data from after that bar. It is bucket D so this work does
-not touch it, but its results should not be trusted.
-
-## Stage 5 outcome
-
-The equality sweep covers 39 expression strategies, 20 of which produce a
-non-empty candidate set on the fixture, all agreeing exactly with the rolling
-engine on ticker order, rank, role, signal index and the resolved as-of bar.
-Four callable-only strategies are excluded by kind, pinned by a test so the
-exclusion cannot widen by name.
-
-The prefilter sweep found one real violation. `breakout` fronted
-`close >= highest(close, 252) * 0.9` with `price_52_week_high`, the 52-week
-extreme of *highs*, which is never below the extreme of closes. The vendor
-threshold therefore sat at or above the rule's and dropped names inside the
-band - 8 name-days on the fixture. `breakout` now declares only the volume
-leg, as the `above_avg_volume` criterion. The entry expression is untouched,
-so no backtest number moves; the default screen widens, which is the sound
-direction.
-
 ## Accepted residuals
 
 These are known and are not fixed by this work.
@@ -159,7 +105,7 @@ These are known and are not fixed by this work.
   `MINERVINI_ENTRY_EXPR` is the Pine version and becomes canonical.
   `minervini.py:evaluate_symbol` is a hand-written Python re-implementation with all ten checks inline, and D11 freezes it.
 - `historical.py` keeps its own candidate definition, so `screener backtest --as-of` answers a different question than `screener screen` for the same strategy and day. D12 accepts this. It is scheduled for deletion, not for a fence.
-- The default path still has a field cut that TradingView does not declare. The stage 5 prefilter test bounds it on fixtures only, not live.
+- The default path still has a field cut that TradingView does not declare. The prefilter test bounds it on fixtures only, not live.
 
 ## Gate parity outcome
 

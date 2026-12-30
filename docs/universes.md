@@ -119,6 +119,9 @@ rather than as resolved reconstitution history.
 
 Dynamic membership is ranked by average dollar volume calculated from prior
 bars only and held until the next rebalance.
+Dynamic universes ignore `--max-universe` in both `screen` and `backtest-rolling`, so liquidity ranking sees the complete base universe.
+Membership is chosen on the first session of each rebalance period.
+If the price data starts after that session, the first available bar is used instead, so membership can differ.
 
 ```bash
 uv run screener backtest-rolling -m india \

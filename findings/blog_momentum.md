@@ -87,6 +87,9 @@ The blog spells one canary symbol `VMO`; this study does not silently assume tha
 The other keyword matches primarily discuss momentum risk, workshops, generic features, or unrelated mean-reversion strategies.
 They are not additional executable momentum strategies.
 
+Outside the Chan set, the Alvarez 260-day breakout was not tested because it needs close-based percentage exits and an explicit capital-constrained portfolio adaptation.
+See `findings/alvarez_momentum_inventory.md` for the Alvarez source inventory.
+
 ## Backtest design
 
 The fixed main window is January 1, 2020 through December 31, 2025.
@@ -118,6 +121,7 @@ The India snapshots include four gaps of at least 180 calendar days, with the la
 Snapshot dates are declared but unverified effective dates.
 These are membership-history-aware tests, not proof of a survivorship-free investable universe.
 Prices for delisted or renamed securities can also be incomplete.
+Across the India snapshot universe, 46 requested symbols have no price history.
 The frozen fetch adapter removes non-finite or nonpositive OHLC bars and zero-volume instrument bars before simulation.
 Removed placeholder sessions cannot generate signals or fills, and holding periods count the remaining observed sessions.
 The engine can still force an exit at a symbol's last quote if its history ends before the study window ends.
