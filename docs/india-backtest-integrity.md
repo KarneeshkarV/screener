@@ -19,9 +19,8 @@ This rate changes Sharpe, Sortino, PSR, and DSR, but does not credit interest to
   An order that cannot buy one share after costs is skipped.
   A partial target that would sell less than one share does not raise the stop.
   Affordability trimming retains the conservative impact quoted for the larger order.
-- Indian daily exit expressions use the completed bar and fill at the next available bar's open.
+- Exit expressions use the completed bar and fill at the next available bar's open for every market and interval.
   Scheduled time exits and rank exits retain their existing execution rules.
-  Other markets and intraday expression exits retain their prior timing.
 - Exit volume, volatility, and estimated spread use the previous completed bars, including at forced closure.
 - Composite percentile ranks and component z-scores exclude stocks outside dated membership before blending.
   Price history remains available for indicator warmup.
@@ -73,7 +72,6 @@ Without a matching exchange print, Indian Yahoo data uses the split events avail
 The fallback can miss bonuses, demergers or events outside a cached history.
 For reproducible comparisons, keep the exchange archive and provider cache with the run inputs.
 Regenerate older `india_pit/prices` files to include the nominal close.
-Option expiry uses the nominal close for intrinsic value when settlement and chain spot prices are absent.
 
 Both equity engines count distinct market sessions, including benchmark sessions with no stock bars.
 After three completed missing sessions, pending entries expire.

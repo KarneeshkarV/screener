@@ -77,7 +77,7 @@ def test_cache_clean_dry_run_deletes_nothing(cache_dirs):
 
 
 def test_cache_clean_removes_only_old_files(cache_dirs):
-    old = cache_dirs["panels"] / "option_chain.parquet"
+    old = cache_dirs["panels"] / "legacy.parquet"
     fresh = cache_dirs["panels"] / "fii_dii.parquet"
     _write(old, b"o" * 10, age_days=40)
     _write(fresh, b"f" * 10)
@@ -111,3 +111,38 @@ def test_cache_clean_refuses_unknown_dir(cache_dirs, tmp_path):
     assert res.exit_code != 0
     assert "unknown cache dir" in res.output
     assert (outside / "victim.txt").exists()
+
+
+@pytest.mark.parametrize("extra_args", [[], ["--dir", "universes"]])
+def test_cache_clean_preserves_universe_membership_history_and_prunes_downloads(
+    cache_dirs, extra_args
+):
+    snapshots = cache_dirs["universes"] / "nifty50_snapshots.csv"
+    custom = cache_dirs["universes"] / "custom_history.csv"
+    old_txt = cache_dirs["universes"] / "nifty50_2025-01-01.v2.txt"
+    old_json = cache_dirs["universes"] / "sp500_live_2025-01-01.json"
+    _write(snapshots, b"effective_date,symbol\n2025-01-01,TCS\n", age_days=100)
+    _write(custom, b"effective_date,symbol\n2025-01-01,INFY\n", age_days=100)
+    _write(old_txt, b"TCS\n", age_days=100)
+    _write(old_json, b'["AAPL"]', age_days=100)
+
+    dry = CliRunner().invoke(
+        cli, ["cache", "clean", "--older-than", "0", "--dry-run", *extra_args]
+    )
+    assert dry.exit_code == 0, dry.output
+    assert "nifty50_snapshots.csv" not in dry.output
+    assert "custom_history.csv" not in dry.output
+    assert str(old_txt) in dry.output
+    assert str(old_json) in dry.output
+    assert "from 2 file(s)" in dry.output
+    assert old_txt.exists() and old_json.exists()
+
+    real = CliRunner().invoke(cli, ["cache", "clean", "--older-than", "0", *extra_args])
+    assert real.exit_code == 0, real.output
+    assert snapshots.exists()
+    assert custom.exists()
+    assert not old_txt.exists()
+    assert not old_json.exists()
+    assert "nifty50_snapshots.csv" not in real.output
+    assert "custom_history.csv" not in real.output
+    assert "from 2 file(s)" in real.output

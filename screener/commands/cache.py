@@ -44,6 +44,13 @@ def _format_mtime(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M")
 
 
+def _is_protected(area: str, path: Path) -> bool:
+    # Downloadable universe caches are .v2.txt and .json; anything else in
+    # universes (such as sync/backfill membership history) cannot be
+    # redownloaded and is never pruned.
+    return area == "universes" and not path.name.endswith((".v2.txt", ".json"))
+
+
 def _resolve_dirs(dir_name: str | None) -> dict[str, Path]:
     dirs = known_cache_dirs()
     if dir_name is None:
@@ -111,7 +118,11 @@ def cache_status() -> None:
     help="Only print what would be removed; delete nothing.",
 )
 def cache_clean(older_than: int, dir_name: str | None, dry_run: bool) -> None:
-    """Delete cache files older than --older-than days."""
+    """Delete cache files older than --older-than days.
+
+    Index membership history from `universes sync` and `universes backfill`
+    is always kept because it cannot be downloaded again.
+    """
     dirs = _resolve_dirs(dir_name)
     cutoff = time.time() - older_than * 86400
     verb = "Would remove" if dry_run else "Removed"
@@ -119,6 +130,8 @@ def cache_clean(older_than: int, dir_name: str | None, dry_run: bool) -> None:
     reclaimed = 0
     for name, root in dirs.items():
         for path in _iter_files(root):
+            if _is_protected(name, path):
+                continue
             try:
                 stat = path.stat()
             except OSError:

@@ -83,10 +83,6 @@ help-filings:
 help-institutional:
     @{{screener}} institutional --help
 
-# Show options data command help.
-help-options:
-    @{{screener}} options --help
-
 # Show research report command help.
 help-research-report:
     @{{screener}} optimize research-report --help
@@ -206,19 +202,6 @@ filings *args:
 # Show FMP institutional ownership per ticker, ranked by QoQ change.
 institutional *args:
     @{{screener}} institutional "$@"
-
-# Build, snapshot, and inspect normalized options data. Example: just options snapshot --help
-options *args:
-    @{{screener}} options "$@"
-
-# Deep multi-year India options panel backfill. Example: just options-backfill 2020-01-01 2024-12-31
-options-backfill start end:
-    @{{screener}} options build-panel -m india --start {{start}} --end {{end}}
-
-# Backfill India participant OI + VIX regime context for a range. Example: just options-backfill-context 2020-01-01 2024-12-31
-options-backfill-context start end:
-    @{{screener}} options participants --start {{start}} --end {{end}}
-    @{{screener}} options regime -m india --start {{start}} --end {{end}}
 
 # One-command research report: grid -> walk-forward -> Monte Carlo.
 research-report *args:

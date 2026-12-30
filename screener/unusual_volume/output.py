@@ -58,8 +58,6 @@ def render_rich(events: list[Event], market: str, as_of, console: Console) -> No
         table.add_column("Conv", justify="right")
         table.add_column("DelvTrend", justify="right")
         table.add_column("DelvZ", justify="right")
-        table.add_column("PCR", justify="right")
-        table.add_column("C/P OI", justify="right")
         table.add_column("Pledge%", justify="right")
     table.add_column("Build", justify="right")
     table.add_column("Sector", no_wrap=False, max_width=20)
@@ -84,8 +82,6 @@ def render_rich(events: list[Event], market: str, as_of, console: Console) -> No
                     _fmt_float(ev.conviction_score),
                     _fmt_float(ev.delivery_trend),
                     _fmt_float(ev.delivery_spike),
-                    _fmt_float(ev.pcr),
-                    _fmt_float(ev.call_put_oi_ratio),
                     _fmt_float(ev.pledge_pct, 1),
                 ]
             )
@@ -195,13 +191,11 @@ def write_markdown(events: list[Event], path: Path, market: str, as_of) -> None:
         if is_india:
             lines.append(
                 "| # | Ticker | Strength | Close | Chg | RVOL | Z | Deliv% | "
-                "DelvRVOL | Conv | DelvTrend | DelvZ | PCR | C/P OI | Pledge% | "
-                "Build | Sector |"
+                "DelvRVOL | Conv | DelvTrend | DelvZ | Pledge% | Build | Sector |"
             )
             lines.append(
                 "|---|--------|----------|------:|----:|-----:|--:|-------:|"
-                "---------:|-----:|----------:|------:|----:|-------:|--------:|"
-                "------:|--------|"
+                "---------:|-----:|----------:|------:|--------:|------:|--------|"
             )
         else:
             lines.append(
@@ -227,8 +221,6 @@ def write_markdown(events: list[Event], path: Path, market: str, as_of) -> None:
                     _fmt_float(ev.conviction_score),
                     _fmt_float(ev.delivery_trend),
                     _fmt_float(ev.delivery_spike),
-                    _fmt_float(ev.pcr),
-                    _fmt_float(ev.call_put_oi_ratio),
                     _fmt_float(ev.pledge_pct, 1),
                     _fmt_float(ev.buildup_score, 3),
                     ev.sector or "-",

@@ -55,7 +55,6 @@ def _patch_single_event(monkeypatch, event_date: date | None = None) -> date:
     monkeypatch.setattr(
         engine_module, "fetch_analyst_sentiment", fail_live_snapshot_fetch
     )
-    monkeypatch.setattr(engine_module, "fetch_iv_sentiment", fail_live_snapshot_fetch)
     return ed
 
 
@@ -77,9 +76,6 @@ def test_earnings_backtest_skips_current_snapshot_signals_for_historical_entries
     trade = trades[0]
     assert set(trade.details["scores"]) == {"price_momentum", "volume_surge"}
     assert trade.details["signals"]["analyst_sentiment"]["reason"] == (
-        "current_snapshot_unavailable_for_historical_entry"
-    )
-    assert trade.details["signals"]["iv_sentiment"]["reason"] == (
         "current_snapshot_unavailable_for_historical_entry"
     )
 

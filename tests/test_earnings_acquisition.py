@@ -30,14 +30,10 @@ class _FakeTicker:
         *,
         earnings_dates=None,
         upgrades=None,
-        options=None,
-        chain=None,
         raise_on=None,
     ):
         self._earnings_dates = earnings_dates
         self._upgrades = upgrades
-        self._options = options
-        self._chain = chain
         self._raise_on = raise_on or set()
 
     @property
@@ -51,21 +47,6 @@ class _FakeTicker:
         if "upgrades" in self._raise_on:
             raise RuntimeError("boom upgrades")
         return self._upgrades
-
-    @property
-    def options(self):
-        if "options" in self._raise_on:
-            raise RuntimeError("boom options")
-        return self._options
-
-    def option_chain(self, expiry):
-        return self._chain
-
-
-class _Chain:
-    def __init__(self, calls, puts):
-        self.calls = calls
-        self.puts = puts
 
 
 @pytest.fixture(autouse=True)
@@ -489,9 +470,7 @@ def test_fmp_retries_failed_misses_and_reads_good_cache_without_key(
     pd.testing.assert_frame_equal(fetch("AAA"), frame, check_like=True)
 
 
-@pytest.mark.parametrize(
-    "provider", ["earnings_yf", "earnings_nse", "analyst", "iv_yf", "iv_nse"]
-)
+@pytest.mark.parametrize("provider", ["earnings_yf", "earnings_nse", "analyst"])
 def test_transient_provider_exception_is_not_cached(tmp_path, monkeypatch, provider):
     from screener import cache
 
@@ -504,13 +483,10 @@ def test_transient_provider_exception_is_not_cached(tmp_path, monkeypatch, provi
 
     monkeypatch.setattr(yf, "Ticker", fail)
     _inject_nselive(monkeypatch, types.SimpleNamespace(corporate_announcements=fail))
-    monkeypatch.setattr(sentiment, "fetch_option_chain", fail)
     fetch = {
         "earnings_yf": lambda: earnings_dates.fetch_earnings_dates_yf("AAA"),
         "earnings_nse": earnings_dates.fetch_earnings_dates_nse,
         "analyst": lambda: sentiment.fetch_analyst_sentiment("AAA"),
-        "iv_yf": lambda: sentiment.fetch_iv_sentiment_yf("AAA"),
-        "iv_nse": lambda: sentiment.fetch_iv_sentiment_nse("AAA"),
     }[provider]
     assert fetch() is None
     assert fetch() is None
@@ -892,225 +868,6 @@ def test_analyst_sentiment_exception(monkeypatch, no_disk_cache):
     assert sentiment.fetch_analyst_sentiment("AAPL") is None
 
 
-def _opt_df(volume=None, oi=None, iv=None, n=2):
-    cols = {}
-    if volume is not None:
-        cols["volume"] = volume
-    if oi is not None:
-        cols["openInterest"] = oi
-    if iv is not None:
-        cols["impliedVolatility"] = iv
-    if not cols:
-        return pd.DataFrame(index=range(n))
-    return pd.DataFrame(cols)
-
-
-def test_iv_yf_cache_hit(monkeypatch):
-    monkeypatch.setattr(
-        sentiment, "cached_json_call", lambda *a, **kw: {"pc_ratio": 1.0}
-    )
-    assert sentiment.fetch_iv_sentiment_yf("AAPL") == {"pc_ratio": 1.0}
-
-
-def test_iv_yf_success_with_volume(monkeypatch, no_disk_cache):
-    today = date.today()
-    far = (today + timedelta(days=10)).isoformat()
-    calls = _opt_df(volume=[100, 200], oi=[10, 20], iv=[0.40, 0.42])
-    puts = _opt_df(volume=[50, 60], oi=[5, 6], iv=[0.50, 0.52])
-    chain = _Chain(calls, puts)
-    monkeypatch.setattr(
-        yf, "Ticker", lambda tk: _FakeTicker(options=[far], chain=chain)
-    )
-    out = sentiment.fetch_iv_sentiment_yf("AAPL")
-    assert out["total_calls"] == 300
-    assert out["total_puts"] == 110
-    assert out["pc_ratio"] == round(110 / 300, 4)
-    assert out["median_iv"] > 0
-
-
-def test_iv_yf_no_volume_uses_oi(monkeypatch, no_disk_cache):
-    today = date.today()
-    near = today.isoformat()
-    calls = _opt_df(oi=[0, 0])
-    puts = _opt_df(oi=[5, 6])
-    chain = _Chain(calls, puts)
-    monkeypatch.setattr(
-        yf, "Ticker", lambda tk: _FakeTicker(options=[near], chain=chain)
-    )
-    out = sentiment.fetch_iv_sentiment_yf("AAPL")
-    assert out is not None
-
-
-def test_iv_yf_zero_calls_oi_branch(monkeypatch, no_disk_cache):
-    today = date.today()
-    far = (today + timedelta(days=10)).isoformat()
-    calls = _opt_df(volume=[0, 0], oi=[10, 20])
-    puts = _opt_df(volume=[0, 0], oi=[5, 5])
-    chain = _Chain(calls, puts)
-    monkeypatch.setattr(
-        yf, "Ticker", lambda tk: _FakeTicker(options=[far], chain=chain)
-    )
-    out = sentiment.fetch_iv_sentiment_yf("AAPL")
-    assert out["pc_ratio"] == round(10 / 30, 4)
-
-
-def test_iv_yf_no_options(monkeypatch, no_disk_cache):
-    monkeypatch.setattr(yf, "Ticker", lambda tk: _FakeTicker(options=[]))
-    assert sentiment.fetch_iv_sentiment_yf("AAPL") is None
-
-
-def test_iv_yf_empty_chain(monkeypatch, no_disk_cache):
-    today = date.today()
-    far = (today + timedelta(days=10)).isoformat()
-    chain = _Chain(pd.DataFrame(), pd.DataFrame())
-    monkeypatch.setattr(
-        yf, "Ticker", lambda tk: _FakeTicker(options=[far], chain=chain)
-    )
-    assert sentiment.fetch_iv_sentiment_yf("AAPL") is None
-
-
-def test_iv_yf_no_iv_cols(monkeypatch, no_disk_cache):
-    today = date.today()
-    far = (today + timedelta(days=10)).isoformat()
-    calls = _opt_df(volume=[1, 1])
-    puts = _opt_df(volume=[1, 1])
-    chain = _Chain(calls, puts)
-    monkeypatch.setattr(
-        yf, "Ticker", lambda tk: _FakeTicker(options=[far], chain=chain)
-    )
-    out = sentiment.fetch_iv_sentiment_yf("AAPL")
-    assert out["median_iv"] != out["median_iv"] or np.isnan(out["median_iv"])
-
-
-def test_iv_yf_exception(monkeypatch, no_disk_cache):
-    monkeypatch.setattr(yf, "Ticker", lambda tk: _FakeTicker(raise_on={"options"}))
-    assert sentiment.fetch_iv_sentiment_yf("AAPL") is None
-
-
-def test_iv_nse_cache_hit(monkeypatch):
-    monkeypatch.setattr(
-        sentiment, "cached_json_call", lambda *a, **kw: {"pc_ratio": 2.0}
-    )
-    assert sentiment.fetch_iv_sentiment_nse("RELIANCE") == {"pc_ratio": 2.0}
-
-
-def test_iv_nse_success(monkeypatch, no_disk_cache):
-    oc = {
-        "records": {
-            "data": [
-                {
-                    "CE": {
-                        "openInterest": 100,
-                        "totalTradedVolume": 10,
-                        "impliedVolatility": 20.0,
-                    },
-                    "PE": {
-                        "openInterest": 50,
-                        "totalTradedVolume": 5,
-                        "impliedVolatility": 25.0,
-                    },
-                },
-                {
-                    "CE": {
-                        "openInterest": 0,
-                        "totalTradedVolume": 0,
-                        "impliedVolatility": 0,
-                    },
-                    "PE": {},
-                },
-            ]
-        }
-    }
-    monkeypatch.setattr(sentiment, "fetch_option_chain", lambda s: oc)
-    out = sentiment.fetch_iv_sentiment_nse("RELIANCE")
-    assert out["pc_ratio"] == round(50 / 100, 4)
-    assert out["median_iv"] is not None
-    assert out["total_calls"] == 10
-    assert out["total_puts"] == 5
-
-
-def test_iv_nse_zero_ce_oi(monkeypatch, no_disk_cache):
-    oc = {
-        "records": {
-            "data": [
-                {
-                    "CE": {"openInterest": 0, "totalTradedVolume": 0},
-                    "PE": {"openInterest": 10, "totalTradedVolume": 1},
-                },
-            ]
-        }
-    }
-    monkeypatch.setattr(sentiment, "fetch_option_chain", lambda s: oc)
-    out = sentiment.fetch_iv_sentiment_nse("RELIANCE")
-    assert out["pc_ratio"] == 1.0
-    assert out["median_iv"] is None
-
-
-def test_iv_nse_iv_outlier_filtered(monkeypatch, no_disk_cache):
-    oc = {
-        "records": {
-            "data": [
-                {
-                    "CE": {
-                        "openInterest": 1,
-                        "totalTradedVolume": 1,
-                        "impliedVolatility": 600.0,
-                    },
-                    "PE": {
-                        "openInterest": 1,
-                        "totalTradedVolume": 1,
-                        "impliedVolatility": 600.0,
-                    },
-                },
-            ]
-        }
-    }
-    monkeypatch.setattr(sentiment, "fetch_option_chain", lambda s: oc)
-    out = sentiment.fetch_iv_sentiment_nse("RELIANCE")
-    assert out["median_iv"] is None
-
-
-def test_iv_nse_no_oc(monkeypatch, no_disk_cache):
-    monkeypatch.setattr(sentiment, "fetch_option_chain", lambda s: None)
-    assert sentiment.fetch_iv_sentiment_nse("RELIANCE") is None
-
-
-def test_iv_nse_no_records_key(monkeypatch, no_disk_cache):
-    monkeypatch.setattr(sentiment, "fetch_option_chain", lambda s: {"foo": 1})
-    assert sentiment.fetch_iv_sentiment_nse("RELIANCE") is None
-
-
-def test_iv_nse_empty_data(monkeypatch, no_disk_cache):
-    monkeypatch.setattr(
-        sentiment, "fetch_option_chain", lambda s: {"records": {"data": []}}
-    )
-    assert sentiment.fetch_iv_sentiment_nse("RELIANCE") is None
-
-
-def test_iv_nse_exception(monkeypatch, no_disk_cache):
-    def boom(_symbol):
-        raise RuntimeError("nse boom")
-
-    monkeypatch.setattr(sentiment, "fetch_option_chain", boom)
-    assert sentiment.fetch_iv_sentiment_nse("RELIANCE") is None
-
-
-def test_iv_dispatch_india(monkeypatch):
-    monkeypatch.setattr(
-        sentiment, "fetch_iv_sentiment_nse", lambda symbol: {"sym": symbol}
-    )
-    assert sentiment.fetch_iv_sentiment("RELIANCE.NS", market="india") == {
-        "sym": "RELIANCE"
-    }
-
-
-def test_iv_dispatch_us(monkeypatch):
-    monkeypatch.setattr(
-        sentiment, "fetch_iv_sentiment_yf", lambda ticker: {"t": ticker}
-    )
-    assert sentiment.fetch_iv_sentiment("AAPL") == {"t": "AAPL"}
-
-
 def test_fetch_price_data_with_fetcher():
     from tests.conftest import StubPriceFetcher, make_bars
 
@@ -1261,18 +1018,6 @@ def test_the_earliest_nse_filing_of_a_day_sets_the_release_flag(
 def test_a_release_between_an_early_and_the_regular_close_reads_as_before():
     stamp = pd.Timestamp("2024-11-29 14:00", tz="America/New_York")
     assert earnings_dates._released_before_close(stamp, "AAPL") is True
-
-
-def test_nse_transport_failure_does_not_cache_an_empty_sentiment(tmp_path, monkeypatch):
-    from screener import cache
-    from unittest.mock import Mock
-
-    monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
-    fetch = Mock(side_effect=[None, {"records": {"data": []}}])
-    monkeypatch.setattr(sentiment, "fetch_option_chain", fetch)
-    for _ in range(3):
-        assert sentiment.fetch_iv_sentiment_nse("AAA") is None
-    assert fetch.call_count == 2
 
 
 def test_cache_write_error_keeps_successful_earnings_and_sentiment(

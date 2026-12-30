@@ -1,14 +1,46 @@
 from __future__ import annotations
 
+import atexit
+import os
+import shutil
+import tempfile
 from collections.abc import Iterable
 from datetime import date
 from types import SimpleNamespace
 
-import numpy as np
-import pandas as pd
-import pytest
+# Redirect HOME and clear external overrides before any screener import
+# freezes Path.home() / ".screener" into module globals.
+_TEST_HOME = tempfile.mkdtemp(prefix="screener-test-home-")
+atexit.register(shutil.rmtree, _TEST_HOME, True)
+os.environ["HOME"] = _TEST_HOME
+for _var in (
+    "SCREENER_OPTIMIZER_TRIALS_DB",
+    "SCREENER_HISTORY_DB",
+    "SCREENER_AGENT_DIR",
+    "SCREENER_PRICE_PROVIDER",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "TURSO_DATABASE_URL",
+    "TURSO_AUTH_TOKEN",
+    "FMP_API_KEY",
+):
+    os.environ.pop(_var, None)
 
-from screener.providers import FakeProvider
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+import pytest  # noqa: E402
+
+from screener.providers import FakeProvider  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _isolate_optimizer_trials_db(monkeypatch, tmp_path):
+    monkeypatch.setenv(
+        "SCREENER_OPTIMIZER_TRIALS_DB",
+        str(tmp_path / "optimizer_trials.db"),
+    )
 
 
 def make_bars(

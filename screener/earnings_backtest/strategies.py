@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -172,76 +171,10 @@ def analyst_sentiment(
     )
 
 
-def iv_sentiment(
-    ticker: str,
-    earnings_date: pd.Timestamp,
-    iv_data: dict | None,
-    threshold: float = 0.5,
-) -> SignalResult:
-    if iv_data is None:
-        return SignalResult(
-            ticker,
-            earnings_date,
-            "iv_sentiment",
-            0.5,
-            threshold <= 0.5,
-            {"reason": "no_options_data"},
-        )
-
-    raw_pc = iv_data.get("pc_ratio")
-    try:
-        pc_ratio = float(raw_pc) if raw_pc is not None else float("nan")
-    except (TypeError, ValueError):
-        pc_ratio = float("nan")
-    if not math.isfinite(pc_ratio):
-        pc_ratio = 1.0
-
-    raw_median_iv = iv_data.get("median_iv")
-    try:
-        median_iv = float(raw_median_iv) if raw_median_iv is not None else float("nan")
-    except (TypeError, ValueError):
-        median_iv = float("nan")
-    if not math.isfinite(median_iv):
-        median_iv = float("nan")
-
-    if pc_ratio < 0.7:
-        pc_score = 1.0
-    elif pc_ratio < 1.0:
-        pc_score = 1.0 - (pc_ratio - 0.7) / 0.3 * 0.5
-    else:
-        pc_score = max(0.0, 0.5 - (pc_ratio - 1.0) * 0.5)
-
-    if not np.isnan(median_iv):
-        if median_iv < 20:
-            iv_score = 0.3
-        elif median_iv < 50:
-            iv_score = 0.3 + (median_iv - 20) / 30 * 0.4
-        else:
-            iv_score = min(0.7 + (median_iv - 50) / 50 * 0.3, 1.0)
-    else:
-        iv_score = 0.35
-
-    score = pc_score * 0.7 + iv_score * 0.3
-    passed = score >= threshold
-
-    return SignalResult(
-        ticker=ticker,
-        earnings_date=earnings_date,
-        strategy="iv_sentiment",
-        score=round(score, 4),
-        passed=passed,
-        details={
-            "pc_ratio": round(pc_ratio, 4),
-            "median_iv_pct": round(median_iv, 2) if not np.isnan(median_iv) else None,
-        },
-    )
-
-
 STRATEGY_WEIGHTS = {
     "price_momentum": 0.30,
     "volume_surge": 0.25,
     "analyst_sentiment": 0.25,
-    "iv_sentiment": 0.20,
 }
 
 
@@ -255,8 +188,6 @@ def combined_score(
     for strat, score in scores.items():
         if strat not in w:
             continue
-        if score == 0.5 and strat == "iv_sentiment":
-            continue
         total_weight += w[strat]
         weighted_sum += w[strat] * score
     if total_weight == 0:
@@ -268,5 +199,4 @@ STRATEGY_FUNCS = {
     "price_momentum": price_momentum,
     "volume_surge": volume_surge,
     "analyst_sentiment": analyst_sentiment,
-    "iv_sentiment": iv_sentiment,
 }

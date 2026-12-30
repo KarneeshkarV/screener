@@ -21,14 +21,12 @@ from screener.backtester.fundamentals import (
     merge_fundamentals_into_bars,
 )
 from screener.backtester.models import BacktestConfig
-from screener.backtester.pine import Node
 from screener.backtester.rolling_candidates import _preview_warning
 from screener.backtester.warmup import _warmup_days_for_interval
 from screener.factors.fundamentals import (
     EFFECTIVE_DATE_KIND_ESTIMATED_PERIOD_END_LAG,
     EFFECTIVE_DATE_KIND_FILING_TIMESTAMP,
 )
-from screener.options.backtest import merge_referenced_options
 
 
 @dataclass(frozen=True)
@@ -51,7 +49,6 @@ class PricePanelInputs:
     avg_dollar_volume_window: int = 20
     sizing_atr_window: int = 14
     sizing_vol_window: int = 20
-    entry_order_type: Literal["moo", "moc", "limit"] = "moo"
 
     @classmethod
     def from_config(cls, cfg: BacktestConfig) -> PricePanelInputs:
@@ -73,7 +70,6 @@ class PricePanelInputs:
             avg_dollar_volume_window=cfg.avg_dollar_volume_window,
             sizing_atr_window=cfg.sizing_atr_window,
             sizing_vol_window=cfg.sizing_vol_window,
-            entry_order_type=cfg.entry_order_type,
             execution_evidence=cfg.execution_evidence,
         )
 
@@ -235,8 +231,6 @@ def build_price_panel(
     inputs: PricePanelInputs,
     fetcher: PriceFetcher,
     *,
-    entry_ast: Node,
-    exit_ast: Node | None,
     lookback: int,
     start_ts: pd.Timestamp,
     end_ts: pd.Timestamp,
@@ -312,16 +306,6 @@ def build_price_panel(
             filing_lag_days=fundamental_fetcher.lag_days,
             effective_date_kind=date_kind,
         )
-
-    bars_by_tv = merge_referenced_options(
-        bars_by_tv,
-        market=inputs.market,
-        entry_ast=entry_ast,
-        exit_ast=exit_ast,
-        warnings=warnings,
-        interval=inputs.interval,
-        entry_order_type=inputs.entry_order_type,
-    )
 
     benchmark = _benchmark_series_from_panel(price_panel, inputs.benchmark)
     dividend_warning = _benchmark_dividend_warning(

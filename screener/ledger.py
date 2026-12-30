@@ -20,9 +20,6 @@ ExitReason = Literal[
     "settlement",
     "rank",
     "session",
-    "expiry",
-    "dte",
-    "end",
 ]
 
 

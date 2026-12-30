@@ -45,8 +45,6 @@ class Event(BaseModel):
     delivery_pct_last: float | None = None
     delivery_trend: float | None = None
     delivery_spike: float | None = None
-    call_put_oi_ratio: float | None = None
-    pcr: float | None = None
     fii_5d_net: float | None = None
     fii_trend: float | None = None
     dii_5d_net: float | None = None

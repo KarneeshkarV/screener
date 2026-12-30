@@ -8,10 +8,20 @@ import pytest
 from scripts import run_blog_momentum, verify_blog_backtests
 from scripts.blog_momentum_rules import (
     blog_momentum_columns,
-    prepare_chan_log_ma,
     prepare_blog_trend_filters,
+    prepare_chan_log_ma,
+    prepare_chan_return_rank,
+    prepare_chan_weighted_rank,
+    register_blog_momentum_rules,
 )
-from screener.strategies.spec import PrepareCtx
+from scripts.blog_monthly_rules import prepare_blog_monthly
+from screener.backtester import BacktestConfig, run_rolling_backtest
+from screener.strategies.spec import (
+    ExpressionStrategySpec,
+    PrepareCtx,
+    resolve_strategy_spec,
+)
+from tests.conftest import StubPriceFetcher
 
 
 def test_chan_full_year_return_does_not_skip_recent_month():
@@ -52,34 +62,172 @@ def test_blog_momentum_has_no_future_price_dependency():
     pd.testing.assert_frame_equal(original.loc[:300], changed.loc[:300])
 
 
-def test_chan_us_expression_exits_use_previous_completed_signal():
+def test_blog_rules_prepare_identical_exits_for_us_and_india():
     from datetime import date
     from screener.backtester.data import build_price_fetcher
 
-    bars = pd.DataFrame({"close": np.exp(np.arange(400) / 1000)})
-    ctx = PrepareCtx(
+    index = pd.bdate_range("2020-01-02", periods=320)
+    close = pd.Series(np.exp(np.arange(len(index)) / 1000), index=index)
+    bars = pd.DataFrame(
+        {
+            "open": close,
+            "high": close * 1.01,
+            "low": close * 0.99,
+            "close": close,
+            "volume": 1_000_000.0,
+        },
+        index=index,
+    )
+    us_ctx = PrepareCtx(
         market="us",
         benchmark="SPY",
         bars_by_tv={"SPY": bars},
         price_panel={"SPY": bars},
         tv_symbols=["SPY"],
-        start=date(2020, 1, 1),
-        end=date(2025, 12, 31),
+        start=date(2020, 1, 2),
+        end=date(2021, 12, 31),
         fetcher=build_price_fetcher(),
         warnings=[],
     )
-    prepared = prepare_chan_log_ma(ctx)["SPY"]
-    pd.testing.assert_series_equal(
-        prepared["chan_log_ma_7_10_exit"],
-        prepared["chan_log_ma_7_10"].shift(1),
-        check_names=False,
+    india_ctx = us_ctx.model_copy(update={"market": "india", "benchmark": "^NSEI"})
+
+    for prepare in (
+        prepare_blog_trend_filters,
+        prepare_chan_return_rank,
+        prepare_chan_weighted_rank,
+        prepare_chan_log_ma,
+        prepare_blog_monthly,
+    ):
+        pd.testing.assert_frame_equal(prepare(us_ctx)["SPY"], prepare(india_ctx)["SPY"])
+
+
+@pytest.fixture
+def registered_blog_rules():
+    from screener.strategies.spec import registry
+
+    before = set(registry.names())
+    register_blog_momentum_rules()
+    added = set(registry.names()) - before
+    try:
+        yield
+    finally:
+        for name in added:
+            registry.remove(name)
+
+
+def test_us_daily_blog_rule_exits_at_next_session_open(registered_blog_rules):
+    spec = resolve_strategy_spec("unger_donchian5")
+    assert isinstance(spec, ExpressionStrategySpec)
+
+    index = pd.bdate_range("2022-01-03", periods=280)
+    close = 100.0 + np.arange(len(index), dtype=float)
+    open_ = close.copy()
+    # Stay in an uptrend through bar 265, then break below the 5-day low on bar 266.
+    close[266:] = 300.0
+    open_[267] = 294.5
+    close[267] = 301.0
+    bars = pd.DataFrame(
+        {
+            "open": open_,
+            "high": np.maximum(open_, close) + 0.1,
+            "low": np.minimum(open_, close) - 0.1,
+            "close": close,
+            "volume": np.full(len(index), 1_000_000.0),
+        },
+        index=index,
     )
-    india = prepare_chan_log_ma(ctx.model_copy(update={"market": "india"}))["SPY"]
-    pd.testing.assert_series_equal(
-        india["chan_log_ma_7_10_exit"],
-        india["chan_log_ma_7_10"],
-        check_names=False,
+    cfg = BacktestConfig(
+        market="us",
+        as_of=index[260].date(),
+        benchmark="SPY",
+        tickers=("AAA",),
+        strategy_name="unger_donchian5",
+        entry_expr=spec.entry,
+        exit_expr=spec.exit,
+        hold=100,
+        top=1,
+        initial_capital=100_000.0,
+        stop_loss=None,
+        take_profit=None,
+        trailing_stop=None,
+        slippage_bps=0.0,
+        commission_bps=0.0,
+        cost_model="flat",
+        min_price=None,
+        min_avg_dollar_volume=None,
     )
+    result = run_rolling_backtest(
+        cfg,
+        StubPriceFetcher({"AAA": bars, "SPY": bars}),
+        start_date=index[260].date(),
+        end_date=index[275].date(),
+    )
+    assert len(result.trades) == 1
+    trade = result.trades[0]
+    assert trade.exit_reason == "exit_expr"
+    assert trade.exit_date == index[267].date()
+    assert trade.exit_price == pytest.approx(294.5)
+
+
+def test_us_monthly_blog_rule_exits_at_next_session_open(registered_blog_rules):
+    spec = resolve_strategy_spec("alvarez_monthly_sma10")
+    assert isinstance(spec, ExpressionStrategySpec)
+
+    index = pd.bdate_range("2021-01-04", periods=450)
+    close = np.linspace(100.0, 300.0, len(index))
+    ends = pd.Series(index, index=index).groupby(index.to_period("M")).last()
+    month_ends = pd.DatetimeIndex(ends.values)
+    # Past the 350-bar lookback, enter on month_ends[17] and trigger exit on month_ends[18].
+    entry_signal_day = month_ends[17]
+    signal_day = month_ends[18]
+    signal_pos = index.get_loc(signal_day)
+    assert isinstance(signal_pos, int)
+    next_open_day = index[signal_pos + 1]
+    close[signal_pos:] = 80.0
+    open_ = close.copy()
+    open_[signal_pos + 1] = 77.25
+    close[signal_pos + 1] = 82.0
+    bars = pd.DataFrame(
+        {
+            "open": open_,
+            "high": np.maximum(open_, close) + 0.5,
+            "low": np.minimum(open_, close) - 0.5,
+            "close": close,
+            "volume": np.full(len(index), 1_000_000.0),
+        },
+        index=index,
+    )
+    cfg = BacktestConfig(
+        market="us",
+        as_of=entry_signal_day.date(),
+        benchmark="SPY",
+        tickers=("AAA",),
+        strategy_name="alvarez_monthly_sma10",
+        entry_expr=spec.entry,
+        exit_expr=spec.exit,
+        hold=100,
+        top=1,
+        initial_capital=100_000.0,
+        stop_loss=None,
+        take_profit=None,
+        trailing_stop=None,
+        slippage_bps=0.0,
+        commission_bps=0.0,
+        cost_model="flat",
+        min_price=None,
+        min_avg_dollar_volume=None,
+    )
+    result = run_rolling_backtest(
+        cfg,
+        StubPriceFetcher({"AAA": bars, "SPY": bars}),
+        start_date=entry_signal_day.date(),
+        end_date=index[signal_pos + 5].date(),
+    )
+    assert len(result.trades) == 1
+    trade = result.trades[0]
+    assert trade.exit_reason == "exit_expr"
+    assert trade.exit_date == next_open_day.date()
+    assert trade.exit_price == pytest.approx(77.25)
 
 
 def test_frozen_blog_bars_replay_without_provider(tmp_path):

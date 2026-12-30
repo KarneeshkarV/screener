@@ -21,6 +21,7 @@ uv run screener universes sync sensex
 Run this daily or weekly from cron/CI. It writes a complete snapshot only when
 membership changes, so the resulting CSV becomes point-in-time history without
 manual addition/removal maintenance.
+`screener cache clean` keeps membership history files in the `universes` cache directory and only prunes re-downloadable `.v2.txt` and `.json` cache entries.
 
 A standalone timestamped market-data loader validates daily membership and historical data availability without importing strategy code.
 See [Timestamped PIT market data contract](pit-market-data.md).

@@ -42,7 +42,7 @@ uv run screener research-report -m us --years 1 --strategy rs_breakout --top 10
 - US SEC filings: list recent filings (10-K/10-Q/8-K) and read a filed 10-K/10-Q by section via FMP (`filings` command / `screener/filings.py`); needs `FMP_API_KEY`.
 - India EPS surprise for PEAD backtests comes from FMP's historical earnings calendar (needs `FMP_API_KEY`): real NSE announcement dates are preferred and enriched with FMP surprise; quarters NSE lacks fall back to FMP's own point-in-time dates. The default India earnings path (NSE + openscreener with filing-lag floor) is unchanged.
 - Use screener.in / openscreener for Indian fundamentals and promoter/shareholding context.
-- Use NSE cash/F&O bhavcopy and option-chain helpers for India delivery, operator intent, and unusual-volume overlays.
+- Use NSE cash/F&O bhavcopy helpers for India delivery, operator intent, and unusual-volume overlays.
 - When giving current stock advice, verify the latest available data timestamp and state it. Do not invent fundamentals, analyst targets, earnings dates, or promoter changes.
 - Treat stale, missing, or conflicting data as an analysis finding, not a reason to fill gaps from memory.
 
@@ -75,7 +75,6 @@ Use these modules instead of recreating logic:
 - Operator scan: `screener/screener/operator/`.
 - Optimization: `screener/screener/backtester/optimization/`.
 - Earnings-event backtests: `screener/screener/earnings_backtest/` (`earnings_dates.py` for providers/surprise, `pead.py` for PEAD simulation, `cli.py` for `earnings-backtest` / `earnings-pead`).
-- Options data layer: `screener/screener/options/` (NSE/CBOE/yfinance chains, panels, greeks, PCR/IV/max-pain, point-in-time backtest fields) plus options screen criteria (`unusual_options`, `bullish_oi_buildup`, `high_iv_rank`, `low_iv_rank`, `cheap_earnings_vol`); see `screener/docs/options.md`.
 - Conviction card: `screener/screener/conviction.py` and `screener/screener/commands/conviction.py` (composite pillar score, PIT-aware pillar skipping).
 - Seasonality: `screener/screener/seasonality.py`; index-inclusion event study: `screener/screener/index_inclusion.py`; US institutional (13F): `screener/screener/institutional.py`.
 - US SEC filings reader: `screener/screener/filings.py` and `screener/screener/commands/filings.py` (FMP filings index + 10-K/10-Q section JSON, needs `FMP_API_KEY`).

@@ -110,21 +110,20 @@ Four symbol spellings coexist and are not interchangeable.
 These words currently mean more than one thing.
 Prefer the qualified name in new code.
 
-**panel** means four things.
+**panel** means three things.
 1. `price_panel`: a dict of yfinance symbol to OHLCV frame.
 2. `PanelBars`: column-per-ticker wide frames sharing one index, used by the expression evaluator.
 3. An on-disk accumulating snapshot parquet.
-4. An options chain panel.
 
 **run** means two things.
 A backtest execution, and a persisted screen result row addressed by `run_id` and replayable via `--from-run`.
 
 **trade** has one neutral lifecycle base in `screener.ledger.Trade`.
-`EquityLedgerTrade`, `ResearchTrade`, `ExecutedEventTrade`, and `OptionPositionTrade` extend it with their accounting, research, event, and multi-leg fields.
+`EquityLedgerTrade`, `ResearchTrade`, and `ExecutedEventTrade` extend it with their accounting, research, and event fields.
 The extensions keep their distinct persisted schemas and return units.
 
 **ExitReason** is one neutral literal set in `screener.ledger`.
-It preserves every existing equity and options serialized value.
+It preserves every existing equity serialized value.
 `rank` marks a rolling-engine position closed because it left the top `rank_universe_size` of the prior completed bar's candidate ranking (`--rank-exit`).
 
 **tearsheet** means two things with zero shared code.
@@ -138,7 +137,7 @@ Callable specs, expression specs, and earnings scorers.
 The first two have stopped being a collision inside the screen/backtest path: an expression spec is the one definition that drives the screen, the rolling backtest and the optimizer.
 Four callable specs remain, whose trade generation is not a per-bar boolean, and the screen rejects them by kind with a clear message.
 
-**screen** means the `screen` command, the standalone feature commands that are not that command, an operator labeller, and an options criterion.
+**screen** means the `screen` command, the standalone feature commands that are not that command, and an operator labeller.
 
 **slot_capital** means three things, and only one of them is the live slot budget.
 1. `Portfolio.current_slot_capital()`: the ceiling the *next* entry is offered. This is the live one.

@@ -234,6 +234,9 @@ def test_past_as_of_skips_latest_only_fundamentals_and_pledge(monkeypatch):
     ]
 
     monkeypatch.setattr(
+        conviction_mod, "_load_delivery", lambda symbol, as_of: (None, None)
+    )
+    monkeypatch.setattr(
         conviction_mod._OPENSCREENER_SHAREHOLDING_PROVIDER,
         "fetch",
         lambda *args, **kwargs: full_history,

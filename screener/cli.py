@@ -152,11 +152,6 @@ _LAZY_COMMANDS: dict[str, tuple[str, str, str]] = {
         "cache_group",
         "Inspect and prune the screener's on-disk caches.",
     ),
-    "options": (
-        "screener.options.cli",
-        "options",
-        "Build, snapshot, and inspect normalized options data.",
-    ),
 }
 
 
