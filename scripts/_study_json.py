@@ -1,5 +1,3 @@
-"""JSON conversion for standalone study reports."""
-
 import math
 from datetime import date
 from typing import Any
