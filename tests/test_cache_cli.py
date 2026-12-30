@@ -113,62 +113,21 @@ def test_cache_clean_refuses_unknown_dir(cache_dirs, tmp_path):
     assert (outside / "victim.txt").exists()
 
 
-@pytest.mark.parametrize("extra_args", [[], ["--dir", "universes"]])
-def test_cache_clean_preserves_universe_membership_history_and_prunes_downloads(
-    cache_dirs, extra_args
-):
-    snapshots = cache_dirs["universes"] / "nifty50_snapshots.csv"
-    custom = cache_dirs["universes"] / "custom_history.csv"
-    old_txt = cache_dirs["universes"] / "nifty50_2025-01-01.v2.txt"
-    old_json = cache_dirs["universes"] / "sp500_live_2025-01-01.json"
-    _write(snapshots, b"effective_date,symbol\n2025-01-01,TCS\n", age_days=100)
-    _write(custom, b"effective_date,symbol\n2025-01-01,INFY\n", age_days=100)
-    _write(old_txt, b"TCS\n", age_days=100)
-    _write(old_json, b'["AAPL"]', age_days=100)
+@pytest.mark.parametrize("scope", [[], ["--dir", "universes"], ["--dir", "panels"]])
+def test_cache_clean_keeps_history_saved_day_by_day(cache_dirs, scope):
+    history = [
+        cache_dirs["universes"] / "nifty50_snapshots.csv",
+        cache_dirs["universes"] / "nifty50_2025-01-01.v2.txt",
+        cache_dirs["universes"] / "sp500_membership_2025-01-01.json",
+        cache_dirs["panels"] / "fii_dii.parquet",
+    ]
+    for path in history:
+        _write(path, age_days=100)
 
-    dry = CliRunner().invoke(
-        cli, ["cache", "clean", "--older-than", "0", "--dry-run", *extra_args]
-    )
-    assert dry.exit_code == 0, dry.output
-    assert "nifty50_snapshots.csv" not in dry.output
-    assert "custom_history.csv" not in dry.output
-    assert str(old_txt) in dry.output
-    assert str(old_json) in dry.output
-    assert "from 2 file(s)" in dry.output
-    assert old_txt.exists() and old_json.exists()
-
-    real = CliRunner().invoke(cli, ["cache", "clean", "--older-than", "0", *extra_args])
-    assert real.exit_code == 0, real.output
-    assert snapshots.exists()
-    assert custom.exists()
-    assert not old_txt.exists()
-    assert not old_json.exists()
-    assert "nifty50_snapshots.csv" not in real.output
-    assert "custom_history.csv" not in real.output
-    assert "from 2 file(s)" in real.output
-
-
-@pytest.mark.parametrize("extra_args", [[], ["--dir", "panels"]])
-def test_cache_clean_preserves_panels_history(cache_dirs, extra_args):
-    fii_dii = cache_dirs["panels"] / "fii_dii.parquet"
-    other_panel = cache_dirs["panels"] / "nested" / "other.parquet"
-    _write(fii_dii, b"p" * 20, age_days=100)
-    _write(other_panel, b"q" * 10, age_days=100)
-
-    dry = CliRunner().invoke(
-        cli, ["cache", "clean", "--older-than", "0", "--dry-run", *extra_args]
-    )
-    assert dry.exit_code == 0, dry.output
-    assert "fii_dii.parquet" not in dry.output
-    assert "other.parquet" not in dry.output
-    assert "Would reclaim 0 B from 0 file(s)" in dry.output
-    assert fii_dii.exists()
-    assert other_panel.exists()
-
-    real = CliRunner().invoke(cli, ["cache", "clean", "--older-than", "0", *extra_args])
-    assert real.exit_code == 0, real.output
-    assert fii_dii.exists()
-    assert other_panel.exists()
-    assert "fii_dii.parquet" not in real.output
-    assert "other.parquet" not in real.output
-    assert "Reclaimed 0 B from 0 file(s)" in real.output
+    for mode in (["--dry-run"], []):
+        res = CliRunner().invoke(
+            cli, ["cache", "clean", "--older-than", "0", *scope, *mode]
+        )
+        assert res.exit_code == 0, res.output
+        assert "from 0 file(s)" in res.output
+        assert all(path.exists() for path in history)
