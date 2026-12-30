@@ -451,6 +451,7 @@ def discover_plugins() -> None:
         rsi_reversion,
         sharpe_momentum,
         shooting_star,
+        stage2stocks,
         supertrend,
         supertrend_flip,
         supertrend_rsi,
