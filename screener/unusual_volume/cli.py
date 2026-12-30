@@ -131,13 +131,6 @@ def _resolve_universe(
     help="Skip JSON/MD writes (rich-table only).",
 )
 @click.option(
-    "--option-chain",
-    is_flag=True,
-    default=False,
-    help="(India) attach live NSE option-chain PCR / call-put OI ratio and "
-    "accumulate a daily snapshot panel.",
-)
-@click.option(
     "--fii-dii",
     is_flag=True,
     default=False,
@@ -193,7 +186,6 @@ def unusual_volume(
     min_market_cap: float | None,
     include_fno_ban: bool,
     deep_india: bool,
-    option_chain: bool,
     fii_dii: bool,
     pledge: bool,
     json_path: str | None,
@@ -214,7 +206,6 @@ def unusual_volume(
         for enabled, enrichment in (
             (deep_india, Enrichment.DEEP_INDIA),
             (buildup_enabled, Enrichment.BUILDUP),
-            (option_chain, Enrichment.OPTION_CHAIN),
             (fii_dii, Enrichment.FII_DII),
             (pledge, Enrichment.PLEDGE),
         )

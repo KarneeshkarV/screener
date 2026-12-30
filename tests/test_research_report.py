@@ -1694,8 +1694,7 @@ def test_reject_duplicated_fold_equity(monkeypatch):
         )
 
 
-def test_walk_forward_selects_finite_runner_up(tmp_path, monkeypatch):
-    monkeypatch.setenv("SCREENER_OPTIMIZER_TRIALS_DB", str(tmp_path / "trials.db"))
+def test_walk_forward_selects_finite_runner_up():
     bars = make_bars(n=60, seed=2, drift=0.1)
     summary = walk_forward_optimize(
         _config(tickers=("AAA",), min_price=None, min_avg_dollar_volume=None),

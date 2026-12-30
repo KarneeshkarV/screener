@@ -55,7 +55,6 @@ def get_primed_session() -> requests.Session:
         session = _new_session()
         _tls.session = session
         _tls.primed = False
-        _tls.primed_pages = {}
     if not getattr(_tls, "primed", False):
         resp = call_with_resilience(
             "nse",
@@ -70,22 +69,7 @@ def get_primed_session() -> requests.Session:
 def _reprime() -> requests.Session:
     _tls.session = None
     _tls.primed = False
-    _tls.primed_pages = {}
     return get_primed_session()
-
-
-def _prime_page(session: requests.Session, page_url: str) -> None:
-    primed_pages: dict[int, set[str]] = getattr(_tls, "primed_pages", None) or {}
-    session_id = id(session)
-    if page_url in primed_pages.get(session_id, set()):
-        return
-    try:
-        resp = session.get(page_url, timeout=10)
-        if resp.status_code < 400:
-            primed_pages.setdefault(session_id, set()).add(page_url)
-            _tls.primed_pages = primed_pages
-    except Exception:
-        LOG.debug("NSE page priming failed for %s; will retry on next call", page_url)
 
 
 def fetch_nse_json(
@@ -93,13 +77,9 @@ def fetch_nse_json(
     operation: str,
     *,
     timeout: float = 10.0,
-    extra_prime_page: str | None = None,
 ) -> Any | None:
 
     def _do(session: requests.Session) -> Any | None:
-        if extra_prime_page is not None:
-            _prime_page(session, extra_prime_page)
-
         def _request() -> Any | None:
             resp = session.get(url, timeout=timeout)
             if resp.status_code in (401, 403):
@@ -123,11 +103,10 @@ def nse_cached_json(
     *,
     refresh: bool = False,
     ttl_seconds: float | None = 900.0,
-    extra_prime_page: str | None = None,
 ) -> Any | None:
 
     def _fetch() -> Any:
-        value = fetch_nse_json(url, operation, extra_prime_page=extra_prime_page)
+        value = fetch_nse_json(url, operation)
         if value is None:
             raise _NseFetchFailed
         return value
@@ -292,8 +271,6 @@ _MONTHS = [
 _LEGACY_COLUMN_MAP = {
     "SYMBOL": "TckrSymb",
     "EXPIRY_DT": "XpryDt",
-    "STRIKE_PR": "StrkPric",
-    "OPTION_TYP": "OptnTp",
     "OPEN": "OpnPric",
     "HIGH": "HghPric",
     "LOW": "LwPric",
@@ -305,8 +282,6 @@ _LEGACY_COLUMN_MAP = {
     "TIMESTAMP": "TradDt",
 }
 _LEGACY_INSTRUMENT_MAP = {
-    "OPTSTK": "STO",
-    "OPTIDX": "IDO",
     "FUTSTK": "STF",
     "FUTIDX": "IDF",
 }

@@ -16,7 +16,6 @@ from screener.backtester.pine import collect_names
 from screener.backtester.price_frames import OHLCV_COLUMNS, empty_ohlcv_frame
 from screener.backtester.price_panel import PricePanelInputs, price_fetch_start
 from screener.backtester.signal_panel import SignalPanelInputs, parse_signal_program
-from screener.options.backtest import referenced_options_fields
 
 _PRICES = ("open", "high", "low", "close")
 _PRICE_FIELDS = {
@@ -116,10 +115,9 @@ def freeze_daily_prices(
         cfg.fundamentals_provider
         or cfg.earnings_blackout_days is not None
         or cfg.sector_neutral
-        or referenced_options_fields(program.entry_ast, program.exit_ast)
     ):
         raise ValueError(
-            "The audit supports price-driven strategies only. Dated fundamentals, earnings, sectors and options require separate inputs."
+            "The audit supports price-driven strategies only. Dated fundamentals, earnings and sectors require separate inputs."
         )
     tickers, notes = _resolve_universe(cfg)
     warnings.extend(notes)

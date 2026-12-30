@@ -240,7 +240,6 @@ def append_panel_snapshot(
     rows: pd.DataFrame,
     *,
     dedupe_keys: list[str],
-    transform: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
 ) -> pd.DataFrame:
     path = panel_path(name)
     with _file_lock(path):
@@ -255,8 +254,6 @@ def append_panel_snapshot(
         )
         merged = merged.drop_duplicates(subset=dedupe_keys, keep="last")
         merged = merged.sort_values(dedupe_keys).reset_index(drop=True)
-        if transform is not None:
-            merged = transform(merged)
         write_frame(path, merged)
     return merged
 

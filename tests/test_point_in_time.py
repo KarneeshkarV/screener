@@ -15,7 +15,6 @@ from screener.backtester.models import BacktestConfig
 from screener.backtester.rolling import backtest_rolling
 from screener.backtester.rolling_simulation import run_rolling_backtest
 from tests.backtest_helpers import rolling_request
-from tests.conftest import StubPriceFetcher, make_bars
 
 _SP500_HTML = """
 <html><body>
@@ -208,14 +207,21 @@ def test_point_in_time_rejects_explicit_ticker_universe():
     assert "--tickers supplies one fixed list" in result.output
 
 
-def test_default_point_in_time_does_not_reject_ticker_universe():
-    bars = make_bars(start="2023-01-02", n=320)
+def test_default_point_in_time_does_not_reject_ticker_universe(
+    monkeypatch, stub_fetcher_factory
+):
+    from screener.backtester import workflow as workflow_mod
+
+    bars = _trend_bars()
+    monkeypatch.setattr(
+        workflow_mod,
+        "build_backtest_fetcher",
+        lambda *args, **kwargs: stub_fetcher_factory({"AAA": bars, "SPY": bars}),
+    )
     runner = CliRunner()
     result = runner.invoke(
         backtest_rolling,
-        ["--tickers", "AAA", "--entry", "close > sma(close, 3)"]
-        + ["--start", "2024-01-02", "--end", "2024-03-01"],
-        obj=StubPriceFetcher({"AAA": bars, "SPY": bars}),
+        ["--tickers", "AAA", "--entry", "close > sma(close, 3)"],
     )
     assert result.exit_code == 0, result.output
     assert "--point-in-time is unavailable" not in result.output

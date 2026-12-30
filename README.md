@@ -64,7 +64,7 @@ Other workflows need their extra:
 | Extra | Installs | Needed for |
 |---|---|---|
 | `report` | nothing (kept for compatibility) | HTML reports render with a vendored ECharts bundle and need only the core install |
-| `prices` | yfinance, openscreener | every backtest, `garp`, `conviction`, `options` |
+| `prices` | yfinance, openscreener | every backtest, `garp`, `conviction` |
 | `india` | jugaad-data | `unusual-volume`, `operator-scan` |
 | `usage` | libsql-client | Turso history mirror and feature-usage tracking |
 | `all` | all of the above | the pre-split behaviour |
@@ -101,7 +101,7 @@ Features:
 
 - Markets: `us`, `india`.
 - Composable `-c` criteria: `ema`, `breakout`, `ema_breakout`, `value`, `quality`, `cheap_quality`, `undervalued`, `dividend`, `momentum_value`, `intraday_momentum`, `intraday_breakout`, `near_52_high` (repeat `-c` to combine).
-- Full workflows are their own top-level commands, not `-c` criteria: `garp`, `mark-minervini`, `rs-breakout`, `promoter-buys`, `unusual-volume`, `vol-breakout-live`, `obv-trend-live`, and `options signals -c <unusual_options|bullish_oi_buildup|high_iv_rank|low_iv_rank|cheap_earnings_vol>`.
+- Full workflows are their own top-level commands, not `-c` criteria: `garp`, `mark-minervini`, `rs-breakout`, `promoter-buys`, `unusual-volume`, `vol-breakout-live`, and `obv-trend-live`.
 - Local `setup_score` ranking by default — each criterion has its own philosophy score (trend for `ema`, cheapness for `value`, yield quality for `dividend`, etc.); combined `-c` criteria average their scores.
 - Optional CSV output with `--csv`.
 - Optional fundamentals with `--detail`.
@@ -251,22 +251,6 @@ just operator-scan --only-actions
 ```
 
 Action labels include Long Build-up, Short Covering, Short Build-up, Long Unwinding, and High_Momentum_Watch.
-
-### `options`
-
-Build and accumulate free US/India option-chain data, inspect PCR/IV/max-pain
-signals, screen panel-backed criteria, and use point-in-time options fields in
-backtests.
-
-```bash
-uv run screener options build-panel -m india --start 2026-07-01
-uv run screener options snapshot -m us --tickers AAPL,NVDA,SPY
-uv run screener options show -m us --symbol AAPL
-uv run screener screen -m us -c high_iv_rank -n 20
-```
-
-See [docs/options.md](docs/options.md) for sources, freshness/coverage limits,
-panel schemas, criteria, and no-lookahead behavior.
 
 ## Backtesting
 
@@ -472,7 +456,7 @@ Use observed sessions for weekday endpoints, including near holidays.
 Missing prices, split transitions and dated sell restrictions on sampled symbols can prevent replay.
 Zero-volume stock bars require frozen holdings.
 The audit supports price-driven strategies only.
-It cannot resample external signals, fundamentals, earnings, sectors or options.
+It cannot resample external signals, fundamentals, earnings or sectors.
 
 The JSON and HTML explain skipped estimates.
 If one path fails, the audit stops and withholds the estimates for the whole sample.
@@ -781,7 +765,7 @@ just help-<command>          # per-command help: screen, backtest, backtest-roll
                              # cache, conviction, earnings-backtest,
                              # earnings-pead, factor-tearsheet, filings, garp, history,
                              # history-backup, index-inclusion, institutional,
-                             # operator-scan, optimize, options, pine, promoter-buys,
+                             # operator-scan, optimize, pine, promoter-buys,
                              # research-report, rs-breakout, seasonality,
                              # unusual-volume
 just screen ...
@@ -800,7 +784,6 @@ just history ...
 just history-backup ...
 just index-inclusion ...
 just institutional ...
-just options ...
 just pine ...
 just pine-us ...
 just pine-india ...

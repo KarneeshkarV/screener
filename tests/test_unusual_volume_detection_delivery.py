@@ -121,8 +121,6 @@ def _event_for_output(
         delivery_pct_last=60.0,
         delivery_trend=1.5,
         delivery_spike=2.0,
-        call_put_oi_ratio=0.5,
-        pcr=2.0,
         fii_5d_net=fii_5d_net,
         fii_trend=fii_trend,
         dii_5d_net=dii_5d_net,

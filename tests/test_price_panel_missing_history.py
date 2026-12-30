@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import pandas as pd
 
-from screener.backtester.pine import parse
 from screener.backtester.price_panel import (
     PricePanelInputs,
     _warn_missing_price_history,
@@ -55,8 +54,6 @@ def test_build_price_panel_records_empty_provider_history_without_live_fetch() -
     panel = build_price_panel(
         inputs,
         fetcher,
-        entry_ast=parse("close > 0"),
-        exit_ast=None,
         lookback=2,
         start_ts=pd.Timestamp("2024-01-03"),
         end_ts=pd.Timestamp("2024-01-12"),
@@ -107,8 +104,6 @@ def test_build_price_panel_forwards_fetcher_effective_date_kind() -> None:
     panel = build_price_panel(
         inputs,
         StubPriceFetcher({"AAA": aaa, "SPY": aaa}),
-        entry_ast=parse("close > 0"),
-        exit_ast=None,
         lookback=2,
         start_ts=pd.Timestamp("2024-01-03"),
         end_ts=pd.Timestamp("2024-01-12"),
@@ -161,8 +156,6 @@ def test_build_price_panel_emits_restated_vintage_warning_for_fmp_filing_timesta
     build_price_panel(
         inputs,
         StubPriceFetcher({"AAA": aaa, "SPY": aaa}),
-        entry_ast=parse("close > 0"),
-        exit_ast=None,
         lookback=2,
         start_ts=pd.Timestamp("2024-01-03"),
         end_ts=pd.Timestamp("2024-01-12"),

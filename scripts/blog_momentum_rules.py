@@ -40,8 +40,6 @@ def prepare_blog_trend_filters(ctx: PrepareCtx) -> dict[str, pd.DataFrame]:
         sma200 = close.rolling(200).mean()
         frame["unger_donchian5"] = close - frame["high"].rolling(5).max().shift(1)
         frame["unger_donchian5_exit"] = close - frame["low"].rolling(5).min().shift(1)
-        if ctx.market == "us":
-            frame["unger_donchian5_exit"] = frame["unger_donchian5_exit"].shift(1)
         frame["unger_close_sma200"] = close - sma200
         frame["unger_sma50_200"] = close.rolling(50).mean() - sma200
         frame["unger_sma200_slope50"] = sma200 - sma200.shift(50)
@@ -52,18 +50,8 @@ def prepare_blog_trend_filters(ctx: PrepareCtx) -> dict[str, pd.DataFrame]:
             frame[f"alvarez_ma200_confirm{count}"] = (
                 above.rolling(count).sum().eq(count).astype(float)
             )
-            exit_signal = below.rolling(count).sum().eq(count).astype(float)
             frame[f"alvarez_ma200_confirm{count}_exit"] = (
-                exit_signal.shift(1) if ctx.market == "us" else exit_signal
-            )
-        for column in (
-            "unger_close_sma200",
-            "unger_sma50_200",
-            "unger_sma200_slope50",
-            "robotwealth_close_sma100",
-        ):
-            frame[f"{column}_exit"] = (
-                frame[column].shift(1) if ctx.market == "us" else frame[column]
+                below.rolling(count).sum().eq(count).astype(float)
             )
         out[ticker] = frame
     return out
@@ -82,23 +70,14 @@ def _prepare_chan_rank(ctx: PrepareCtx, column: str) -> dict[str, pd.DataFrame]:
     for ticker, bars in ctx.bars_by_tv.items():
         frame = blog_momentum_columns(bars)
         frame["rank_score"] = frame[column]
-        frame[f"{column}_exit"] = (
-            frame[column].shift(1) if ctx.market == "us" else frame[column]
-        )
         out[ticker] = frame
     return out
 
 
 def prepare_chan_log_ma(ctx: PrepareCtx) -> dict[str, pd.DataFrame]:
-    out = {}
-    for ticker, bars in ctx.bars_by_tv.items():
-        frame = blog_momentum_columns(bars)
-        for column in ("chan_log_ma_7_10", "chan_log_ma_50_200"):
-            frame[f"{column}_exit"] = (
-                frame[column].shift(1) if ctx.market == "us" else frame[column]
-            )
-        out[ticker] = frame
-    return out
+    return {
+        ticker: blog_momentum_columns(bars) for ticker, bars in ctx.bars_by_tv.items()
+    }
 
 
 def chan_daily_lookback() -> int:
@@ -156,9 +135,9 @@ def register_blog_momentum_rules() -> None:
             entry=f"crossover({name}, 0)"
             if name == "robotwealth_close_sma100"
             else f"{name} > 0",
-            exit=f"crossunder({name}_exit, 0)"
+            exit=f"crossunder({name}, 0)"
             if name == "robotwealth_close_sma100"
-            else f"{name}_exit < 0",
+            else f"{name} < 0",
             prepare_bars=prepare_blog_trend_filters,
             required_lookback=chan_daily_lookback,
             profile=DEFAULT_STRATEGY_PROFILE,
@@ -170,7 +149,7 @@ def register_blog_momentum_rules() -> None:
         register_expression_strategy(
             name,
             entry=f"{column} > 0",
-            exit=f"{column}_exit <= 0",
+            exit=f"{column} <= 0",
             prepare_bars=prepare,
             required_lookback=chan_daily_lookback,
             profile=DEFAULT_STRATEGY_PROFILE,
@@ -179,7 +158,7 @@ def register_blog_momentum_rules() -> None:
         register_expression_strategy(
             name,
             entry=f"crossover({name}, 0)",
-            exit=f"crossunder({name}_exit, 0)",
+            exit=f"crossunder({name}, 0)",
             prepare_bars=prepare_chan_log_ma,
             required_lookback=chan_daily_lookback,
             profile=DEFAULT_STRATEGY_PROFILE,

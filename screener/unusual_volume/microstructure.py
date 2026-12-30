@@ -5,16 +5,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
 
-import pandas as pd
 import requests
 
 from screener.pledge import EVENT_FIELDS as PLEDGE_EVENT_FIELDS
 from screener.unusual_volume.detector import Event
 from screener.unusual_volume.enrichment import Enrichment, EnrichmentDiagnostic
 from screener.unusual_volume.fii_dii import EVENT_FIELDS as FII_DII_EVENT_FIELDS
-from screener.unusual_volume.option_chain import (
-    EVENT_FIELDS as OPTION_CHAIN_EVENT_FIELDS,
-)
 
 _OVERLAY_ERRORS = (
     requests.RequestException,
@@ -26,7 +22,6 @@ _OVERLAY_ERRORS = (
 )
 
 _EVENT_FIELDS: dict[Enrichment, tuple[str, ...]] = {
-    Enrichment.OPTION_CHAIN: OPTION_CHAIN_EVENT_FIELDS,
     Enrichment.FII_DII: FII_DII_EVENT_FIELDS,
     Enrichment.PLEDGE: PLEDGE_EVENT_FIELDS,
 }
@@ -36,38 +31,6 @@ _EVENT_FIELDS: dict[Enrichment, tuple[str, ...]] = {
 class _StageOutcome:
     diagnostic: EnrichmentDiagnostic
     events: list[Event]
-
-
-def _option_chain_stage(
-    events: list[Event], snapshot_date: date, refresh: bool
-) -> _StageOutcome:
-    from screener.cache import append_panel_snapshot
-    from screener.unusual_volume.option_chain import overlay_option_chain
-
-    metrics = overlay_option_chain(events, refresh=refresh)
-    if metrics:
-        rows = pd.DataFrame(
-            [
-                {
-                    "as_of": snapshot_date,
-                    "SYMBOL": symbol,
-                    "ce_oi": values.get("ce_oi"),
-                    "pe_oi": values.get("pe_oi"),
-                    "call_put_oi_ratio": values.get("call_put_oi_ratio"),
-                    "pcr": values.get("pcr"),
-                }
-                for symbol, values in metrics.items()
-            ]
-        )
-        append_panel_snapshot("option_chain", rows, dedupe_keys=["as_of", "SYMBOL"])
-    return _StageOutcome(
-        diagnostic=EnrichmentDiagnostic(
-            enrichment=Enrichment.OPTION_CHAIN,
-            status="applied",
-            message=f"Option-chain overlay: {len(metrics)} symbol(s).",
-        ),
-        events=events,
-    )
 
 
 def _fii_dii_stage(
@@ -110,7 +73,6 @@ def _pledge_stage(
 
 
 _STAGES: dict[Enrichment, Callable[[list[Event], date, bool], _StageOutcome]] = {
-    Enrichment.OPTION_CHAIN: _option_chain_stage,
     Enrichment.FII_DII: _fii_dii_stage,
     Enrichment.PLEDGE: _pledge_stage,
 }
@@ -126,7 +88,6 @@ def _run_stage(
         return _STAGES[enrichment](events, snapshot_date, refresh)
     except _OVERLAY_ERRORS as exc:
         labels = {
-            Enrichment.OPTION_CHAIN: "Option-chain overlay",
             Enrichment.FII_DII: "FII/DII overlay",
             Enrichment.PLEDGE: "Pledge overlay",
         }
@@ -163,7 +124,6 @@ def run_microstructure_enrichments(
     ordered = [
         enrichment
         for enrichment in (
-            Enrichment.OPTION_CHAIN,
             Enrichment.FII_DII,
             Enrichment.PLEDGE,
         )

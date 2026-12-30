@@ -527,17 +527,9 @@ def _join_microstructure_panels(prepared: dict[str, pd.DataFrame]) -> None:
     from screener.cache import panel_path, read_frame
     from screener.unusual_volume.fii_dii import fii_dii_metric_series
 
-    oc = read_frame(panel_path("option_chain"))
     fd = read_frame(panel_path("fii_dii"))
-    oc_by_sym: dict[str, pd.DataFrame] = {}
-    if oc is not None and not oc.empty:
-        oc = oc.copy()
-        oc["as_of"] = pd.to_datetime(oc["as_of"], errors="coerce").dt.normalize()
-        for sym, grp in oc.groupby(oc["SYMBOL"].astype(str).str.upper()):
-            oc_by_sym[sym] = grp.set_index("as_of").sort_index()
     if fd is not None and not fd.empty:
-        fd = fd.copy()
-        fd = fii_dii_metric_series(fd)
+        fd = fii_dii_metric_series(fd.copy())
     for symbol, frame in prepared.items():
         if frame is None or frame.empty:
             continue
@@ -548,19 +540,6 @@ def _join_microstructure_panels(prepared: dict[str, pd.DataFrame]) -> None:
         if target_index.tz is not None:
             target_index = target_index.tz_localize(None)
         target_index = target_index.normalize()
-        g = oc_by_sym.get(sym)
-        for col in ("call_put_oi_ratio", "pcr"):
-            if g is not None and col in g.columns:
-                joined = g[col].reindex(target_index).shift(1)
-                frame[col] = pd.Series(joined.to_numpy(dtype=float), index=frame.index)
-                if g[col].notna().any() and frame[col].notna().sum() == 0:
-                    logger.debug(
-                        "option-chain panel for %s joined zero non-NaN %s rows",
-                        sym,
-                        col,
-                    )
-            else:
-                frame[col] = np.nan
         for col in ("fii_5d_net", "dii_5d_net", "fii_trend"):
             if fd is not None and not fd.empty and col in fd.columns:
                 joined = fd[col].reindex(target_index).shift(1)

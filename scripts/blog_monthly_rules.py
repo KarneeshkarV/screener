@@ -98,8 +98,4 @@ def prepare_blog_monthly(ctx: PrepareCtx) -> dict[str, pd.DataFrame]:
         frame["alvarez_three_factor_score"] = -composite[symbol].reindex(frame.index)
         for name in scores:
             frame[f"{name}_score"] = scores[name][symbol]
-        if ctx.market == "us":
-            for column in list(frame.columns):
-                if column.endswith("_exit"):
-                    frame[column] = frame[column].shift(1)
     return result

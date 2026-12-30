@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import pwd
 import re
 import shutil
 import subprocess
@@ -435,7 +437,11 @@ assert.equal(elements.count.textContent, '1 group');
 elements['kind-filter'].value='theme'; elements['kind-filter'].listeners.change();
 assert.equal(elements.count.textContent, '0 groups');
 """
-    completed = subprocess.run([node, "-e", harness], capture_output=True, text=True)
+    # mise shims resolve node using the caller's real HOME config.
+    node_env = {**os.environ, "HOME": pwd.getpwuid(os.getuid()).pw_dir}
+    completed = subprocess.run(
+        [node, "-e", harness], capture_output=True, text=True, env=node_env
+    )
     assert completed.returncode == 0, completed.stderr
 
 

@@ -11,14 +11,11 @@ _TRADE_EXTENSION_MODULES = {
     "screener/strategies/trades.py": "screener.strategies",
     "screener/earnings_backtest/models.py": "screener.earnings_backtest",
     "screener/earnings_backtest/metrics.py": "screener.earnings_backtest",
-    "screener/options/bt_models.py": "screener.options",
-    "screener/options/cli.py": "screener.options",
 }
 _FEATURE_PACKAGES = (
     "screener.backtester",
     "screener.strategies",
     "screener.earnings_backtest",
-    "screener.options",
 )
 
 _SEAM_MODULES = (

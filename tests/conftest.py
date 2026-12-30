@@ -1,28 +1,50 @@
 from __future__ import annotations
 
+import atexit
 import importlib.util
 import os
+import shutil
 import socket
 import tempfile
 from collections.abc import Iterable
 from datetime import date
 from types import SimpleNamespace
 
-import numpy as np
-import pandas as pd
-import pytest
 
-# screener reads Path.home() at import time. Redirect it first, or tests write
-# into the developer's real price cache, history and optimizer trial register.
-# SCREENER_HISTORY_DB and SCREENER_OPTIMIZER_TRIALS_DB would override the redirect.
-_TEST_HOME = tempfile.TemporaryDirectory(prefix="screener-tests-")
-os.environ["HOME"] = _TEST_HOME.name
-for _name in [n for n in os.environ if n.startswith("SCREENER_")]:
-    if _name != "SCREENER_LIVE_TESTS":
-        del os.environ[_name]
+def _use_throwaway_home_before_screener_is_imported() -> None:
+    home = tempfile.mkdtemp(prefix="screener-test-home-")
+    atexit.register(shutil.rmtree, home, True)
+    os.environ["HOME"] = home
+    for name in (
+        *(n for n in os.environ if n.startswith("SCREENER_")),
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "TURSO_DATABASE_URL",
+        "TURSO_AUTH_TOKEN",
+        "FMP_API_KEY",
+    ):
+        if name != "SCREENER_LIVE_TESTS":
+            os.environ.pop(name, None)
+
+
+_use_throwaway_home_before_screener_is_imported()
+
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+import pytest  # noqa: E402
 
 from screener import resilience  # noqa: E402
 from screener.providers import FakeProvider  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _isolate_optimizer_trials_db(monkeypatch, tmp_path):
+    monkeypatch.setenv(
+        "SCREENER_OPTIMIZER_TRIALS_DB",
+        str(tmp_path / "optimizer_trials.db"),
+    )
 
 
 @pytest.fixture(autouse=True)

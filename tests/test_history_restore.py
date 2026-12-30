@@ -2,13 +2,11 @@ from __future__ import annotations
 
 import sqlite3
 import types
-from datetime import date
 
 import pandas as pd
 
 from screener import history as history_mod
 from screener import history_sync
-from screener.operator import process
 
 
 class _RemoteClient:
@@ -152,65 +150,3 @@ def test_restore_network_failure_leaves_local_db_untouched(monkeypatch, tmp_path
         assert conn.execute("SELECT COUNT(*) FROM run_rows").fetchone()[0] == 0
     finally:
         conn.close()
-
-
-def test_operator_scan_loads_chains_without_deriving_iv(monkeypatch):
-    as_of = date(2024, 1, 5)
-    trailing = [date(2024, 1, day) for day in [4, 3, 2, 1, 1, 4]]
-    latest_calls: list[date] = []
-
-    def fake_latest(d: date) -> date:
-        latest_calls.append(d)
-        if len(latest_calls) == 1:
-            return as_of
-        return trailing.pop(0)
-
-    monkeypatch.setattr(process, "latest_trading_day", fake_latest)
-    monkeypatch.setattr(
-        process, "combined_universe", lambda d, mode: (["AAA"], {"AAA"})
-    )
-    monkeypatch.setattr(
-        process,
-        "fetch_cash_bhavcopy",
-        lambda d: pd.DataFrame(
-            {
-                "SYMBOL": ["AAA"],
-                "PREV_CLOSE": [100.0],
-                "CLOSE_PRICE": [110.0],
-                "AVG_PRICE": [108.0],
-                "TTL_TRD_QNTY": [1000.0],
-                "DELIV_QTY": [200.0],
-                "DELIV_PER": [60.0],
-            }
-        ),
-    )
-    monkeypatch.setattr(
-        process,
-        "fetch_fo_bhavcopy",
-        lambda d: pd.DataFrame(
-            {
-                "SYMBOL": ["AAA"],
-                "EXPIRY": [pd.Timestamp("2024-01-25")],
-                "OI": [100.0],
-            }
-        ),
-    )
-    monkeypatch.setattr(
-        process,
-        "fifty_two_week_hl",
-        lambda symbols, d: pd.DataFrame(
-            {"SYMBOL": list(symbols), "_52W_High": [120.0], "_52W_Low": [80.0]}
-        ),
-    )
-
-    chain_calls: list[tuple[date, dict[str, object]]] = []
-
-    def fake_chains(d: date, **kwargs: object):
-        chain_calls.append((d, kwargs))
-        return {}
-
-    monkeypatch.setattr(process, "load_bhavcopy_chains", fake_chains)
-
-    process.build_dataset(as_of, universe_mode="fo")
-
-    assert chain_calls == [(as_of, {"derive_iv": False})]

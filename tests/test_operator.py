@@ -447,7 +447,6 @@ def test_process_build_dataset_computes_derived_columns(monkeypatch):
         )
 
     monkeypatch.setattr(process, "fetch_fo_bhavcopy", fake_fo)
-    monkeypatch.setattr(process, "load_bhavcopy_chains", lambda d, **kwargs: {})
     monkeypatch.setattr(
         process,
         "fifty_two_week_hl",
@@ -555,10 +554,6 @@ def _operator_row(
         "SYMBOL": symbol,
         "Operator_Action": action,
         "High_Momentum_Watch": high_momentum_watch,
-        "Options_OI_Confirmation": None,
-        "Options_Confirms_Futures": False,
-        "ATM_Call_Writing_OI": float("nan"),
-        "ATM_Put_Writing_OI": float("nan"),
         "CLOSE_PRICE": 100.0,
         "AVG_PRICE": 99.0,
         "%_Change_Price": 1.0,
@@ -575,3 +570,58 @@ def _operator_row(
         "Cumulative_OI": 300.0,
         "PREV_CLOSE": 99.0,
     }
+
+
+def _legacy_futures_frame() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "INSTRUMENT": ["FUTSTK", "FUTSTK", "FUTIDX"],
+            "SYMBOL": ["RELIANCE", "TCS", "NIFTY"],
+            "EXPIRY_DT": ["25-Jan-2023", "25-Jan-2023", "25-Jan-2023"],
+            "STRIKE_PR": [0.0, 0.0, 0.0],
+            "OPTION_TYP": ["XX", "XX", "XX"],
+            "OPEN": [2500.0, 3200.0, 18000.0],
+            "HIGH": [2550.0, 3250.0, 18100.0],
+            "LOW": [2480.0, 3180.0, 17950.0],
+            "CLOSE": [2530.0, 3220.0, 18050.0],
+            "SETTLE_PR": [2530.0, 3220.0, 18050.0],
+            "CONTRACTS": [500, 400, 2000],
+            "VAL_INLAKH": [12.6, 12.8, 36.1],
+            "OPEN_INT": [30000, 20000, 60000],
+            "CHG_IN_OI": [1000, -500, 3000],
+            "TIMESTAMP": ["02-JAN-2023"] * 3,
+            "Unnamed: 15": [float("nan")] * 3,
+        }
+    )
+
+
+def test_normalize_legacy_fo_bhavcopy_maps_futures_columns_and_dates() -> None:
+    from screener.unusual_volume.nse_client import normalize_legacy_fo_bhavcopy
+
+    out = normalize_legacy_fo_bhavcopy(_legacy_futures_frame())
+    for col in ("TckrSymb", "XpryDt", "ClsPric", "OpnIntrst", "ChngInOpnIntrst"):
+        assert col in out.columns
+    assert "INSTRUMENT" not in out.columns
+    assert not any(str(c).startswith("Unnamed") for c in out.columns)
+    assert list(out["FinInstrmTp"]) == ["STF", "STF", "IDF"]
+    assert pd.api.types.is_datetime64_any_dtype(out["TradDt"])
+    assert out["TradDt"].iloc[0] == pd.Timestamp(2023, 1, 2)
+    assert out["XpryDt"].iloc[0] == pd.Timestamp(2023, 1, 25)
+
+
+def test_read_fo_bhavcopy_raw_normalizes_cached_legacy_futures(tmp_path) -> None:
+    from screener.unusual_volume.nse_client import (
+        fo_bhavcopy_cache_path,
+        read_fo_bhavcopy_raw,
+    )
+
+    d = date(2023, 1, 2)
+    cache_path = fo_bhavcopy_cache_path(d, tmp_path)
+    _legacy_futures_frame().to_csv(cache_path, index=False)
+    df = read_fo_bhavcopy_raw(
+        d,
+        cache_root=tmp_path,
+        archive_url_template="unused-{yyyymmdd}",
+    )
+    assert "FinInstrmTp" in df.columns
+    assert set(df["FinInstrmTp"]) == {"STF", "IDF"}
