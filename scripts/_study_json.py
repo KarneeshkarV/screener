@@ -1,11 +1,9 @@
-"""JSON conversion for standalone study reports and their replay snapshots."""
-
 import math
 from datetime import date
 from typing import Any
 
 
-def jsonable(value: Any, *, convert_sets: bool = False) -> Any:
+def jsonable(value: Any) -> Any:
     if value is None or isinstance(value, (str, bool, int)):
         return value
     if isinstance(value, float):
@@ -14,13 +12,11 @@ def jsonable(value: Any, *, convert_sets: bool = False) -> Any:
         return value.isoformat()
     if hasattr(value, "item"):
         try:
-            return jsonable(value.item(), convert_sets=convert_sets)
+            return jsonable(value.item())
         except (ValueError, AttributeError):
             return str(value)
     if isinstance(value, dict):
-        return {
-            str(k): jsonable(v, convert_sets=convert_sets) for k, v in value.items()
-        }
-    if isinstance(value, (list, tuple)) or (convert_sets and isinstance(value, set)):
-        return [jsonable(v, convert_sets=convert_sets) for v in value]
+        return {str(k): jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [jsonable(v) for v in value]
     return str(value)

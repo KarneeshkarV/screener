@@ -88,35 +88,6 @@ class _PanelFetcher:
         return out
 
 
-@dataclass(frozen=True)
-class StrategySpec:
-    name: str
-    title: str
-    paper: str
-    signal: str
-
-
-REPORT_STRATEGIES: tuple[StrategySpec, ...] = (
-    StrategySpec(
-        name="momentum_12_1",
-        title="12-1 Momentum",
-        paper="Jegadeesh & Titman (1993), J. Finance 48(1)",
-        signal="rank by close[t-21]/close[t-252]-1; long positive-momentum winners",
-    ),
-    StrategySpec(
-        name="low_volatility",
-        title="Low Volatility",
-        paper="Ang, Hodrick, Xing & Zhang (2006), J. Finance 61(1)",
-        signal="rank by -stdev(daily returns, 252); long the calmest names",
-    ),
-    StrategySpec(
-        name="mom_lowvol_combo",
-        title="Momentum + Low-Vol Combo",
-        paper="Blitz & van Vliet (2007) defensive-factor blend; JT (1993) + AHXZ (2006)",
-        signal="rank by 0.5*pct_rank(mom) + 0.5*pct_rank(-vol); long calm winners",
-    ),
-)
-
 DEMO_TOP = 3
 DEMO_HOLD = 21
 

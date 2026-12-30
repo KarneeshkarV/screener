@@ -115,25 +115,6 @@ A triggered market exit remains pending through locked bars and executes at the 
 Limit targets must touch again to sell unsold shares.
 A remaining balance at the end makes the run ineligible for risk estimation.
 
-## Fixed-data replay
-
-Three previously reviewed configurations were rerun without downloads or parameter selection, from 2022-09-01 through 2026-09-01.
-Each starts with INR 100,000 and ten slots, with compounding, the saved India delivery cost model, and five basis points of slippage per side.
-Sharpe below uses a zero annual hurdle to permit comparison with the original results.
-The price snapshot SHA-256 is `2874eec74a8c9e0e738448409ff27ec1b4e245e208b375fc8d6ddd63ddaa790e`.
-
-| Previously reviewed case | Hold sessions | Old Sharpe | Corrected Sharpe | Old maximum drawdown | Corrected maximum drawdown |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Momentum 12-1 | 63 | 0.763 | 0.864 | -38.70% | -35.87% |
-| Momentum and low volatility | 21 | 0.751 | 0.832 | -32.07% | -24.92% |
-| EMA stack and low volatility | 21 | 0.997 | 0.791 | -15.05% | -15.10% |
-
-All three ledgers contain whole shares and reconcile with final equity within INR 0.000001.
-The lower EMA result shows why earlier strategy rankings need reassessment.
-These changes combine share rounding, dated ranks, and execution fixes; the comparison does not isolate each effect.
-This is previously inspected data with known coverage gaps, not an independent final test.
-Full replay files are retained locally under `reports/india_integrity_fix_2026-09-13/`; the frozen provider dataset is not included in this PR.
-
 ## Status of all review findings
 
 | Finding | Status after this change | Remaining requirement |

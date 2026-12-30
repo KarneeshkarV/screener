@@ -80,7 +80,7 @@ Use these modules instead of recreating logic:
 - Conviction card: `screener/screener/conviction.py` and `screener/screener/commands/conviction.py` (composite pillar score, PIT-aware pillar skipping).
 - Seasonality: `screener/screener/seasonality.py`; index-inclusion event study: `screener/screener/index_inclusion.py`; US institutional (13F): `screener/screener/institutional.py`.
 - US SEC filings reader: `screener/screener/filings.py` and `screener/screener/commands/filings.py` (FMP filings index + 10-K/10-Q section JSON, needs `FMP_API_KEY`).
-- Factor research: `screener/screener/backtester/factor_tearsheet.py` (`factor-tearsheet`), `vbt_sweep.py` (`vbt-sweep`); one-command pipeline: `research-report` (grid → walk-forward → Monte Carlo) in `screener/screener/backtester/optimization/`.
+- Factor research: `screener/screener/backtester/factor_tearsheet.py` (`factor-tearsheet`); one-command pipeline: `research-report` (grid → walk-forward → Monte Carlo) in `screener/screener/backtester/optimization/`.
 - Screen-run history: `screener/screener/history.py` (SQLite `~/.screener/history.db`), replay via `backtest-historical --from-run`, Turso mirror via `screener/screener/history_sync.py` (`history-backup`).
 
 ## Recommended Stock Analysis Workflow
@@ -102,7 +102,6 @@ Use these modules instead of recreating logic:
 5. Use backtests for strategy claims:
    - Prefer `backtest-rolling` for live-like selection behavior.
    - Use `backtest-historical` for point-in-time candidate checks.
-   - Use `vbt-sweep` for fast triage only; validate promising ideas with rolling backtests.
    - Use `earnings-backtest` / `earnings-pead` for earnings-event claims. `earnings-pead --exit-mode fixed` (default) holds `--hold-days` sessions; `--exit-mode dynamic` holds a beat (`--min-surprise`) until a later report misses, tagging trades with `exit_reason`.
    - For sizing-sensitive claims, state the `--sizing` rule (default `equal_slot`, compounding on). `--no-compounding` freezes slots at day-one capital and understates long-window risk. Risk-based rules (`fixed_risk`, `atr_risk`, `inverse_vol`) change per-trade exposure and drawdown, not just returns.
    - Include slippage, commission, liquidity filters, benchmark, and clear start/end dates.
