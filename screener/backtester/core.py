@@ -450,6 +450,8 @@ class _SlotState:
     sell_restriction: str | None = None
     pending_exit: ExitReason | None = None
     partial_remaining: dict[int, float] = field(default_factory=dict)
+    exit_expr_max_close: float | None = None
+    close_values: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if self.target_levels:
@@ -640,6 +642,16 @@ def _make_slot_state(
             partial_fired=[False] * len(partial_targets),
             frame_cache=frame_cache,
             exit_signal_values=exit_signal_values,
+            exit_expr_max_close=(
+                entry_fill * (1.0 - cfg.exit_expr_min_loss)
+                if cfg.exit_expr_min_loss
+                else None
+            ),
+            close_values=(
+                np.asarray(bars["close"].to_numpy(), dtype=float)
+                if cfg.exit_expr_min_loss
+                else None
+            ),
             session_last=session_last,
             session_labels=session_labels,
             entry_shares=(
@@ -729,6 +741,11 @@ def _exit_expr_due(state: _SlotState, i: int) -> bool:
     if state.exit_expr_pending:
         return True
     if i <= state.entry_idx or state.exit_signal is None:
+        return False
+    if state.exit_expr_max_close is not None and not (
+        state.close_values is not None
+        and state.close_values[i - 1] <= state.exit_expr_max_close
+    ):
         return False
     if state.exit_signal_values is not None:
         return bool(state.exit_signal_values[i - 1])

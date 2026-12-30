@@ -184,6 +184,12 @@ class _DailyRankingSource:
         )
         self.pending_entry_orders: dict[int, PendingEntryOrder] = {}
         self._warned_exit_failures: set[str] = set()
+        self._bar_idx = -1
+        self._trades_seen = 0
+        self._stop_barred_until: dict[str, int] = {}
+        self._entries_opened = 0
+        self._stop_barred_until_entries: dict[str, int] = {}
+        self._stop_recovery_price: dict[str, float] = {}
         exit_signal_values = {
             ticker: np.asarray(signal.to_numpy(), dtype=bool)
             for ticker, signal in exit_signals.items()
@@ -236,7 +242,39 @@ class _DailyRankingSource:
                 }
             )
 
+    def _note_stop_exits(self) -> None:
+        cooldown = int(self.cfg.stop_reentry_cooldown)
+        block_entries = int(self.cfg.stop_reentry_block_entries)
+        trades = self.portfolio.closed_trades()
+        for trade in trades[self._trades_seen :]:
+            if trade.exit_reason != "stop":
+                continue
+            if block_entries:
+                self._stop_barred_until_entries[trade.ticker] = (
+                    self._entries_opened + block_entries
+                )
+            if self.cfg.stop_reentry_require_recovery:
+                self._stop_recovery_price[trade.ticker] = float(trade.exit_price)
+            if cooldown:
+                # A signal on bar t fills on bar t + 1, so barring signals on
+                # the exit bar through t + cooldown - 1 keeps the ticker out
+                # of the book for the ``cooldown`` bars after the exit.
+                self._stop_barred_until[trade.ticker] = self._bar_idx + cooldown - 1
+        self._trades_seen = len(trades)
+
+    def _stop_barred(self) -> set[str]:
+        return {
+            ticker
+            for ticker, last in self._stop_barred_until.items()
+            if self._bar_idx <= last
+        } | {
+            ticker
+            for ticker, needed in self._stop_barred_until_entries.items()
+            if self._entries_opened < needed
+        }
+
     def before_exits(self, day: pd.Timestamp) -> None:
+        self._bar_idx += 1
         self._fill_pending(day, at_close=False)
         if self.cfg.rank_exit_every is not None:
             self._day_count += 1
@@ -257,6 +295,7 @@ class _DailyRankingSource:
         cfg = self.cfg
         portfolio = self.portfolio
         self._fill_pending(day, at_close=True)
+        self._note_stop_exits()
         slot_states = self.slot_states
         free_slots: list[int] = [
             slot_id
@@ -280,7 +319,7 @@ class _DailyRankingSource:
         active_tickers.update(
             order.ticker for order in self.pending_entry_orders.values()
         )
-        rank_exclude = set(active_tickers)
+        rank_exclude = set(active_tickers) | self._stop_barred()
 
         batch_size = max(len(free_slots), int(cfg.top), 8)
         candidate_offset = 0
@@ -324,6 +363,11 @@ class _DailyRankingSource:
                 ticker = str(row["ticker"])
                 if ticker in active_tickers:
                     continue
+                recovery = self._stop_recovery_price.get(ticker)
+                if recovery is not None:
+                    if float(row["as_of_close"]) <= recovery:
+                        continue
+                    del self._stop_recovery_price[ticker]
                 bars = self.bars_by_tv.get(ticker)
                 if bars is None or bars.empty:
                     continue
@@ -371,6 +415,7 @@ class _DailyRankingSource:
                     signal_date=_bar_label(day, cfg),
                 )
                 active_tickers.add(ticker)
+                self._entries_opened += 1
                 opened = True
                 if cfg.entry_order_type == "limit":
                     continue
