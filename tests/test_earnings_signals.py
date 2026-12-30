@@ -24,7 +24,6 @@ from screener.earnings_backtest.strategies import (
     SignalResult,
     analyst_sentiment,
     combined_score,
-    iv_sentiment,
     price_momentum,
     volume_surge,
 )
@@ -126,44 +125,9 @@ def test_analyst_sentiment_positive_net():
     assert res.details["net"] == 5
 
 
-def test_iv_sentiment_no_data_is_neutral():
-    res = iv_sentiment("AAA", IDX[59], None, threshold=0.5)
-    assert res.score == 0.5
-    assert res.passed is True
-    assert res.details["reason"] == "no_options_data"
-
-
-def test_iv_sentiment_bullish_low_pc_high_iv():
-    res = iv_sentiment("AAA", IDX[59], {"pc_ratio": 0.5, "median_iv": 60.0})
-    assert res.score > 0.5
-    assert res.details["median_iv_pct"] == 60.0
-
-
-def test_iv_sentiment_mid_pc_moderate_iv():
-    res = iv_sentiment("AAA", IDX[59], {"pc_ratio": 0.85, "median_iv": 35.0})
-    assert 0.0 < res.score < 1.0
-
-
-def test_iv_sentiment_bearish_high_pc_low_iv():
-    res = iv_sentiment("AAA", IDX[59], {"pc_ratio": 1.5, "median_iv": 10.0})
-    bullish = iv_sentiment("AAA", IDX[59], {"pc_ratio": 0.5, "median_iv": 60.0})
-    assert res.score < bullish.score
-
-
-def test_iv_sentiment_nan_iv_uses_neutral():
-    res = iv_sentiment("AAA", IDX[59], {"pc_ratio": 0.5, "median_iv": float("nan")})
-    assert res.details["median_iv_pct"] is None
-
-
-def test_iv_sentiment_missing_median_iv_key():
-    res = iv_sentiment("AAA", IDX[59], {"pc_ratio": 0.5})
-    assert res.details["median_iv_pct"] is None
-
-
-def test_combined_score_skips_unknown_and_neutral_iv():
+def test_combined_score_skips_unknown_strategies():
     scores = {
         "price_momentum": 1.0,
-        "iv_sentiment": 0.5,
         "not_a_strategy": 0.9,
     }
     out = combined_score(scores)
@@ -171,7 +135,8 @@ def test_combined_score_skips_unknown_and_neutral_iv():
 
 
 def test_combined_score_empty_returns_zero():
-    assert combined_score({"iv_sentiment": 0.5}) == 0.0
+    assert combined_score({}) == 0.0
+    assert combined_score({"not_a_strategy": 0.5}) == 0.0
 
 
 def test_signal_result_is_frozen_dataclass():
@@ -318,11 +283,7 @@ def test_run_backtest_uses_live_snapshots_when_pit_safe(monkeypatch):
         analyst_calls["n"] += 1
         return {"net": 3, "upgrades": 3, "downgrades": 0}
 
-    def fake_iv(ticker, market):
-        return {"pc_ratio": 0.5, "median_iv": 40.0}
-
     monkeypatch.setattr(engine_module, "fetch_analyst_sentiment", fake_analyst)
-    monkeypatch.setattr(engine_module, "fetch_iv_sentiment", fake_iv)
 
     trades = run_earnings_backtest(
         "us", tickers=["AAA"], strategy="combined_score", min_score=0.0
@@ -333,7 +294,6 @@ def test_run_backtest_uses_live_snapshots_when_pit_safe(monkeypatch):
         "price_momentum",
         "volume_surge",
         "analyst_sentiment",
-        "iv_sentiment",
     }
     assert analyst_calls["n"] == 1
 
@@ -498,7 +458,6 @@ def _cli_trade(ret: float, passed: bool = True) -> EarningsTrade:
                 "price_momentum": 1.0,
                 "volume_surge": 0.6,
                 "analyst_sentiment": 0.7,
-                "iv_sentiment": 0.55,
             }
         },
     )

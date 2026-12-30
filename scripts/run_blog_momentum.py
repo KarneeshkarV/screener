@@ -146,7 +146,7 @@ def run_blog_study(args: argparse.Namespace) -> None:
             "us_commission_bps_per_fill": 1,
             "india_cost_model": "india statutory delivery fees",
             "india_etf_cost_limitation": "Equity delivery schedule is an approximation, not ETF-specific taxation",
-            "us_expression_exit_timing": "Previous completed signal, next close",
+            "us_expression_exit_timing": "Previous completed signal, next open",
             "india_expression_exit_timing": "Previous completed signal, next open",
         },
     )

@@ -8,7 +8,6 @@ from click.testing import CliRunner
 
 from screener import garp as garp_module
 from screener import insiders as insiders_module
-from screener import scanner as scanner_module
 from screener.cli import cli
 from screener.commands import insiders as insiders_command
 from screener.garp import _us_row
@@ -207,7 +206,7 @@ def _run_kwargs(*, output_csv: bool = False) -> dict:
 
 def _patch_sources(monkeypatch, *, os_df: pd.DataFrame, yf_df: pd.DataFrame) -> None:
     monkeypatch.setattr(
-        scanner_module,
+        insiders_command,
         "get_scanner_data_cached",
         lambda *a, **k: (len(_UNIVERSE), _UNIVERSE.copy()),
     )

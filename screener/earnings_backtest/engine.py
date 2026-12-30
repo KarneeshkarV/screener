@@ -21,10 +21,7 @@ from screener.earnings_backtest.prepare import (
     DEFAULT_POSITION_NOTIONAL,
     prepare_earnings_run,
 )
-from screener.earnings_backtest.sentiment import (
-    fetch_analyst_sentiment,
-    fetch_iv_sentiment,
-)
+from screener.earnings_backtest.sentiment import fetch_analyst_sentiment
 from screener.earnings_backtest.strategies import (
     STRATEGY_FUNCS,
     combined_score,
@@ -80,7 +77,6 @@ def run_earnings_backtest(
     analyzed_strategies = _resolve_strategies(strategy)
 
     analyst_cache: dict[tuple[str, date], dict | None] = {}
-    iv_cache: dict[tuple[str, date], dict | None] = {}
 
     for _, event in events_df.iterrows():
         ticker = event["ticker"]
@@ -145,16 +141,6 @@ def run_earnings_backtest(
                 if analyst_key not in analyst_cache:
                     analyst_cache[analyst_key] = fetch_analyst_sentiment(ticker, market)
                 result = func(ticker, ed, analyst_cache.get(analyst_key), threshold=0.0)
-            elif strat_name == "iv_sentiment":
-                if not _can_use_current_snapshot(entry_date):
-                    signal_details[strat_name] = _historical_snapshot_unavailable(
-                        entry_date
-                    )
-                    continue
-                iv_key = (ticker, entry_date)
-                if iv_key not in iv_cache:
-                    iv_cache[iv_key] = fetch_iv_sentiment(ticker, market)
-                result = func(ticker, ed, iv_cache.get(iv_key), threshold=0.0)
             else:
                 continue
             scores[strat_name] = result.score

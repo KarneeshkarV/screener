@@ -188,8 +188,6 @@ def _screen_panel(
     panel = build_price_panel(
         PricePanelInputs.from_config(cfg),
         fetcher,
-        entry_ast=program.entry_ast,
-        exit_ast=program.exit_ast,
         lookback=program.lookback,
         start_ts=start_ts,
         end_ts=end_ts,

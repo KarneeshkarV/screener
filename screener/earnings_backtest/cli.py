@@ -28,7 +28,6 @@ STRATEGY_CHOICES = [
     "price_momentum",
     "volume_surge",
     "analyst_sentiment",
-    "iv_sentiment",
     "combined_score",
 ]
 
@@ -336,7 +335,6 @@ def _print_csv(trades: list[EarningsTrade]) -> None:
             "price_momentum_score",
             "volume_surge_score",
             "analyst_sentiment_score",
-            "iv_sentiment_score",
         ]
     )
     for t in trades:
@@ -356,7 +354,6 @@ def _print_csv(trades: list[EarningsTrade]) -> None:
                 scores.get("price_momentum", ""),
                 scores.get("volume_surge", ""),
                 scores.get("analyst_sentiment", ""),
-                scores.get("iv_sentiment", ""),
             ]
         )
 

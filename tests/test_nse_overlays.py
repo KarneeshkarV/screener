@@ -11,7 +11,7 @@ import pytest
 from rich.console import Console
 
 from screener import cache, pledge, resilience, rs_breakout
-from screener.unusual_volume import fii_dii, nse_client, option_chain, service
+from screener.unusual_volume import fii_dii, nse_client, service
 from screener.unusual_volume.delivery import compute_delivery_metrics, overlay_events
 from screener.unusual_volume.detector import Event
 from screener.unusual_volume.enrichment import Enrichment
@@ -78,24 +78,8 @@ def test_compute_delivery_metrics_empty_has_new_columns():
     assert {"delivery_trend", "delivery_spike"} <= set(out.columns)
 
 
-def test_overlay_option_chain_mutates_and_returns_map(monkeypatch):
-    monkeypatch.setattr(
-        option_chain,
-        "fetch_option_chain",
-        lambda sym, refresh=False: {
-            "filtered": {"CE": {"totOI": 1000}, "PE": {"totOI": 2000}}
-        },
-    )
-    ev = _event("TCS")
-    out = option_chain.overlay_option_chain([ev], max_workers=2)
-    assert ev.pcr == 2.0
-    assert ev.call_put_oi_ratio == 0.5
-    assert out["TCS"]["pcr"] == 2.0
-
-
-def test_fetch_option_chain_rewarms_page_after_nse_reprime(monkeypatch, tmp_path):
-    monkeypatch.setattr(cache, "CACHE_ROOT", tmp_path)
-    for name in ("session", "primed", "primed_pages"):
+def test_fetch_nse_json_reprimes_session_after_soft_block(monkeypatch):
+    for name in ("session", "primed"):
         if hasattr(nse_client._tls, name):
             delattr(nse_client._tls, name)
 
@@ -115,24 +99,16 @@ def test_fetch_option_chain_rewarms_page_after_nse_reprime(monkeypatch, tmp_path
         def __init__(self, name: str) -> None:
             self.name = name
             self.headers = {}
-            self.option_page_hits = 0
 
         def get(self, url: str, timeout: float = 10.0) -> Resp:
             del timeout
-            if url == option_chain._OC_PAGE:
-                self.option_page_hits += 1
-                events.append(("option-page", self.name))
-                return Resp(200)
             if url.endswith("/"):
                 events.append(("home", self.name))
                 return Resp(200)
-            events.append(("api", self.name, self.option_page_hits))
+            events.append(("api", self.name))
             if self.name == "old":
                 return Resp(403)
-            return Resp(
-                200,
-                {"filtered": {"CE": {"totOI": 1000}, "PE": {"totOI": 2000}}},
-            )
+            return Resp(200, {"ok": True})
 
     events: list[tuple] = []
     sessions = iter([Session("old"), Session("new")])
@@ -141,57 +117,15 @@ def test_fetch_option_chain_rewarms_page_after_nse_reprime(monkeypatch, tmp_path
         nse_client, "call_with_resilience", lambda _d, _o, fn, fallback=None: fn()
     )
 
-    raw = option_chain.fetch_option_chain("TCS", refresh=True)
+    raw = nse_client.fetch_nse_json("https://www.nseindia.com/api/x", "x")
 
-    assert raw == {"filtered": {"CE": {"totOI": 1000}, "PE": {"totOI": 2000}}}
+    assert raw == {"ok": True}
     assert events == [
         ("home", "old"),
-        ("option-page", "old"),
-        ("api", "old", 1),
+        ("api", "old"),
         ("home", "new"),
-        ("option-page", "new"),
-        ("api", "new", 1),
+        ("api", "new"),
     ]
-
-
-def test_extra_prime_page_happens_once_per_thread(monkeypatch):
-    for name in ("session", "primed", "primed_pages"):
-        if hasattr(nse_client._tls, name):
-            delattr(nse_client._tls, name)
-
-    page_hits = {"n": 0}
-
-    class Resp:
-        status_code = 200
-
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict:
-            return {"ok": True}
-
-    class Session:
-        headers: dict = {}
-
-        def get(self, url: str, timeout: float = 10.0):
-            del timeout
-            if url == "https://www.nseindia.com/page":
-                page_hits["n"] += 1
-            return Resp()
-
-    monkeypatch.setattr(nse_client, "_new_session", lambda: Session())
-    monkeypatch.setattr(
-        nse_client, "call_with_resilience", lambda _d, _o, fn, fallback=None: fn()
-    )
-
-    for _ in range(3):
-        out = nse_client.fetch_nse_json(
-            "https://www.nseindia.com/api/x",
-            "x",
-            extra_prime_page="https://www.nseindia.com/page",
-        )
-        assert out == {"ok": True}
-    assert page_hits["n"] == 1
 
 
 def test_fetch_fno_ban_list_uses_primed_session(monkeypatch):
@@ -473,26 +407,6 @@ def test_join_microstructure_panels_normalizes_and_shifts(monkeypatch, tmp_path)
         )
     }
     cache.append_panel_snapshot(
-        "option_chain",
-        pd.DataFrame(
-            [
-                {
-                    "SYMBOL": "RELIANCE",
-                    "as_of": date(2026, 5, 14),
-                    "call_put_oi_ratio": 1.2,
-                    "pcr": 0.8,
-                },
-                {
-                    "SYMBOL": "RELIANCE",
-                    "as_of": date(2026, 5, 15),
-                    "call_put_oi_ratio": 1.5,
-                    "pcr": 0.6,
-                },
-            ]
-        ),
-        dedupe_keys=["SYMBOL", "as_of"],
-    )
-    cache.append_panel_snapshot(
         "fii_dii",
         pd.DataFrame(
             [
@@ -510,10 +424,8 @@ def test_join_microstructure_panels_normalizes_and_shifts(monkeypatch, tmp_path)
     rs_breakout._join_microstructure_panels(prepared)
     frame = prepared["RELIANCE"]
 
-    assert pd.isna(frame.iloc[0]["pcr"])
-    assert frame.iloc[1]["pcr"] == pytest.approx(0.8)
+    assert pd.isna(frame.iloc[0]["fii_5d_net"])
     assert frame.iloc[1]["fii_5d_net"] == pytest.approx(15.0)
-    assert frame.iloc[2]["pcr"] == pytest.approx(0.6)
     assert frame.iloc[2]["fii_5d_net"] == pytest.approx(20.0)
 
 
@@ -539,25 +451,6 @@ def test_live_nse_overlays_preserve_historical_events(monkeypatch, tmp_path):
     live_snapshot_date = date(2026, 5, 15)
     monkeypatch.setattr(cache, "PANEL_ROOT", tmp_path)
     monkeypatch.setattr(service, "_live_nse_snapshot_date", lambda: live_snapshot_date)
-
-    def overlay_option_chain(events, refresh=False):
-        for ev in events:
-            ev.call_put_oi_ratio = 0.5
-            ev.pcr = 2.0
-        return {
-            "RELIANCE": {
-                "ce_oi": 100.0,
-                "pe_oi": 200.0,
-                "call_put_oi_ratio": 0.5,
-                "pcr": 2.0,
-            }
-        }
-
-    monkeypatch.setattr(
-        option_chain,
-        "overlay_option_chain",
-        overlay_option_chain,
-    )
     monkeypatch.setattr(
         fii_dii,
         "fetch_fii_dii_today",
@@ -577,24 +470,18 @@ def test_live_nse_overlays_preserve_historical_events(monkeypatch, tmp_path):
         include_fno_ban=False,
         buildup_window=20,
         buildup_min_score=0.0,
-        enrichments=frozenset({Enrichment.OPTION_CHAIN, Enrichment.FII_DII}),
+        enrichments=frozenset({Enrichment.FII_DII}),
     )
 
     ev = _event("RELIANCE", historical_as_of)
     service._overlay_india_microstructure(request, [ev], Console(file=io.StringIO()))
 
-    oc = cache.read_frame(cache.panel_path("option_chain"))
     fd = cache.read_frame(cache.panel_path("fii_dii"))
-    assert ev.call_put_oi_ratio is None
-    assert ev.pcr is None
     assert ev.fii_5d_net is None
     assert ev.dii_5d_net is None
     assert ev.fii_trend is None
-    assert oc is not None
     assert fd is not None
-    assert oc.iloc[0]["as_of"].date() == live_snapshot_date
     assert fd.iloc[0]["date"].date() == live_snapshot_date
-    assert oc.iloc[0]["as_of"].date() != historical_as_of
     assert fd.iloc[0]["date"].date() != historical_as_of
 
 
@@ -619,7 +506,7 @@ def test_india_microstructure_runs_after_buildup_adds_events(monkeypatch):
     def overlay_microstructure(_request, events, _console):
         seen_event_counts.append(len(events))
         for ev in events:
-            ev.pcr = 2.0
+            ev.fii_5d_net = 123.0
 
     monkeypatch.setattr(
         service, "fetch_bars", lambda *args, **kwargs: {"NSE:RELIANCE": bars}
@@ -646,13 +533,13 @@ def test_india_microstructure_runs_after_buildup_adds_events(monkeypatch):
         include_fno_ban=True,
         buildup_window=20,
         buildup_min_score=0.0,
-        enrichments=frozenset({Enrichment.BUILDUP, Enrichment.OPTION_CHAIN}),
+        enrichments=frozenset({Enrichment.BUILDUP, Enrichment.FII_DII}),
     )
 
     result = service.run_unusual_volume_scan(request, Console(file=io.StringIO()))
 
     assert seen_event_counts == [1]
-    assert result.events[0].pcr == 2.0
+    assert result.events[0].fii_5d_net == 123.0
 
 
 def test_append_panel_snapshot_dedupes_keep_last(monkeypatch, tmp_path):
@@ -837,8 +724,6 @@ def test_new_fields_default_none_for_us_event():
         "delivery_pct_last",
         "delivery_trend",
         "delivery_spike",
-        "call_put_oi_ratio",
-        "pcr",
         "fii_5d_net",
         "fii_trend",
         "dii_5d_net",

@@ -61,7 +61,6 @@ from screener.backtester.sizing import (
     sizing_needs_marked_equity,
 )
 from screener.backtester.warmup import _warmup_days_for_interval
-from screener.options.backtest import merge_referenced_options
 
 
 def select_candidates(
@@ -856,15 +855,6 @@ def run_backtest(
         warnings,
         market=cfg.market,
         benchmark=cfg.benchmark,
-    )
-    bars_by_tv = merge_referenced_options(
-        bars_by_tv,
-        market=cfg.market,
-        entry_ast=entry_ast,
-        exit_ast=exit_ast,
-        warnings=warnings,
-        interval=cfg.interval,
-        entry_order_type=cfg.entry_order_type,
     )
 
     benchmark = _benchmark_series_from_panel(price_panel, cfg.benchmark)

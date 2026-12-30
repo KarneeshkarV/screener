@@ -207,7 +207,17 @@ def test_point_in_time_rejects_explicit_ticker_universe():
     assert "--tickers supplies one fixed list" in result.output
 
 
-def test_default_point_in_time_does_not_reject_ticker_universe():
+def test_default_point_in_time_does_not_reject_ticker_universe(
+    monkeypatch, stub_fetcher_factory
+):
+    from screener.backtester import workflow as workflow_mod
+
+    bars = _trend_bars()
+    monkeypatch.setattr(
+        workflow_mod,
+        "build_backtest_fetcher",
+        lambda *args, **kwargs: stub_fetcher_factory({"AAA": bars, "SPY": bars}),
+    )
     runner = CliRunner()
     result = runner.invoke(
         backtest_rolling,

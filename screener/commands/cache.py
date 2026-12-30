@@ -10,6 +10,9 @@ from rich.console import Console
 from rich.table import Table
 
 
+_ACCUMULATED_HISTORY_AREAS = frozenset({"universes", "panels"})
+
+
 def known_cache_dirs() -> dict[str, Path]:
     from screener.cache import known_cache_dirs as cache_known_cache_dirs
 
@@ -111,13 +114,19 @@ def cache_status() -> None:
     help="Only print what would be removed; delete nothing.",
 )
 def cache_clean(older_than: int, dir_name: str | None, dry_run: bool) -> None:
-    """Delete cache files older than --older-than days."""
+    """Delete cache files older than --older-than days.
+
+    The `universes` and `panels` directories are always kept. They hold index
+    membership and FII/DII history saved day by day.
+    """
     dirs = _resolve_dirs(dir_name)
     cutoff = time.time() - older_than * 86400
     verb = "Would remove" if dry_run else "Removed"
     removed = 0
     reclaimed = 0
     for name, root in dirs.items():
+        if name in _ACCUMULATED_HISTORY_AREAS:
+            continue
         for path in _iter_files(root):
             try:
                 stat = path.stat()

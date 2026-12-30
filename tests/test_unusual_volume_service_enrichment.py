@@ -103,8 +103,6 @@ def _event_for_output(
         delivery_pct_last=60.0,
         delivery_trend=1.5,
         delivery_spike=2.0,
-        call_put_oi_ratio=0.5,
-        pcr=2.0,
         fii_5d_net=fii_5d_net,
         fii_trend=fii_trend,
         dii_5d_net=dii_5d_net,
@@ -393,11 +391,6 @@ def test_service_delivery_buildup_microstructure_and_scan(monkeypatch):
     )
     monkeypatch.setattr(uv_service, "_live_nse_snapshot_date", lambda: as_of)
 
-    option_mod = types.SimpleNamespace(
-        overlay_option_chain=lambda events, refresh=False: {
-            "AAA": {"ce_oi": 10, "pe_oi": 20, "call_put_oi_ratio": 0.5, "pcr": 2.0}
-        }
-    )
     fii_mod = types.SimpleNamespace(
         overlay_fii_dii=lambda events, snap_date, refresh=False: {
             "fii_5d_net": 1,
@@ -410,12 +403,8 @@ def test_service_delivery_buildup_microstructure_and_scan(monkeypatch):
             setattr(e, "pledge_pct", 1.25) for e in events
         ]
     )
-    monkeypatch.setitem(sys.modules, "screener.unusual_volume.option_chain", option_mod)
     monkeypatch.setitem(sys.modules, "screener.unusual_volume.fii_dii", fii_mod)
     monkeypatch.setitem(sys.modules, "screener.pledge", pledge_mod)
-    monkeypatch.setattr(
-        "screener.cache.append_panel_snapshot", lambda *args, **kwargs: None
-    )
 
     req = uv_service.UnusualVolumeRequest(
         market="india",
@@ -433,7 +422,6 @@ def test_service_delivery_buildup_microstructure_and_scan(monkeypatch):
             {
                 Enrichment.DEEP_INDIA,
                 Enrichment.BUILDUP,
-                Enrichment.OPTION_CHAIN,
                 Enrichment.FII_DII,
                 Enrichment.PLEDGE,
             }
@@ -484,9 +472,7 @@ def test_service_scan_empty_paths_and_overlay_failures(monkeypatch):
         update={
             "market": "india",
             "include_fno_ban": True,
-            "enrichments": frozenset(
-                {Enrichment.OPTION_CHAIN, Enrichment.FII_DII, Enrichment.PLEDGE}
-            ),
+            "enrichments": frozenset({Enrichment.FII_DII, Enrichment.PLEDGE}),
         }
     )
     ev = _event_for_output("AAA", as_of, direction="BUYING", strength="HIGH")
@@ -504,15 +490,6 @@ def test_service_scan_empty_paths_and_overlay_failures(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "screener.unusual_volume.option_chain",
-        types.SimpleNamespace(
-            overlay_option_chain=lambda *args, **kwargs: (_ for _ in ()).throw(
-                RuntimeError("option down")
-            )
-        ),
-    )
-    monkeypatch.setitem(
-        sys.modules,
         "screener.unusual_volume.fii_dii",
         types.SimpleNamespace(
             overlay_fii_dii=lambda *args, **kwargs: (_ for _ in ()).throw(
@@ -526,7 +503,6 @@ def test_service_scan_empty_paths_and_overlay_failures(monkeypatch):
     assert len(out.events) == 1
     rendered = console.export_text()
     assert "Delivery overlay failed" in rendered
-    assert "Option-chain overlay failed" in rendered
     assert "FII/DII overlay failed" in rendered
     assert "Pledge overlay skipped" in rendered
 

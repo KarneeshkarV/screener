@@ -77,28 +77,28 @@ def test_cache_clean_dry_run_deletes_nothing(cache_dirs):
 
 
 def test_cache_clean_removes_only_old_files(cache_dirs):
-    old = cache_dirs["panels"] / "option_chain.parquet"
-    fresh = cache_dirs["panels"] / "fii_dii.parquet"
+    old = cache_dirs["bhavcopy"] / "legacy.parquet"
+    fresh = cache_dirs["bhavcopy"] / "recent.parquet"
     _write(old, b"o" * 10, age_days=40)
     _write(fresh, b"f" * 10)
     res = CliRunner().invoke(cli, ["cache", "clean", "--older-than", "30"])
     assert res.exit_code == 0, res.output
     assert not old.exists()
     assert fresh.exists()
-    assert f"Removed [panels] {old}" in res.output
+    assert f"Removed [bhavcopy] {old}" in res.output
     assert "Reclaimed 10 B from 1 file(s)" in res.output
 
 
 def test_cache_clean_dir_option_scopes_to_one_dir(cache_dirs):
-    panels_old = cache_dirs["panels"] / "old_panel.parquet"
+    bhavcopy_old = cache_dirs["bhavcopy"] / "old_bhavcopy.parquet"
     prices_old = cache_dirs["prices"] / "old_price.parquet"
-    _write(panels_old, age_days=40)
+    _write(bhavcopy_old, age_days=40)
     _write(prices_old, age_days=40)
     res = CliRunner().invoke(
-        cli, ["cache", "clean", "--older-than", "30", "--dir", "panels"]
+        cli, ["cache", "clean", "--older-than", "30", "--dir", "bhavcopy"]
     )
     assert res.exit_code == 0, res.output
-    assert not panels_old.exists()
+    assert not bhavcopy_old.exists()
     assert prices_old.exists()
 
 
@@ -111,3 +111,23 @@ def test_cache_clean_refuses_unknown_dir(cache_dirs, tmp_path):
     assert res.exit_code != 0
     assert "unknown cache dir" in res.output
     assert (outside / "victim.txt").exists()
+
+
+@pytest.mark.parametrize("scope", [[], ["--dir", "universes"], ["--dir", "panels"]])
+def test_cache_clean_keeps_history_saved_day_by_day(cache_dirs, scope):
+    history = [
+        cache_dirs["universes"] / "nifty50_snapshots.csv",
+        cache_dirs["universes"] / "nifty50_2025-01-01.v2.txt",
+        cache_dirs["universes"] / "sp500_membership_2025-01-01.json",
+        cache_dirs["panels"] / "fii_dii.parquet",
+    ]
+    for path in history:
+        _write(path, age_days=100)
+
+    for mode in (["--dry-run"], []):
+        res = CliRunner().invoke(
+            cli, ["cache", "clean", "--older-than", "0", *scope, *mode]
+        )
+        assert res.exit_code == 0, res.output
+        assert "from 0 file(s)" in res.output
+        assert all(path.exists() for path in history)

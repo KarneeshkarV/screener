@@ -89,7 +89,7 @@ def backtest_audit(json_path: Path | None, **params: Any) -> None:
     """Audit a fixed daily price strategy and rerun it on synchronized OHLCV paths.
 
     Uses one price snapshot and calendar-day walk-forward folds. Inadequate evidence
-    withholds market estimates. Fundamentals, earnings, sectors and options need separate inputs.
+    withholds market estimates. Fundamentals, earnings and sectors need separate inputs.
     """
     if (
         json_path

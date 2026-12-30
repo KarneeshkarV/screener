@@ -9,14 +9,11 @@ from pydantic import BaseModel, ConfigDict
 class Enrichment(str, Enum):
     BUILDUP = "buildup"
     DEEP_INDIA = "deep_india"
-    OPTION_CHAIN = "option_chain"
     FII_DII = "fii_dii"
     PLEDGE = "pledge"
 
 
-MICROSTRUCTURE_ENRICHMENTS = frozenset(
-    {Enrichment.OPTION_CHAIN, Enrichment.FII_DII, Enrichment.PLEDGE}
-)
+MICROSTRUCTURE_ENRICHMENTS = frozenset({Enrichment.FII_DII, Enrichment.PLEDGE})
 
 
 class EnrichmentDiagnostic(BaseModel):

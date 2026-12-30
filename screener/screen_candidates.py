@@ -430,8 +430,6 @@ def screen_candidates(
     panel = build_price_panel(
         panel_inputs,
         fetcher,
-        entry_ast=program.entry_ast,
-        exit_ast=program.exit_ast,
         lookback=max(
             program.lookback,
             profile.avg_dollar_volume_window,

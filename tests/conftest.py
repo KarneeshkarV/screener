@@ -1,14 +1,49 @@
 from __future__ import annotations
 
+import atexit
+import os
+import shutil
+import tempfile
 from collections.abc import Iterable
 from datetime import date
 from types import SimpleNamespace
 
-import numpy as np
-import pandas as pd
-import pytest
 
-from screener.providers import FakeProvider
+def _use_throwaway_home_before_screener_is_imported() -> None:
+    home = tempfile.mkdtemp(prefix="screener-test-home-")
+    atexit.register(shutil.rmtree, home, True)
+    os.environ["HOME"] = home
+    for name in (
+        "SCREENER_OPTIMIZER_TRIALS_DB",
+        "SCREENER_HISTORY_DB",
+        "SCREENER_AGENT_DIR",
+        "SCREENER_PRICE_PROVIDER",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "TURSO_DATABASE_URL",
+        "TURSO_AUTH_TOKEN",
+        "FMP_API_KEY",
+    ):
+        os.environ.pop(name, None)
+
+
+_use_throwaway_home_before_screener_is_imported()
+
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+import pytest  # noqa: E402
+
+from screener.providers import FakeProvider  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _isolate_optimizer_trials_db(monkeypatch, tmp_path):
+    monkeypatch.setenv(
+        "SCREENER_OPTIMIZER_TRIALS_DB",
+        str(tmp_path / "optimizer_trials.db"),
+    )
 
 
 def make_bars(

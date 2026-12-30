@@ -321,9 +321,9 @@ def test_column_present_for_some_tickers_only():
     for i in range(4):
         bars = _bars(seed=i)
         if i % 2 == 0:
-            bars = bars.assign(pcr=np.linspace(0.5, 1.5, len(bars)))
+            bars = bars.assign(factor_x=np.linspace(0.5, 1.5, len(bars)))
         bars_by_ticker[f"T{i}"] = bars
-    _assert_matches_per_ticker("pcr > 1.0", bars_by_ticker)
+    _assert_matches_per_ticker("factor_x > 1.0", bars_by_ticker)
 
 
 def test_non_numeric_extra_column_is_coerced_like_the_solo_path():

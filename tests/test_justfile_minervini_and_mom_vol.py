@@ -21,14 +21,6 @@ def test_justfile_does_not_reference_deleted_main_entry_point() -> None:
     assert "main.py" not in justfile
 
 
-def test_options_backfill_recipes_use_the_screener_entry_point() -> None:
-    justfile = (_ROOT / "justfile").read_text(encoding="utf-8")
-
-    assert "@{{screener}} options build-panel -m india" in justfile
-    assert "@{{screener}} options participants --start {{start}}" in justfile
-    assert "@{{screener}} options regime -m india --start {{start}}" in justfile
-
-
 def test_mark_minervini_refresh_reaches_the_price_fetcher(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
