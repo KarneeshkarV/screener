@@ -122,10 +122,11 @@ def test_us_daily_blog_rule_exits_at_next_session_open(registered_blog_rules):
     index = pd.bdate_range("2022-01-03", periods=280)
     close = 100.0 + np.arange(len(index), dtype=float)
     open_ = close.copy()
-    # Stay in an uptrend through bar 265, then break below the 5-day low on bar 266.
-    close[266:] = 300.0
-    open_[267] = 294.5
-    close[267] = 301.0
+    signal_pos = 266
+    fill_pos = signal_pos + 1
+    close[signal_pos:] = 300.0
+    open_[fill_pos] = 294.5
+    close[fill_pos] = 301.0
     bars = pd.DataFrame(
         {
             "open": open_,
@@ -165,7 +166,7 @@ def test_us_daily_blog_rule_exits_at_next_session_open(registered_blog_rules):
     assert len(result.trades) == 1
     trade = result.trades[0]
     assert trade.exit_reason == "exit_expr"
-    assert trade.exit_date == index[267].date()
+    assert trade.exit_date == index[fill_pos].date()
     assert trade.exit_price == pytest.approx(294.5)
 
 
@@ -177,9 +178,8 @@ def test_us_monthly_blog_rule_exits_at_next_session_open(registered_blog_rules):
     close = np.linspace(100.0, 300.0, len(index))
     ends = pd.Series(index, index=index).groupby(index.to_period("M")).last()
     month_ends = pd.DatetimeIndex(ends.values)
-    # Past the 350-bar lookback, enter on month_ends[17] and trigger exit on month_ends[18].
-    entry_signal_day = month_ends[17]
-    signal_day = month_ends[18]
+    warmup_end = index[spec.required_lookback()]
+    entry_signal_day, signal_day = month_ends[month_ends > warmup_end][:2]
     signal_pos = index.get_loc(signal_day)
     assert isinstance(signal_pos, int)
     next_open_day = index[signal_pos + 1]

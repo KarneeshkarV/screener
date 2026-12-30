@@ -8,25 +8,28 @@ from collections.abc import Iterable
 from datetime import date
 from types import SimpleNamespace
 
-# Redirect HOME and clear external overrides before any screener import
-# freezes Path.home() / ".screener" into module globals.
-_TEST_HOME = tempfile.mkdtemp(prefix="screener-test-home-")
-atexit.register(shutil.rmtree, _TEST_HOME, True)
-os.environ["HOME"] = _TEST_HOME
-for _var in (
-    "SCREENER_OPTIMIZER_TRIALS_DB",
-    "SCREENER_HISTORY_DB",
-    "SCREENER_AGENT_DIR",
-    "SCREENER_PRICE_PROVIDER",
-    "XDG_CACHE_HOME",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_STATE_HOME",
-    "TURSO_DATABASE_URL",
-    "TURSO_AUTH_TOKEN",
-    "FMP_API_KEY",
-):
-    os.environ.pop(_var, None)
+
+def _use_throwaway_home_before_screener_is_imported() -> None:
+    home = tempfile.mkdtemp(prefix="screener-test-home-")
+    atexit.register(shutil.rmtree, home, True)
+    os.environ["HOME"] = home
+    for name in (
+        "SCREENER_OPTIMIZER_TRIALS_DB",
+        "SCREENER_HISTORY_DB",
+        "SCREENER_AGENT_DIR",
+        "SCREENER_PRICE_PROVIDER",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "TURSO_DATABASE_URL",
+        "TURSO_AUTH_TOKEN",
+        "FMP_API_KEY",
+    ):
+        os.environ.pop(name, None)
+
+
+_use_throwaway_home_before_screener_is_imported()
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
