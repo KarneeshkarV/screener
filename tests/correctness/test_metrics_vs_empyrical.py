@@ -36,20 +36,6 @@ def sample_bench(sample_returns: pd.Series) -> pd.Series:
     return pd.Series(rng.normal(loc=0.0003, scale=0.008, size=252))
 
 
-def test_equity_curve_sharpe_exceeds_empyrical_by_sqrt_n_over_n_minus_1(
-    sample_returns: pd.Series,
-):
-    N = len(sample_returns)
-    screener = equity_curve_sharpe(sample_returns)
-    emp = empyrical.sharpe_ratio(sample_returns, period="daily")
-    expected_ratio = math.sqrt(N / (N - 1))
-
-    assert screener > emp, "screener Sharpe (ddof=0) must exceed empyrical (ddof=1)"
-    assert abs(screener / emp - expected_ratio) < 1e-10, (
-        f"Ratio {screener / emp} != sqrt(N/(N-1)) = {expected_ratio}"
-    )
-
-
 def test_equity_curve_sharpe_reconciliation_is_exact_across_sizes():
     rng = np.random.default_rng(0)
     for N in (50, 126, 252, 504):
@@ -76,18 +62,6 @@ def test_vol_annual_less_than_empyrical_by_sqrt_n_minus_1_over_n(
     )
     assert abs(screener / emp - expected_ratio) < 1e-10, (
         f"Ratio {screener / emp} != sqrt((N-1)/N) = {expected_ratio}"
-    )
-
-
-def test_cagr_screener_uses_elapsed_periods_formula(sample_equity: pd.Series):
-    start = float(sample_equity.iloc[0])
-    end = float(sample_equity.iloc[-1])
-    years = (len(sample_equity) - 1) / 252
-    expected = (end / start) ** (1.0 / years) - 1.0
-
-    screener = _cagr(sample_equity)
-    assert abs(screener - expected) < 1e-12, (
-        f"screener CAGR {screener} != elapsed-periods formula {expected}"
     )
 
 

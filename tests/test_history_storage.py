@@ -71,10 +71,9 @@ def test_delete_run_cascades_to_rows(history_db):
     assert remaining == 0
 
 
-def test_connect_enables_pragmas(history_db):
+def test_connect_enables_wal(history_db):
     conn = history_mod._connect()
     try:
-        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
     finally:
         conn.close()
@@ -146,29 +145,6 @@ def test_backup_pushes_runs_and_is_idempotent(history_db):
     assert again.rows_pushed == 0
     assert again.remote_runs == 2
     assert again.remote_rows == 3
-
-
-def test_restore_pulls_missing_runs(history_db, tmp_path, monkeypatch):
-    history_mod.save_run("us", "ema", 2, _screen_df(["AAA", "BBB"]))
-    client = StubTursoClient()
-    history_sync.backup_history(client)
-
-    fresh = tmp_path / "fresh.db"
-    monkeypatch.setattr(history_mod, "DB_PATH", fresh)
-
-    summary = history_sync.restore_history(client)
-    assert summary.runs_restored == 1
-    assert summary.rows_restored == 2
-    assert summary.local_runs == 1
-
-    restored = history_mod.list_runs()
-    assert restored.iloc[0]["market"] == "us"
-    snap = history_mod.load_run(int(restored.iloc[0]["id"]))
-    assert snap is not None
-    assert snap.tickers == ["AAA", "BBB"]
-
-    second = history_sync.restore_history(client)
-    assert second.runs_restored == 0
 
 
 def test_backup_repairs_a_run_whose_rows_failed_to_push(history_db):

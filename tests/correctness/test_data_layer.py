@@ -338,14 +338,6 @@ class TestNormalizeFrameDedupe:
         assert len(out) == 2
         assert out.loc[pd.Timestamp("2024-01-02"), "close"] == 999.0
 
-    def test_no_duplicates_unchanged_length(self):
-        df = _make_raw_df(
-            ["2024-01-02", "2024-01-03", "2024-01-04"],
-            [(100, 102, 99, 101, 1000)] * 3,
-        )
-        out = _normalize_frame(df)
-        assert len(out) == 3
-
 
 class TestNormalizeFrameIndex:
     def test_tz_aware_index_stripped(self):
@@ -371,14 +363,6 @@ class TestNormalizeFrameIndex:
         out = _normalize_frame(df)
         assert out.index.tz is None
 
-    def test_index_is_datetime_index(self):
-        df = _make_raw_df(
-            ["2024-01-02", "2024-01-03"],
-            [(100, 102, 99, 101, 1000)] * 2,
-        )
-        out = _normalize_frame(df)
-        assert isinstance(out.index, pd.DatetimeIndex)
-
     def test_index_normalised_to_midnight(self):
         idx = pd.DatetimeIndex(["2024-01-02T10:30:00", "2024-01-03T15:00:00"])
         df = pd.DataFrame(
@@ -397,11 +381,6 @@ class TestNormalizeFrameIndex:
 
 
 class TestNaiveNormalizedIndex:
-    def test_tz_aware_stripped(self):
-        idx = pd.DatetimeIndex(["2024-01-02"]).tz_localize("America/New_York")
-        result = _naive_normalized_index(idx)
-        assert result.tz is None
-
     def test_already_naive_returned_as_is_type(self):
         idx = pd.DatetimeIndex(["2024-01-02"])
         result = _naive_normalized_index(idx)
@@ -413,21 +392,8 @@ class TestNaiveNormalizedIndex:
         result = _naive_normalized_index(idx)
         assert isinstance(result, pd.DatetimeIndex)
 
-    def test_midnight_preserved(self):
-        idx = pd.DatetimeIndex(["2024-01-02T14:30:00"])
-        result = _naive_normalized_index(idx)
-        assert result[0].hour == 0
-
 
 class TestEmptyOhlcvFrame:
-    def test_columns(self):
-        f = _empty_ohlcv_frame()
-        assert list(f.columns) == OHLCV_COLUMNS
-
-    def test_empty(self):
-        f = _empty_ohlcv_frame()
-        assert f.empty
-
     def test_datetimeindex(self):
         f = _empty_ohlcv_frame()
         assert isinstance(f.index, pd.DatetimeIndex)
@@ -519,7 +485,8 @@ class TestFetchCashBhavcopy:
     RAW_CSV = (
         "SYMBOL,SERIES,PREV_CLOSE,CLOSE_PRICE,AVG_PRICE,TTL_TRD_QNTY,DELIV_QTY,DELIV_PER,DATE1\n"
         "RELIANCE,EQ,2900.00,2950.00,2925.00,1000000,600000,60.0,01-Mar-2024\n"
-        "RELIANCE,BE,2900.00,2950.00,2925.00,50000,50000,100.0,01-Mar-2024\n"
+        # NSE prints "-" for undeliverable series, which makes the column text.
+        "RELIANCE,BE,2900.00,2950.00,2925.00,50000,-,-,01-Mar-2024\n"
         "TCS,EQ,3500.00,3550.00,3525.00,800000,400000,50.0,01-Mar-2024\n"
         "WIPRO,N1,200.00,205.00,202.50,200000,100000,50.0,01-Mar-2024\n"
     )

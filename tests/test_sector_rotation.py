@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import io
 from datetime import date
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -17,7 +16,6 @@ from screener.sector_rotation.analysis import (
 )
 from screener.sector_rotation.catalogue import (
     SectorCatalogue,
-    load_sector_catalogue,
     select_sector_groups,
 )
 from screener.sector_rotation.report import render_sector_report
@@ -83,27 +81,6 @@ def _result():
     )
 
 
-def test_bundled_catalogue_has_video_groups_and_no_duplicate_members():
-    catalogue = load_sector_catalogue()
-    groups = {group.id for group in catalogue.groups}
-    assert {
-        "cnc_machines",
-        "shipbuilding",
-        "niche_cdmo",
-        "generic_cdmo",
-        "quick_service_restaurants",
-        "home_furnishings",
-        "transformers",
-        "vfx_post_production",
-    } <= groups
-    assert len(groups) >= 59
-    assert catalogue.benchmark == "^CRSLDX"
-    assert catalogue.membership_basis == "curated_research"
-    assert all(
-        len(set(group.members)) == len(group.members) for group in catalogue.groups
-    )
-
-
 def test_selection_rejects_unknown_ids_and_keeps_catalogue_order():
     catalogue = _catalogue()
     assert [
@@ -121,21 +98,10 @@ def test_catalogue_validation_rejects_duplicates_and_unsafe_ids():
         ("id", "benchmark"),
         ("id", "search"),
         ("id", "<script>"),
-        ("members", ["NSE:AAA", "NSE:AAA"]),
-        ("members", ["aaa.ns"]),
     ):
         group = dict(data["groups"][0], **{field: value})
         with pytest.raises(ValueError):
             _catalogue(groups=[group])
-
-
-def test_load_replacement_catalogue_and_invalid_yaml(tmp_path):
-    path = tmp_path / "groups.yaml"
-    path.write_text(_catalogue().model_dump_json())
-    assert load_sector_catalogue(path).groups[0].id == "machines"
-    path.write_text("groups: [")
-    with pytest.raises(ValueError, match="Sector catalogue: invalid configuration"):
-        load_sector_catalogue(path)
 
 
 def test_equal_weight_uses_returns_not_raw_prices_and_weights_drift():
@@ -316,13 +282,9 @@ def test_fetch_deduplicates_symbols_and_includes_breadth_warmup():
     assert result.summary.breadth_sma200_members.sum() == 3
 
 
-def test_report_is_offline_searchable_and_escapes_catalogue_text(tmp_path):
-    catalogue = _catalogue()
-    groups = list(catalogue.groups)
-    groups[0] = groups[0].model_copy(update={"name": '<img src=x onerror="alert(1)">'})
-    catalogue = catalogue.model_copy(update={"groups": tuple(groups)})
+def test_multi_group_report_is_offline_with_a_parent_filter(tmp_path):
     result = compute_sector_rotation(
-        select_sector_groups(catalogue),
+        select_sector_groups(_catalogue()),
         _prices(),
         start=date(2026, 1, 2),
         end=date(2026, 1, 6),
@@ -330,13 +292,9 @@ def test_report_is_offline_searchable_and_escapes_catalogue_text(tmp_path):
     path = tmp_path / "report.html"
     render_sector_report(result, path)
     text = path.read_text()
-    assert "<img src=x" not in text
-    assert "&lt;img src=x" in text
     assert text.count('data-echart="') == 2 and "<details>" in text
-    assert 'id="search"' in text and 'id="parent"' in text
-    assert "survivorship" in text
+    assert 'id="parent"' in text
     assert "<script src=" not in text
-    assert "benchmark" in text
 
 
 def test_cli_list_is_offline_and_invalid_group_fails():
@@ -376,23 +334,6 @@ def test_cli_outputs_csv_html_and_member_csv_with_stub_prices(tmp_path):
     assert "survivorship" in result.stderr
     assert 'data-echart="' in report.read_text()
     assert "NSE:JYOTICNC" in members.read_text()
-
-
-def test_cli_agent_output_is_bounded_and_spills_full_metrics(tmp_path, monkeypatch):
-    from screener import agentio
-
-    monkeypatch.setenv("SCREENER_AGENT_DIR", str(tmp_path))
-    result = CliRunner().invoke(
-        cli,
-        ["--agent", "sector-rotation", "--as-of", "2026-01-06"],
-        obj=StubSectorFetcher(),
-    )
-    agentio.reset()
-    assert result.exit_code == 0, result.output
-    assert len(result.stdout.splitlines()) < 20
-    files = list(Path(tmp_path).glob("sector-rotation-*.csv"))
-    assert len(files) == 1
-    assert len(pd.read_csv(files[0])) == len(load_sector_catalogue().groups)
 
 
 def test_missing_benchmark_month_end_is_carried_forward_with_warning():

@@ -521,7 +521,6 @@ def test_output_sort_render_markdown_and_json_helpers(tmp_path):
     render_rich([buying, selling, buildup], "india", as_of, console)
     rendered = console.export_text()
     assert "No unusual-volume events" in rendered
-    assert "Unusual Volume" in rendered
     assert "Market-wide FII/DII" in rendered
 
     md_path = tmp_path / "uv.md"

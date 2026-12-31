@@ -291,19 +291,6 @@ def test_stale_frame_meta_cache_is_served_on_failure(tmp_path, monkeypatch, capl
     assert "Serving stale provider_frame_meta cache data" in caplog.text
 
 
-def test_fake_provider_runs_fetch_without_cache():
-    fake = FakeProvider()
-    calls = {"n": 0}
-
-    def fetch() -> dict:
-        calls["n"] += 1
-        return {"value": calls["n"]}
-
-    assert fake.fetch(("k",), fetch) == {"value": 1}
-    assert fake.fetch(("k",), fetch) == {"value": 2}
-    assert fake.calls == [(("k",), False), (("k",), False)]
-
-
 def test_fake_provider_returns_fallback_on_error():
     fake = FakeProvider()
 

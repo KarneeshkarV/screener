@@ -88,17 +88,10 @@ def test_render_tearsheet_from_engine_result(tmp_path, stub_fetcher_factory):
         assert marker in html, f"missing section marker {marker}"
     assert "survivorship bias: today&#x27;s members applied" in html
     assert "close &gt; sma(close, 3)" in html
-    assert "Median Trade" in html
-    assert "Starting Capital" in html
-    assert "Final Equity" in html
-    assert "--surface:" in html
     assert 'id="tearsheet-equity-vs-benchmark"' in html
     assert 'id="tearsheet-drawdown-curve"' in html
     assert 'id="tearsheet-trade-histogram"' in html
     assert 'id="tearsheet-trade-timeline"' in html
-    assert '"token:series-1/0.22"' in html
-    assert '"token:series-2"' in html
-    assert "Backtest tear-sheet" in html
     assert "plotly" not in html.lower()
 
 

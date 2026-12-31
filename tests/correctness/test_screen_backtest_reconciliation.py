@@ -118,7 +118,6 @@ _SPECS = _registered_specs()
 _EXPRESSION_SPECS = [
     pytest.param(spec, id=name) for name, spec in _SPECS if spec.kind == "expression"
 ]
-_CALLABLE_NAMES = [name for name, spec in _SPECS if spec.kind == "callable"]
 
 assert len(_EXPRESSION_SPECS) >= 30, "expression-strategy sweep shrank unexpectedly"
 
@@ -281,12 +280,6 @@ def test_the_fixture_makes_the_equality_sweep_non_vacuous(
         "the fixture panel produced candidates for only "
         f"{sorted(sweep_record['non_empty'])}; the equality sweep is near-vacuous"
     )
-
-
-def test_callable_strategies_are_skipped_by_kind_not_by_name() -> None:
-    assert _CALLABLE_NAMES, "the callable escape hatch is untested if none exist"
-    for name in _CALLABLE_NAMES:
-        assert not isinstance(strategy_registry.get(name), ExpressionStrategySpec)
 
 
 def _snapshot_row(bars: pd.DataFrame, as_of: pd.Timestamp) -> dict[str, float]:

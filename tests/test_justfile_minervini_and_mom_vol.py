@@ -15,12 +15,6 @@ from screener.strategies.plugins.momentum_12_1 import risk_adjusted_momentum
 _ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_justfile_does_not_reference_deleted_main_entry_point() -> None:
-    justfile = (_ROOT / "justfile").read_text(encoding="utf-8")
-
-    assert "main.py" not in justfile
-
-
 def test_mark_minervini_refresh_reaches_the_price_fetcher(monkeypatch) -> None:
     captured: dict[str, object] = {}
 

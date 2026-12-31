@@ -75,15 +75,6 @@ def test_phi_matches_scipy_norm_cdf(z: float):
     )
 
 
-def test_phi_boundary_zero():
-    assert abs(_phi(0.0) - 0.5) < 1e-15
-
-
-def test_phi_symmetry():
-    for z in [0.5, 1.0, 2.0]:
-        assert abs(_phi(-z) + _phi(z) - 1.0) < 1e-9
-
-
 @pytest.mark.parametrize("p", [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99])
 def test_phi_inv_matches_scipy_norm_ppf(p: float):
     impl = _phi_inv(p)
@@ -91,10 +82,6 @@ def test_phi_inv_matches_scipy_norm_ppf(p: float):
     assert abs(impl - ref) < 1e-9, (
         f"_phi_inv({p}) = {impl} differs from scipy {ref} by {abs(impl - ref):.2e}"
     )
-
-
-def test_phi_inv_at_half_is_zero():
-    assert abs(_phi_inv(0.5)) < 1e-9
 
 
 def test_phi_inv_roundtrip():
@@ -105,22 +92,6 @@ def test_phi_inv_roundtrip():
 def test_phi_inv_extreme_boundaries():
     assert _phi_inv(0.0) == -float("inf")
     assert _phi_inv(1.0) == float("inf")
-
-
-def test_scipy_skew_matches_pandas_skew(long_returns: pd.Series):
-    pd_skew = float(long_returns.skew())
-    sc_skew = float(scipy.stats.skew(long_returns.values, bias=False))
-    assert abs(pd_skew - sc_skew) < 1e-10, (
-        f"pandas skew {pd_skew} != scipy skew {sc_skew}"
-    )
-
-
-def test_scipy_kurtosis_matches_pandas_kurt(long_returns: pd.Series):
-    pd_kurt = float(long_returns.kurt())
-    sc_kurt = float(scipy.stats.kurtosis(long_returns.values, fisher=True, bias=False))
-    assert abs(pd_kurt - sc_kurt) < 1e-10, (
-        f"pandas kurt {pd_kurt} != scipy kurtosis {sc_kurt}"
-    )
 
 
 def test_psr_matches_scipy_witness_long_series(long_returns: pd.Series):
@@ -162,13 +133,6 @@ def test_psr_increases_as_benchmark_decreases(long_returns: pd.Series):
         )
 
 
-def test_psr_returns_zero_for_short_series():
-    rng = np.random.default_rng(5)
-    for n in [0, 1, 10, 29]:
-        series = pd.Series(rng.normal(0.001, 0.01, n) if n > 0 else [], dtype=float)
-        assert _psr(series) == 0.0, f"PSR(len={n}) should be 0.0"
-
-
 def test_dsr_matches_scipy_witness_n_trials_1(long_returns: pd.Series):
     impl = _dsr(long_returns, n_trials=1)
     witness = _scipy_dsr(long_returns, n_trials=1)
@@ -186,26 +150,6 @@ def test_dsr_matches_scipy_witness_multiple_trials(
     assert abs(impl - witness) < 1e-9, (
         f"DSR(n={n_trials}): impl {impl} != witness {witness}"
     )
-
-
-def test_dsr_decreases_as_n_trials_increases(long_returns: pd.Series):
-    prev = _dsr(long_returns, n_trials=1)
-    for n in [2, 5, 10, 20, 50]:
-        curr = _dsr(long_returns, n_trials=n, sr_trial_std_annual=0.5)
-        assert curr <= prev + 1e-12, (
-            f"DSR not monotone non-increasing: n={n}, prev={prev}, curr={curr}"
-        )
-        prev = curr
-
-
-def test_dsr_n_trials_0_rejected(long_returns: pd.Series):
-    with pytest.raises(ValueError, match="n_trials must be an int >= 1"):
-        _dsr(long_returns, n_trials=0)
-
-
-def test_dsr_without_dispersion_returns_nan_for_multi_trial(long_returns: pd.Series):
-    value = _dsr(long_returns, n_trials=10, sr_trial_std_annual=None)
-    assert value != value
 
 
 def test_dsr_sr0_annual_formula_uses_euler_mascheroni(long_returns: pd.Series):

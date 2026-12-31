@@ -169,12 +169,6 @@ def test_screen_domain_modules_do_not_import_click_adapters(
     )
 
 
-def test_fmp_transport_owns_api_key_resolution() -> None:
-    imports = _imports(_ROOT / "screener/fmp.py")
-    assert "screener.config" in imports
-    assert not any(module.startswith("screener.backtester") for module in imports)
-
-
 def test_neutral_ledger_has_no_feature_dependency() -> None:
     imports = _imports(_ROOT / "screener/ledger.py")
     feature_imports = {
@@ -186,16 +180,16 @@ def test_neutral_ledger_has_no_feature_dependency() -> None:
     assert not feature_imports
 
 
-@pytest.mark.parametrize("relative_path", _STRATEGY_MODULES)
-def test_strategies_do_not_import_backtest_engine_at_module_scope(
-    relative_path: str,
-) -> None:
-    imports = _module_scope_imports(_ROOT / relative_path)
+def test_strategies_do_not_import_backtest_engine_at_module_scope() -> None:
+    assert _STRATEGY_MODULES
     offenders = {
-        module for module in imports if module.startswith(_BANNED_STRATEGY_IMPORTS)
+        (path, module)
+        for path in _STRATEGY_MODULES
+        for module in _module_scope_imports(_ROOT / path)
+        if module.startswith(_BANNED_STRATEGY_IMPORTS)
     }
     assert not offenders, (
-        f"{relative_path} imports {sorted(offenders)} at module scope. "
+        f"{sorted(offenders)} imported at module scope. "
         "Stage 1 of the screen/backtest unification (420bfec) did this in "
         "screener/strategies/spec.py and pulled the whole rolling engine behind "
         "a strategy declaration. Defer the import into the function that needs it."

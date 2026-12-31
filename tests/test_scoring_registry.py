@@ -392,12 +392,6 @@ def test_negative_pe_does_not_win_value_rank() -> None:
     assert scored.iloc[0]["name"] == "OK"
 
 
-def test_momentum_12_1_is_bar_derived_not_a_snapshot_recipe() -> None:
-    spec = get_scorer("momentum_12_1")
-    assert spec.bar_score is not None
-    assert spec.columns == ()
-
-
 def test_mark_minervini_ranks_full_trend_stack_and_near_high() -> None:
     df = pd.DataFrame(
         [

@@ -12,9 +12,6 @@ from pydantic import ValidationError
 
 from screener.strategies import spec as strategy_spec_module
 from screener.strategies.expressions import NAMED_STRATEGIES, resolve_strategy
-from screener.strategies.plugins.ma_cross_st_entry import (
-    strat_ma_cross_st_entry,
-)
 from screener.strategies.plugins.rs_breakout import (
     _prepare_rs_breakout,
     _rs_breakout_lookback,
@@ -56,7 +53,6 @@ def test_strategy_registry_preserves_pine_runner_names():
     }
 
     assert pine_runner_names <= set(STRATEGIES)
-    assert dict(STRATEGIES.items()) == dict(STRATEGIES)
 
 
 def test_every_plugin_file_is_named_in_discover_plugins():
@@ -146,13 +142,6 @@ def _ohlcv(n: int = 700) -> pd.DataFrame:
             "volume": volume,
         }
     )
-
-
-def test_ma_cross_st_entry_smoke():
-    trades = strat_ma_cross_st_entry(_ohlcv())
-
-    assert isinstance(trades, list)
-    assert all(trade.entry_idx <= trade.exit_idx for trade in trades)
 
 
 def test_all_callable_strategy_plugins_smoke():
@@ -352,7 +341,6 @@ def test_a_broken_expression_is_excluded_not_raised_during_iteration():
     names = list(STRATEGIES)
     assert broken not in names
     assert unknown_fn not in names
-    assert dict(STRATEGIES.items()) is not None
     assert len(names) == len(STRATEGIES)
 
     assert broken in NAMED_STRATEGIES

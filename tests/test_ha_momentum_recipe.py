@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from screener.factors.recipes import HA_STREAK_MIN, ha_momentum
+from screener.factors.recipes import ha_momentum
 
 
 def _ohlc_with_a_break(n: int = 320, break_at: int = -8) -> dict[str, pd.Series]:
@@ -17,7 +17,6 @@ def _ohlc_with_a_break(n: int = 320, break_at: int = -8) -> dict[str, pd.Series]
 
 
 def test_the_streak_restarts_at_one_after_a_bearish_candle() -> None:
-    assert HA_STREAK_MIN == 3
     scored = ha_momentum(**_ohlc_with_a_break())
 
     assert scored.iloc[-8:-6].isna().all(), "the bearish bars carry no score"

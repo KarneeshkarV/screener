@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from datetime import date
 from importlib.resources import files
 from urllib.parse import urlsplit
@@ -122,12 +121,15 @@ REVIEWED_NSE_SYMBOLS = frozenset(
 )
 
 
-def _india_catalogue_data():
-    return yaml.safe_load(
-        files("screener.sector_rotation")
-        .joinpath("sector_groups.yaml")
-        .read_text(encoding="utf-8")
-    )
+@pytest.fixture(scope="module")
+def india_catalogue():
+    return load_sector_catalogue(market="india")
+
+
+@pytest.fixture(scope="module")
+def india_source_groups():
+    text = files("screener.sector_rotation").joinpath("sector_groups.yaml").read_text()
+    return yaml.safe_load(text)["groups"]
 
 
 def test_india_catalogue_preserves_original_video_ids_and_timestamps():
@@ -164,43 +166,39 @@ def test_india_catalogue_preserves_original_video_ids_and_timestamps():
         {"carbon_battery_materials", "luxury_consumption"},
     ],
 )
-def test_india_catalogue_expands_distinct_exposure_areas(required_ids):
-    catalogue = load_sector_catalogue(market="india")
-    groups = {group.id for group in catalogue.groups}
+def test_india_catalogue_expands_distinct_exposure_areas(india_catalogue, required_ids):
+    groups = {group.id for group in india_catalogue.groups}
     assert len(groups - ORIGINAL_VIDEO_TIMESTAMPS.keys()) >= 25
     assert required_ids <= groups
 
 
-@pytest.mark.parametrize(
-    "group", _india_catalogue_data()["groups"], ids=lambda g: g["id"]
-)
-def test_india_catalogue_every_group_has_details_and_primary_sources(group):
-    assert isinstance(group["description"], str) and group["description"].strip()
-    for field in ("drivers", "risks", "sources"):
-        assert isinstance(group[field], list) and group[field]
-        assert all(isinstance(item, str) and item.strip() for item in group[field])
-        assert len(group[field]) == len(set(group[field]))
-    for source in group["sources"]:
-        parsed = urlsplit(source)
-        assert parsed.scheme in {"http", "https"} and parsed.hostname
-        assert not parsed.username and not parsed.password
-        assert parsed.hostname not in {"youtube.com", "www.youtube.com", "youtu.be"}
-    assert any("nseindia.com/" in source for source in group["sources"])
-    assert any("nseindia.com/" not in source for source in group["sources"])
+def test_india_catalogue_every_group_has_details_and_primary_sources(
+    india_source_groups,
+):
+    for group in india_source_groups:
+        name = group["id"]
+        assert isinstance(group["description"], str), name
+        assert group["description"].strip(), name
+        for field in ("drivers", "risks", "sources"):
+            items = group[field]
+            assert isinstance(items, list) and items, (name, field)
+            assert all(isinstance(i, str) and i.strip() for i in items), (name, field)
+            assert len(items) == len(set(items)), (name, field)
+        hosts = {urlsplit(source).hostname for source in group["sources"]}
+        assert hosts.isdisjoint({"youtube.com", "www.youtube.com", "youtu.be"}), name
+        assert any("nseindia.com/" in source for source in group["sources"]), name
+        assert any("nseindia.com/" not in source for source in group["sources"]), name
 
 
-@pytest.mark.parametrize(
-    "group", _india_catalogue_data()["groups"], ids=lambda g: g["id"]
-)
-def test_india_catalogue_members_match_reviewed_nse_symbols(group):
-    members = group["members"]
-    assert members and len(members) == len(set(members))
-    assert all(re.fullmatch(r"NSE:[A-Z0-9_&-]+", member) for member in members)
-    assert {member.removeprefix("NSE:") for member in members} <= REVIEWED_NSE_SYMBOLS
-    if group["id"] not in ORIGINAL_VIDEO_TIMESTAMPS:
-        assert 3 <= len(members) <= 7
-        assert "video_at" not in group
-        assert "video" not in group["description"].lower()
+def test_india_catalogue_members_match_reviewed_nse_symbols(india_source_groups):
+    for group in india_source_groups:
+        name, members = group["id"], group["members"]
+        unreviewed = {m.removeprefix("NSE:") for m in members} - REVIEWED_NSE_SYMBOLS
+        assert not unreviewed, name
+        if name not in ORIGINAL_VIDEO_TIMESTAMPS:
+            assert 3 <= len(members) <= 7, name
+            assert "video_at" not in group, name
+            assert "video" not in group["description"].lower(), name
 
 
 def test_india_catalogue_retains_membership_and_return_limitations():
@@ -272,6 +270,8 @@ def test_india_catalogue_uses_reviewed_corporate_action_symbols():
         ("energy", "oil_gas_production"),
     ],
 )
-def test_added_india_sector_and_related_industries_share_parent_filter(group_ids):
-    groups = {group.id: group for group in load_sector_catalogue().groups}
+def test_added_india_sector_and_related_industries_share_parent_filter(
+    india_catalogue, group_ids
+):
+    groups = {group.id: group for group in india_catalogue.groups}
     assert len({groups[group_id].parent for group_id in group_ids}) == 1

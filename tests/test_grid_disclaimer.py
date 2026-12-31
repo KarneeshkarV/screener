@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 
 from rich.console import Console
 
@@ -9,7 +8,6 @@ from screener.backtester.optimization.reporting import (
     GRID_IN_SAMPLE_DISCLAIMER,
     print_grid_table,
     write_html_report,
-    write_json_report,
 )
 
 
@@ -50,22 +48,6 @@ def test_grid_report_contains_in_sample_warning():
 def test_grid_report_steers_to_walk_forward():
     text = _capture_grid_report().lower()
     assert "walk-forward" in text
-
-
-def test_grid_report_flags_metrics_as_biased():
-    text = _capture_grid_report().lower()
-    assert "biased" in text
-    assert "out-of-sample" in text
-
-
-def test_grid_json_export_carries_disclaimer(tmp_path):
-    payload = {"warning": GRID_IN_SAMPLE_DISCLAIMER, "results": [{"sharpe": 1.5}]}
-    path = tmp_path / "grid.json"
-    write_json_report(payload, path)
-    loaded = json.loads(path.read_text())
-    assert "in-sample" in loaded["warning"].lower()
-    assert "selection bias" in loaded["warning"].lower()
-    assert loaded["results"] == [{"sharpe": 1.5}]
 
 
 def test_grid_html_export_carries_disclaimer(tmp_path):

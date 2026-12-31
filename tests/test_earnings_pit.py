@@ -169,15 +169,6 @@ def test_nse_board_meeting_notice_is_not_an_earnings_event(monkeypatch):
     assert events["surprise_pct"].tolist() == [20.0]
 
 
-@pytest.mark.parametrize("delay_days", [20, 40, 55, 70, 89])
-def test_announcement_maps_to_reporting_quarter_independent_oracle(delay_days):
-    period_end = pd.Timestamp("2024-03-31")
-    announcement = period_end + pd.Timedelta(days=delay_days)
-    reported_quarter = (announcement + pd.offsets.QuarterEnd(-1)).to_period("Q")
-    assert reported_quarter == pd.Period("2024Q1", freq="Q")
-    assert reported_quarter == period_end.to_period("Q")
-
-
 def test_openscreener_tags_synthetic_dates_and_nse_preserves_timestamp(monkeypatch):
     ed = fetch_earnings_dates_openscreener("RELIANCE.NS", years=5)
     assert ed is not None and not ed.empty

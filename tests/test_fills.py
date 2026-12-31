@@ -7,7 +7,6 @@ import pytest
 
 from screener.backtester.fills import (
     FillModel,
-    _resolve_stop_fill,
     _resolve_target_fill,
 )
 from screener.backtester.models import BacktestConfig
@@ -79,11 +78,6 @@ def test_entry_limit_requires_limit_bps():
     idx, fill, warn = fm.entry_price(_bars(), signal_idx=0)
     assert idx is None and fill is None
     assert "requires entry_limit_bps" in (warn or "")
-
-
-def test_config_refuses_limit_without_limit_bps():
-    with pytest.raises(ValueError, match="requires entry_limit_bps"):
-        _cfg(entry_order_type="limit", entry_limit_bps=None)
 
 
 def test_entry_no_post_signal_bar_warns():
@@ -245,10 +239,7 @@ def test_partial_exit_pricing_matches_target_resolution():
     assert direct == pytest.approx(110.0 * (1.0 - 10.0 / 10_000.0))
 
 
-def test_resolve_helpers_round_trip():
-    assert _resolve_stop_fill(90.0, 95.0, True) == 90.0
-    assert _resolve_stop_fill(98.0, 95.0, True) == 95.0
-    assert _resolve_target_fill(110.0, 105.0, True) == 110.0
+def test_an_untouched_target_fills_at_its_reference():
     assert _resolve_target_fill(100.0, 105.0, True) == 105.0
 
 

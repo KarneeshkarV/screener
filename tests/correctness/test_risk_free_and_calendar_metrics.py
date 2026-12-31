@@ -212,7 +212,7 @@ def test_expected_shortfall_95_mean_of_left_tail():
     assert abs(_expected_shortfall(returns, alpha=0.95) - expected) < 1e-12
 
 
-def test_compute_metrics_emits_new_keys_and_slot_occupancy_label():
+def test_compute_metrics_emits_calendar_and_tail_risk_keys():
     idx = pd.date_range("2022-01-03", periods=40, freq="B")
     equity = pd.Series(np.linspace(100.0, 110.0, len(idx)), index=idx)
     metrics = compute_metrics(equity, pd.Series(dtype=float), [], slot_count=1)

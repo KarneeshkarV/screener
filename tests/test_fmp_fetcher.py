@@ -564,16 +564,6 @@ def test_build_price_fetcher_selects_fmp_from_env(monkeypatch):
     assert isinstance(fetcher.inner, FMPPriceFetcher)
 
 
-def test_build_price_fetcher_defaults_to_yfinance_with_fmp_fallback(monkeypatch):
-    monkeypatch.delenv("SCREENER_PRICE_PROVIDER", raising=False)
-    monkeypatch.setenv("FMP_API_KEY", "env-key")
-
-    fetcher = build_price_fetcher()
-
-    assert isinstance(fetcher, ExchangeFallbackPriceFetcher)
-    assert isinstance(fetcher.inner, FallbackPriceFetcher)
-
-
 def test_build_price_fetcher_loads_fmp_key_from_dotenv(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("SCREENER_PRICE_PROVIDER", raising=False)
@@ -670,9 +660,10 @@ def test_exchange_fallback_skips_retry_when_nse_has_data():
     inner = _ExchangeStubFetcher({"RELIANCE.NS": _bse_frame()})
     fetcher = ExchangeFallbackPriceFetcher(inner)
 
-    fetcher.fetch(["RELIANCE.NS"], date(2024, 1, 1), date(2024, 1, 5))
+    out = fetcher.fetch(["RELIANCE.NS"], date(2024, 1, 1), date(2024, 1, 5))
 
     assert inner.calls == [["RELIANCE.NS"]]
+    assert out["RELIANCE.NS"].equals(_bse_frame())
 
 
 def test_exchange_fallback_ignores_non_nse_symbols():

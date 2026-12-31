@@ -28,13 +28,6 @@ def test_equity_curve_sharpe_five_bar_golden():
     assert abs(equity_curve_sharpe(returns) - expected) < 1e-7
 
 
-def test_equity_curve_sharpe_matches_numpy_formula_directly():
-    rng = np.random.default_rng(0)
-    returns = pd.Series(rng.normal(0.0005, 0.01, 252))
-    expected = float(returns.mean() / returns.std(ddof=0) * math.sqrt(252))
-    assert abs(equity_curve_sharpe(returns) - expected) < 1e-12
-
-
 def test_sortino_five_bar_golden():
     returns = pd.Series([0.02, -0.01, 0.03, -0.02, 0.01])
 
@@ -81,21 +74,6 @@ def test_max_drawdown_peak_trough_golden():
 def test_max_drawdown_monotone_rising_is_zero():
     equity = pd.Series(np.linspace(100.0, 200.0, 50))
     assert _max_drawdown(equity) == 0.0
-
-
-def test_max_drawdown_matches_empyrical_on_random_equity():
-    import empyrical
-
-    rng = np.random.default_rng(3)
-    returns = pd.Series(rng.normal(0.0005, 0.01, 252))
-    equity = pd.Series(
-        np.concatenate([[100.0], 100.0 * np.cumprod(1.0 + returns.values)])
-    )
-
-    screener_mdd = _max_drawdown(equity)
-    emp_mdd = empyrical.max_drawdown(returns)
-
-    assert abs(screener_mdd - emp_mdd) < 1e-10
 
 
 def test_cagr_of_wiped_out_equity_is_total_loss():

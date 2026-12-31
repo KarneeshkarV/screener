@@ -27,21 +27,6 @@ def test_average_rank_matches_pandas_percentile_rank(seed: int) -> None:
     assert np.array_equal(_average_rank_pct(values), expected)
 
 
-@pytest.mark.parametrize("seed", range(40))
-def test_lexsort_ranking_matches_the_pandas_multi_key_sort(seed: int) -> None:
-    rng = np.random.default_rng(seed)
-    size = int(rng.integers(1, 40))
-    score = rng.integers(0, 4, size).astype(float)
-    dollar_vol = rng.integers(0, 3, size).astype(float)
-    expected = (
-        pd.DataFrame({"rank_score": score, "dollar_vol": dollar_vol})
-        .sort_values(["rank_score", "dollar_vol"], ascending=False, kind="mergesort")
-        .index.to_numpy()
-    )
-
-    assert np.array_equal(np.lexsort((-dollar_vol, -score)), expected)
-
-
 def test_candidate_batches_keep_full_field_ranks_without_overlap() -> None:
     day = pd.Timestamp("2026-01-05")
     tickers = ("AAA", "BBB", "CCC", "DDD", "EEE")

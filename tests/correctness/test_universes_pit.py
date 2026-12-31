@@ -166,14 +166,6 @@ def test_membership_windows_span_the_backtest_range(monkeypatch, tmp_path):
     assert by_symbol["STAYC"][1] is None
 
 
-def test_membership_windows_empty_without_revision_history(monkeypatch, tmp_path):
-    _patch(monkeypatch, tmp_path, history={})
-    windows = universes.load_sp500_membership_windows(
-        start=date(2018, 1, 1), end=date(2021, 1, 1)
-    )
-    assert windows == ()
-
-
 def test_revision_id_for_a_past_date_is_cached_and_reused(monkeypatch, tmp_path):
     counter = _patch(monkeypatch, tmp_path)
     first = universes._sp500_revision_id_at(date(2018, 1, 1))

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import atexit
+import importlib.util
 import os
 import shutil
+import socket
 import tempfile
 from collections.abc import Iterable
 from datetime import date
@@ -14,10 +16,7 @@ def _use_throwaway_home_before_screener_is_imported() -> None:
     atexit.register(shutil.rmtree, home, True)
     os.environ["HOME"] = home
     for name in (
-        "SCREENER_OPTIMIZER_TRIALS_DB",
-        "SCREENER_HISTORY_DB",
-        "SCREENER_AGENT_DIR",
-        "SCREENER_PRICE_PROVIDER",
+        *(n for n in os.environ if n.startswith("SCREENER_")),
         "XDG_CACHE_HOME",
         "XDG_CONFIG_HOME",
         "XDG_DATA_HOME",
@@ -26,7 +25,8 @@ def _use_throwaway_home_before_screener_is_imported() -> None:
         "TURSO_AUTH_TOKEN",
         "FMP_API_KEY",
     ):
-        os.environ.pop(name, None)
+        if name != "SCREENER_LIVE_TESTS":
+            os.environ.pop(name, None)
 
 
 _use_throwaway_home_before_screener_is_imported()
@@ -35,6 +35,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import pytest  # noqa: E402
 
+from screener import resilience  # noqa: E402
 from screener.providers import FakeProvider  # noqa: E402
 
 
@@ -44,6 +45,53 @@ def _isolate_optimizer_trials_db(monkeypatch, tmp_path):
         "SCREENER_OPTIMIZER_TRIALS_DB",
         str(tmp_path / "optimizer_trials.db"),
     )
+
+
+@pytest.fixture(autouse=True)
+def offline(request, monkeypatch):
+    """Refuse real connections and give each test fresh provider state."""
+    if "network" in request.keywords:
+        yield
+        return
+    refused = []
+
+    def refuse(target):
+        refused.append(target)
+        # Failed is not an Exception, so provider fallbacks cannot swallow it.
+        pytest.fail(f"offline test tried to reach {target}")
+
+    def local_only(original):
+        def connect(sock, address):
+            if sock.family != socket.AF_UNIX:
+                refuse(address)
+            return original(sock, address)
+
+        return connect
+
+    for name in ("connect", "connect_ex"):
+        original = getattr(socket.socket, name)
+        monkeypatch.setattr(socket.socket, name, local_only(original))
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a, **k: refuse(host))
+    # yfinance talks through libcurl, which bypasses the socket module.
+    if importlib.util.find_spec("curl_cffi"):
+        monkeypatch.setattr(
+            "curl_cffi.requests.Session.request",
+            lambda self, method, url, *a, **k: refuse(url),
+        )
+    # A project .env would restore the SCREENER_ settings cleared above.
+    monkeypatch.setattr("screener.config._DOTENV_LOADED", True)
+    # Breakers, rate limits and the holiday calendar are process-wide. Without a
+    # reset, one test's simulated outage or calendar decides the next test's result.
+    monkeypatch.setattr(resilience, "_BREAKERS", {})
+    monkeypatch.setattr(resilience._RATE_LIMITER, "_next_allowed", {})
+    monkeypatch.setitem(
+        resilience.call_with_resilience.__kwdefaults__, "sleep", lambda _seconds: None
+    )
+    monkeypatch.setattr("screener.unusual_volume.nse_client._CALENDAR._holidays", {})
+    monkeypatch.setattr("screener.backtester.data._retry_sleep", lambda _seconds: None)
+    yield
+    # A failure raised in a background thread never reaches the test itself.
+    assert not refused, f"offline test tried to reach {refused}"
 
 
 def make_bars(

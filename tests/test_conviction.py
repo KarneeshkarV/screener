@@ -251,6 +251,7 @@ def test_past_as_of_skips_latest_only_fundamentals_and_pledge(monkeypatch):
         "_load_pledge",
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("pledge leaked")),
     )
+    monkeypatch.setattr(conviction_mod, "_load_delivery", lambda *a, **k: None)
 
     card = build_conviction_card("RELIANCE", "india", as_of, fetcher)
     by_name = {p.name: p for p in card.pillars}

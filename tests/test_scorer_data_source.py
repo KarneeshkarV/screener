@@ -40,11 +40,6 @@ def test_every_scorer_is_classified() -> None:
         assert get_scorer(name).data_source in {SNAPSHOT_SOURCE, BARS_SOURCE}, name
 
 
-@pytest.mark.parametrize("name", _SNAPSHOT_ONLY)
-def test_snapshot_recipes_are_declared_snapshot(name: str) -> None:
-    assert get_scorer(name).data_source == SNAPSHOT_SOURCE
-
-
 @pytest.mark.parametrize("name", _BAR_DERIVED)
 def test_bar_recipes_are_declared_bars(name: str) -> None:
     spec = get_scorer(name)

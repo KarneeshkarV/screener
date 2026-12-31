@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5]
     outputs:
       count: ${{ strategy.job-total }}
     steps:
@@ -63,18 +63,32 @@ jobs:
       - *sync
       - name: Run tests with coverage
         env:
-          SHARD_INDEX: ${{ strategy.job-index }}
-          SHARD_COUNT: ${{ strategy.job-total }}
+          JOB_INDEX: ${{ strategy.job-index }}
+          JOB_COUNT: ${{ strategy.job-total }}
           PYTHONHASHSEED: "0"
-          COVERAGE_FILE: coverage.${{ strategy.job-index }}
-        run: uv run python -m pytest -p scripts.ci_shard --cov --cov-report= --cov-fail-under=0
+        # Runners have four cores and pytest uses one, so each runs two shards.
+        run: |
+          export SHARD_COUNT=$((JOB_COUNT * 2))
+          shards=("$JOB_INDEX" "$((JOB_INDEX + JOB_COUNT))")
+          pids=()
+          for shard in "${shards[@]}"; do
+            SHARD_INDEX=$shard COVERAGE_FILE=coverage.$shard uv run python -m pytest \
+              -p scripts.ci_shard --cov --cov-report= --cov-fail-under=0 > "log.$shard" 2>&1 &
+            pids+=("$!")
+          done
+          failed=0
+          for i in "${!pids[@]}"; do
+            wait "${pids[$i]}" || failed=1
+            cat "log.${shards[$i]}"
+          done
+          exit "$failed"
 
       - uses: actions/upload-artifact@v7
         with:
           name: tests-${{ strategy.job-index }}
           path: |
-            coverage.${{ strategy.job-index }}
-            collection.${{ strategy.job-index }}
+            coverage.*
+            files.*
           if-no-files-found: error
           retention-days: 30
 
@@ -96,14 +110,15 @@ jobs:
           path: shards
           merge-multiple: true
 
-      - name: Verify collection and enforce the full coverage floor
+      - name: Verify every test file ran and enforce the full coverage floor
         env:
-          SHARD_COUNT: ${{ needs.tests.outputs.count }}
+          JOB_COUNT: ${{ needs.tests.outputs.count }}
         run: |
-          test "$SHARD_COUNT" -gt 0
+          test "$JOB_COUNT" -gt 0
+          SHARD_COUNT=$((JOB_COUNT * 2))
           for ((i = 0; i < SHARD_COUNT; i++)); do
-            cmp shards/collection.0 "shards/collection.$i"
             test -s "shards/coverage.$i"
           done
+          diff <(git ls-files tests | grep -E '/(test_[^/]*|[^/]*_test)\.py$' | sort) <(sort shards/files.*)
           uv run coverage combine shards/coverage.*
           uv run coverage report --show-missing --skip-covered

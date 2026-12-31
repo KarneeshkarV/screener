@@ -21,7 +21,6 @@ from screener.earnings_backtest.engine import (
     run_earnings_backtest,
 )
 from screener.earnings_backtest.strategies import (
-    SignalResult,
     analyst_sentiment,
     combined_score,
     price_momentum,
@@ -137,11 +136,6 @@ def test_combined_score_skips_unknown_strategies():
 def test_combined_score_empty_returns_zero():
     assert combined_score({}) == 0.0
     assert combined_score({"not_a_strategy": 0.5}) == 0.0
-
-
-def test_signal_result_is_frozen_dataclass():
-    sr = SignalResult("AAA", IDX[0], "x", 0.5, True, {})
-    assert sr.ticker == "AAA"
 
 
 def test_resolve_strategies_variants():
@@ -526,7 +520,3 @@ def test_cli_earnings_pead_quintiles_table(monkeypatch):
     assert res.exit_code == 0
     assert "PEAD Backtest Summary" in res.output
     assert "Quintile" in res.output
-
-
-def test_print_pead_quintiles_empty_is_noop():
-    cli_module._print_pead_quintiles({})

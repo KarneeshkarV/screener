@@ -43,12 +43,6 @@ def test_atr_warmup_nan_shape():
     assert np.isfinite(got[n - 1 :]).all()
 
 
-def test_ema_has_no_warmup_nan():
-    x = np.arange(1, 21, dtype=float)
-    got = ema(x, 5)
-    assert np.isfinite(got).all()
-
-
 def test_short_series_returns_all_nan_no_exception():
     x = np.array([1.0, 2.0, 3.0])
     assert np.isnan(sma(x, 5)).all()

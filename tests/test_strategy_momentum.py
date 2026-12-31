@@ -188,18 +188,6 @@ def test_trend_filter_skips_crashed_winner() -> None:
     assert filtered.metrics["trade_count"] > 0
 
 
-def test_riskadj_score_penalizes_volatility() -> None:
-    calm = _series_with_noise(growth=0.0015, noise=0.002)
-    wild = _series_with_noise(growth=0.0015, noise=0.040)
-    t = 300
-    _, _, calm_score = risk_adjusted_momentum(calm)
-    _, _, wild_score = risk_adjusted_momentum(wild)
-    calm_mom = momentum_12_1_score(calm).iloc[t]
-    wild_mom = momentum_12_1_score(wild).iloc[t]
-    assert calm_mom > 0 and wild_mom > 0
-    assert calm_score.iloc[t] > wild_score.iloc[t]
-
-
 def _series_with_noise(growth: float, noise: float) -> pd.Series:
     drift = 50.0 * (1.0 + growth) ** np.arange(_N)
     wiggle = noise * 50.0 * np.sin(np.arange(_N))

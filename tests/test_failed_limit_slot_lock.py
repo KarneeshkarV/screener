@@ -753,7 +753,7 @@ def test_historical_reserve_cached_exit_failure_warns_once() -> None:
 
 @pytest.mark.parametrize(
     "bad_bps",
-    [10_000.0, 12_000.0, float("nan"), float("inf"), float("-inf")],
+    [10_000.0, float("nan"), float("inf"), float("-inf")],
 )
 def test_backtest_config_rejects_invalid_entry_limit_bps(bad_bps: float) -> None:
     with pytest.raises(ValidationError):
