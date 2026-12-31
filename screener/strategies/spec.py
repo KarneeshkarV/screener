@@ -34,11 +34,25 @@ class PrepareCtx(BaseModel):
     start: date
     end: date
     fetcher: SkipValidation[PriceFetcher]
-    warnings: list[str]
+    # Validation would copy the list, and warnings from a prepare hook would be lost.
+    warnings: SkipValidation[list[str]]
     membership_windows: tuple[tuple[str, date, date | None], ...] = ()
     membership_added: tuple[tuple[str, date], ...] = ()
+    #: Members of the run's dynamic universe, True per session and ticker, over the
+    #: loaded history and the window. ``None`` when the universe is not dynamic.
+    dynamic_members: SkipValidation[Callable[[], pd.DataFrame]] | None = None
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    def mask_reference_universe(self, scores: pd.DataFrame) -> pd.DataFrame:
+        """:meth:`mask_rank_reference`, and only dynamic members in a dynamic run."""
+        scores = self.mask_rank_reference(scores)
+        if self.dynamic_members is None:
+            return scores
+        members = self.dynamic_members().reindex(
+            index=scores.index, columns=scores.columns, fill_value=False
+        )
+        return scores.where(members)
 
     def mask_rank_reference(self, scores: pd.DataFrame) -> pd.DataFrame:
         if self.membership_windows:
@@ -318,7 +332,16 @@ class ExpressionStrategySpec(StrategySpec):
     entry: str
     exit: str | None = None
     prepare_bars: PrepareBarsFn | None = None
+    #: Minimum listing age: a name needs more than this many bars to be a
+    #: candidate. It also sets how much history is loaded when
+    #: ``history_bars`` is ``None``.
     required_lookback: LookbackFn | None = None
+    #: Bars to load before the first day of the window, for a rule that reads
+    #: further back than its minimum listing age. It only extends the load and
+    #: never makes a name ineligible.
+    history_bars: int | None = Field(default=None, ge=1)
+    #: Prepared bar columns that the screen shows next to each candidate.
+    screen_columns: tuple[str, ...] = ()
     bar_columns: SkipValidation[Mapping[str, BarColumnFn]] | None = None
     profile: StrategyProfile | None = None
 
@@ -386,6 +409,8 @@ def register_expression_strategy(
     exit: str | None = None,
     prepare_bars: PrepareBarsFn | None = None,
     required_lookback: LookbackFn | None = None,
+    history_bars: int | None = None,
+    screen_columns: tuple[str, ...] = (),
     profile: StrategyProfile | None = None,
     bar_columns: Mapping[str, BarColumnFn] | None = None,
     **meta: Any,
@@ -411,6 +436,8 @@ def register_expression_strategy(
         exit=exit,
         prepare_bars=prepare_bars,
         required_lookback=required_lookback,
+        history_bars=history_bars,
+        screen_columns=screen_columns,
         profile=profile,
         bar_columns=bar_columns,
     )
@@ -420,10 +447,12 @@ def register_expression_strategy(
 
 def discover_plugins() -> None:
     from screener.strategies.plugins import (  # noqa: F401
+        ath_atr_trail,
         awesome_oscillator,
         bb_breakout,
         bb_pattern,
         breakout,
+        calm_momentum,
         donchian_breakout,
         ema150_200_revenue,
         ema_stack_lowvol,
@@ -443,6 +472,7 @@ def discover_plugins() -> None:
         mom_lowvol_combo,
         momentum_12_1,
         momentum_12_1_tsmom,
+        nse_momentum_score,
         parabolic_sar,
         rs_breakout,
         rs_momentum_regime,

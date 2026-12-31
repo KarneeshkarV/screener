@@ -22,6 +22,9 @@ from screener.screen_candidates import (
     UnscreenableStrategyError,
 )
 from screener.scoring import IncompatibleScorerBlendError, PriceAdjustment
+from screener.strategies.expressions import NAMED_STRATEGIES
+
+_STRATEGIES = sorted(set(NAMED_STRATEGIES) - set(CRITERIA))
 
 
 @click.command()
@@ -33,10 +36,16 @@ from screener.scoring import IncompatibleScorerBlendError, PriceAdjustment
     "-c",
     "--criteria",
     "criteria_names",
-    type=click.Choice(list(CRITERIA)),
+    type=click.Choice([*CRITERIA, *_STRATEGIES]),
+    metavar=f"[{'|'.join(CRITERIA)}|STRATEGY]",
     multiple=True,
     default=("ema",),
-    help="Screening criteria (repeat to combine, e.g. -c ema -c breakout).",
+    help=(
+        "Screening criteria (repeat to combine, e.g. -c ema -c breakout). "
+        "STRATEGY is any backtest-rolling --strategy name with an entry "
+        "expression, e.g. nse_momentum_score. It needs --universe, and the rows "
+        "keep the strategy's own rank."
+    ),
 )
 @click.option(
     "--universe",
@@ -201,6 +210,12 @@ def screen(
         raise click.UsageError("--earnings-buffer must be >= 0.")
     if max_universe < 0:
         raise click.UsageError("--max-universe must be >= 0.")
+    named = [name for name in criteria_names if name not in CRITERIA]
+    if named and not universe:
+        raise click.UsageError(
+            f"-c {named[0]} needs --universe: it is a strategy without a TradingView "
+            "criterion, so there is no vendor field to screen it on."
+        )
     if universe_config and not universe:
         raise click.UsageError("--universe-config needs --universe.")
     request = ScreenRequest(

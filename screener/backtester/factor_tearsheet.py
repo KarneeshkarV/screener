@@ -334,7 +334,7 @@ def load_factor_panels(
     fetcher: Any,
     warnings: list[str],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    from screener.backtester.core import prepare_strategy_bars
+    from screener.backtester.core import prepare_strategy_bars, strategy_fetch_days
     from screener.strategies.spec import discover_plugins, resolve_strategy_spec
 
     discover_plugins()
@@ -343,8 +343,7 @@ def load_factor_panels(
         raise ValueError(f"unknown factor strategy {strategy_name!r}")
     lookback_fn = getattr(spec, "required_lookback", None)
     lookback = lookback_fn() if lookback_fn else 252
-    warmup_days = max(lookback * 3 + 30, 365)
-    fetch_start = start - timedelta(days=warmup_days)
+    fetch_start = start - timedelta(days=strategy_fetch_days(spec, lookback, "1d"))
 
     yf_by_tv = {tv: tv_to_yf(tv, market) for tv in tickers}
     yf_symbols = list(dict.fromkeys(yf_by_tv.values()))

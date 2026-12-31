@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 from datetime import date
+from functools import partial
 from typing import Literal
 
 import numpy as np
@@ -12,6 +13,7 @@ from screener.backtester.core import (
     _benchmark_series_from_panel,
     _resolve_universe,
     prepare_strategy_bars,
+    strategy_fetch_days,
     strategy_required_lookback,
 )
 from screener.backtester.data import PriceFetcher
@@ -21,8 +23,10 @@ from screener.backtester.fundamentals import (
     merge_fundamentals_into_bars,
 )
 from screener.backtester.models import BacktestConfig
-from screener.backtester.rolling_candidates import _preview_warning
-from screener.backtester.warmup import _warmup_days_for_interval
+from screener.backtester.rolling_candidates import (
+    _build_rolling_candidate_matrices,
+    _preview_warning,
+)
 from screener.factors.fundamentals import (
     EFFECTIVE_DATE_KIND_ESTIMATED_PERIOD_END_LAG,
     EFFECTIVE_DATE_KIND_FILING_TIMESTAMP,
@@ -45,6 +49,7 @@ class PricePanelInputs:
     execution_evidence: ExecutionEvidence | None = None
     membership_added: tuple[tuple[str, date], ...] = ()
     dynamic_universe_lookback: int = 60
+    dynamic_universe_rebalance: str = "monthly"
     regime_filter: tuple[str, ...] = ()
     avg_dollar_volume_window: int = 20
     sizing_atr_window: int = 14
@@ -66,6 +71,7 @@ class PricePanelInputs:
             strategy_name=cfg.strategy_name,
             fundamentals_provider=cfg.fundamentals_provider,
             dynamic_universe_lookback=cfg.dynamic_universe_lookback,
+            dynamic_universe_rebalance=cfg.dynamic_universe_rebalance,
             regime_filter=cfg.regime_filter,
             avg_dollar_volume_window=cfg.avg_dollar_volume_window,
             sizing_atr_window=cfg.sizing_atr_window,
@@ -223,8 +229,43 @@ def price_fetch_start(
         inputs.sizing_atr_window,
         inputs.sizing_vol_window + 1,
     )
-    warmup_days = _warmup_days_for_interval(fetch_lookback, inputs.interval)
-    return (start_ts - pd.Timedelta(days=warmup_days)).date()
+    fetch_days = strategy_fetch_days(
+        inputs.strategy_name, fetch_lookback, inputs.interval
+    )
+    return (start_ts - pd.Timedelta(days=fetch_days)).date()
+
+
+def _dynamic_members(
+    bars_by_tv: dict[str, pd.DataFrame],
+    inputs: PricePanelInputs,
+    start_ts: pd.Timestamp,
+    end_ts: pd.Timestamp,
+    benchmark: pd.Series,
+    max_stale_sessions: int,
+) -> pd.DataFrame:
+    def members(first: pd.Timestamp) -> pd.DataFrame:
+        return _build_rolling_candidate_matrices(
+            bars_by_tv,
+            {
+                tv: np.ones(len(bars), dtype=bool)
+                for tv, bars in bars_by_tv.items()
+                if bars is not None and not bars.empty
+            },
+            {},
+            _master_dates(bars_by_tv, first, end_ts, benchmark=benchmark),
+            0,
+            dynamic_universe_size=inputs.dynamic_universe_size,
+            dynamic_universe_lookback=inputs.dynamic_universe_lookback,
+            dynamic_universe_rebalance=inputs.dynamic_universe_rebalance,
+            max_stale_sessions=max_stale_sessions,
+        ).signal_mat
+
+    first_bar = min(
+        (bars.index[0] for bars in bars_by_tv.values() if not bars.empty),
+        default=start_ts,
+    )
+    history = members(min(first_bar, start_ts))
+    return pd.concat([history.loc[history.index < start_ts], members(start_ts)])
 
 
 def build_price_panel(
@@ -236,6 +277,7 @@ def build_price_panel(
     end_ts: pd.Timestamp,
     warnings: list[str],
     fundamental_fetcher: FundamentalFetcher | None = None,
+    max_stale_sessions: int = 0,
 ) -> PricePanel:
     from screener.backtester.data import tv_to_yf
 
@@ -268,6 +310,18 @@ def build_price_panel(
         panel_bars = price_panel.get(yf_by_tv[tv])
         bars_by_tv[tv] = pd.DataFrame() if panel_bars is None else panel_bars
     _warn_missing_price_history(bars_by_tv, warnings)
+    benchmark = _benchmark_series_from_panel(price_panel, inputs.benchmark)
+    dynamic_members = None
+    if inputs.dynamic_universe_size is not None:
+        dynamic_members = partial(
+            _dynamic_members,
+            bars_by_tv,
+            inputs,
+            start_ts,
+            end_ts,
+            benchmark,
+            max_stale_sessions,
+        )
     bars_by_tv = prepare_strategy_bars(
         inputs.strategy_name,
         bars_by_tv,
@@ -281,6 +335,7 @@ def build_price_panel(
         benchmark=inputs.benchmark,
         membership_windows=inputs.membership_windows,
         membership_added=inputs.membership_added,
+        dynamic_members=dynamic_members,
     )
 
     if fundamental_fetcher is not None:
@@ -307,7 +362,6 @@ def build_price_panel(
             effective_date_kind=date_kind,
         )
 
-    benchmark = _benchmark_series_from_panel(price_panel, inputs.benchmark)
     dividend_warning = _benchmark_dividend_warning(
         price_panel, inputs.benchmark, inputs.price_adjustment
     )

@@ -19,6 +19,7 @@ from screener.backtester.core import (
     _SlotState,
     PendingEntryOrder,
     prepare_strategy_bars,
+    strategy_fetch_days,
     strategy_required_lookback,
     execution_warnings,
     zero_cost_warning,
@@ -808,7 +809,9 @@ def run_backtest(
 
     start = (
         as_of_ts
-        - pd.Timedelta(days=_warmup_days_for_interval(fetch_lookback, cfg.interval))
+        - pd.Timedelta(
+            days=strategy_fetch_days(cfg.strategy_name, fetch_lookback, cfg.interval)
+        )
     ).date()
     cutoff = _historical_horizon_end(as_of_ts, cfg)
     end = cutoff.date()
