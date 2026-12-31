@@ -101,6 +101,7 @@ Features:
 
 - Markets: `us`, `india`.
 - Composable `-c` criteria: `ema`, `breakout`, `ema_breakout`, `value`, `quality`, `cheap_quality`, `undervalued`, `dividend`, `momentum_value`, `intraday_momentum`, `intraday_breakout`, `near_52_high` (repeat `-c` to combine).
+- `-c` also takes any `backtest-rolling --strategy` name that has an entry expression, such as `nse_momentum_score`. It then needs `--universe`, because a strategy has no TradingView filter. See [India research strategies](#india-research-strategies).
 - Full workflows are their own top-level commands, not `-c` criteria: `garp`, `mark-minervini`, `rs-breakout`, `promoter-buys`, `unusual-volume`, `vol-breakout-live`, and `obv-trend-live`.
 - Local `setup_score` ranking by default — each criterion has its own philosophy score (trend for `ema`, cheapness for `value`, yield quality for `dividend`, etc.); combined `-c` criteria average their scores.
 - Optional CSV output with `--csv`.
@@ -320,6 +321,66 @@ Three defaults are on and can be turned off:
   Off freezes the slot at `initial_capital / top` and leaves gains as idle cash.
   It also sets the equity the risk rules size against; it has no effect under `--sizing reinvested_equal_slot`.
 - `--compare-reinvestment` (`--no-compare-reinvestment` to disable) replays the same signal panel under the other equal-slot sizing rule and prints both side by side. The default result is unchanged; the second simulation roughly doubles the run time.
+
+### India research strategies
+
+`nse_momentum_score`, `calm_momentum` and `ath_atr_trail` hold the entry, ranking and stop rules.
+The slot count, review schedule and position size are run options, so pass them as shown.
+
+```bash
+# 30 best by a momentum score in the style of the Nifty200 Momentum 30 index, kept while in the top 60, reviewed every 21 sessions.
+uv run screener backtest-rolling -m india --universe india_turnover500_pit --universe-config universes.yaml \
+  --strategy nse_momentum_score --top 30 --rank-exit 21 --rank-universe-size 60 --hold 5000 \
+  --sizing reinvested_equal_slot --cost-model india --slippage-bps 10 --initial-capital 10000000
+
+# Calmer half by three-year volatility, then the 75 best by 12-1 momentum, reviewed every 63 sessions.
+uv run screener backtest-rolling -m india --universe india_turnover750_pit --universe-config universes.yaml \
+  --strategy calm_momentum --top 75 --rank-exit 63 --rank-universe-size 75 --hold 5000 \
+  --sizing reinvested_equal_slot --cost-model india --slippage-bps 10 --initial-capital 10000000
+
+# All-time-high close with a ratcheting ATR stop, sized 0.30 / annual volatility / 200.
+uv run screener backtest-rolling -m india --universe india_turnover500_pit --universe-config universes.yaml \
+  --strategy ath_atr_trail --top 200 --hold 5000 \
+  --sizing inverse_vol --sizing-vol-window 42 --sizing-risk-pct 0.0000944911 \
+  --cost-model india --slippage-bps 10 --initial-capital 10000000
+```
+
+To list today's picks, screen the same universe.
+The rows keep the strategy's own rank, so the first `-n` rows are the names that an empty book would buy.
+
+```bash
+uv run screener screen -m india -c nse_momentum_score --universe india_turnover500_pit --universe-config universes.yaml -n 30
+uv run screener screen -m india -c calm_momentum --universe india_turnover750_pit --universe-config universes.yaml -n 75
+uv run screener screen -m india -c ath_atr_trail --universe india_turnover500_pit --universe-config universes.yaml -n 200
+```
+
+`ath_atr_trail` lists the names that may be entered today, highest turnover first, with the stop of each.
+A snapshot universe uses the newest membership in its file, so refresh the file before you act on a screen.
+
+`--rank-exit N` sells, at the close of every Nth session, each holding that was outside the top `--rank-universe-size` on the session before.
+Free slots are filled at the next open from that day's ranking, also between two reviews.
+Holdings that stay are not reset to equal weight.
+
+The India defaults still apply: a price of at least ₹10 and an average turnover of at least ₹100,000 a day.
+The research had neither, so add `--min-price 0 --min-avg-dollar-volume 0`, and set `--start` and `--end`, to compare with it.
+
+`nse_momentum_score` divides the 12-1 and 6-1 returns by one-year volatility and adds their z-scores, each limited to three.
+Only members of the universe on that day enter the z-scores.
+It is not a copy of the index, which has its own review dates and weights.
+
+`calm_momentum_dividend` also averages the momentum rank with the rank of the trailing dividend yield.
+It needs bars with a `dividend` column (Yahoo).
+Zero means that no dividend was paid.
+A missing value or column, or a payment without earlier turnover to scale it, means that the dividend is unknown.
+Such a name is not ranked for a year after that bar.
+The Yahoo loader stores a missing dividend as zero, so these rules cannot find a payment that Yahoo left out.
+
+In `ath_atr_trail`, "all-time" means since the first loaded bar, at most about ten years before the window.
+Its first run downloads that history for every name, and later runs read it from the price cache.
+Names listed for less than ten years are checked again for older bars, by default at most once a week.
+The strategy buys an all-time-high close only if that day's stop level is the highest of the current run.
+This gives each position the stop of its own signal day, but it skips highs on which volatility has just grown.
+`inverse_vol` sizing needs 43 bars, so it skips signals on bars 39 to 42 of a new listing.
 
 ### Missing quotes
 

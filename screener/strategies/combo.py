@@ -150,6 +150,7 @@ def make_combo_prepare(components: Sequence[tuple[str, float]]) -> PrepareBarsFn
                 warnings=ctx.warnings,
                 membership_windows=ctx.membership_windows,
                 membership_added=ctx.membership_added,
+                dynamic_members=ctx.dynamic_members,
             )
             prepared = spec.prepare_bars(child_ctx)
             prepared_by_factor.append(prepared)
@@ -200,6 +201,14 @@ def make_combo_lookback(components: Sequence[tuple[str, float]]) -> LookbackFn:
     return _lookback
 
 
+def combo_history_bars(components: Sequence[tuple[str, float]]) -> int | None:
+    declared = [
+        cast(ExpressionStrategySpec, registry.get(name)).history_bars
+        for name, _weight in components
+    ]
+    return max((bars for bars in declared if bars is not None), default=None)
+
+
 def make_combo_entry(components: Sequence[tuple[str, float]]) -> str:
     validated = list(components)
     parts: list[str] = []
@@ -217,4 +226,5 @@ def resolve_combo_spec(name: str) -> ExpressionStrategySpec:
         exit=None,
         prepare_bars=make_combo_prepare(components),
         required_lookback=make_combo_lookback(components),
+        history_bars=combo_history_bars(components),
     )

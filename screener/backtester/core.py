@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Literal, Protocol, cast
@@ -34,6 +34,10 @@ from screener.backtester.sessions import (
     is_session_last,
     market_timezone,
     session_dates,
+)
+from screener.backtester.warmup import (
+    _history_days_for_interval,
+    _warmup_days_for_interval,
 )
 from screener.ledger import ExitReason
 
@@ -1030,6 +1034,28 @@ def strategy_required_lookback(
     return int(spec.required_lookback())
 
 
+def strategy_fetch_days(
+    strategy: str | StrategySpec | None, lookback: int, interval: str
+) -> int:
+    """Calendar days to load before a window: the warm-up for `lookback`, or the
+    strategy's declared `history_bars` where that reaches further back."""
+    from screener.strategies.spec import (
+        ExpressionStrategySpec,
+        resolve_strategy_spec,
+    )
+
+    warmup_days = _warmup_days_for_interval(lookback, interval)
+    try:
+        spec = (
+            resolve_strategy_spec(strategy) if isinstance(strategy, str) else strategy
+        )
+    except ValueError:
+        return warmup_days
+    if not isinstance(spec, ExpressionStrategySpec) or spec.history_bars is None:
+        return warmup_days
+    return max(warmup_days, _history_days_for_interval(spec.history_bars, interval))
+
+
 def prepare_strategy_bars(
     strategy: str | StrategySpec | None,
     bars_by_tv: dict[str, pd.DataFrame],
@@ -1044,6 +1070,7 @@ def prepare_strategy_bars(
     benchmark: str,
     membership_windows: tuple[tuple[str, date, date | None], ...] = (),
     membership_added: tuple[tuple[str, date], ...] = (),
+    dynamic_members: Callable[[], pd.DataFrame] | None = None,
 ) -> dict[str, pd.DataFrame]:
     from screener.strategies.spec import (
         ExpressionStrategySpec,
@@ -1079,6 +1106,7 @@ def prepare_strategy_bars(
         warnings=warnings,
         membership_windows=membership_windows,
         membership_added=membership_added,
+        dynamic_members=dynamic_members,
     )
     return spec.prepare_bars(ctx)
 

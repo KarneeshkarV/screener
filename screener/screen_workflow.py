@@ -271,6 +271,7 @@ def _run_bar_screen(
         dynamic_universe_rebalance=(
             field.dynamic_rebalance if field is not None else "monthly"
         ),
+        membership_windows=field.membership_windows if field is not None else (),
         warnings=warnings,
     )
     for warning in warnings:

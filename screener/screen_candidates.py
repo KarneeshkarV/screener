@@ -165,6 +165,7 @@ class UniverseField:
     dynamic_lookback: int = 60
     dynamic_rebalance: str = "monthly"
     policy: Mapping[str, Any] | None = None
+    membership_windows: tuple[tuple[str, date, date | None], ...] = ()
 
 
 def _members_open_on(
@@ -219,6 +220,7 @@ def resolve_universe_field(
                 f"{selection.name}: {len(tickers)} names in the membership "
                 f"window open on {today.isoformat()} ({selection.source})",
                 benchmark=selection.benchmark,
+                membership_windows=selection.membership_windows,
             )
         policy = None
         if selection.dynamic_size is not None:
@@ -352,6 +354,7 @@ def screen_candidates(
     dynamic_universe_size: int | None = None,
     dynamic_universe_lookback: int = 60,
     dynamic_universe_rebalance: str = "monthly",
+    membership_windows: tuple[tuple[str, date, date | None], ...] = (),
     warnings: list[str],
 ) -> pd.DataFrame:
     from screener.backtester.data import build_price_fetcher
@@ -408,13 +411,20 @@ def screen_candidates(
     )
     program = parse_signal_program(signal_inputs)
 
+    if membership_windows and 0 < max_universe < len(tickers):
+        warnings.append(
+            f"capped universe from {len(tickers)} to {max_universe} tickers"
+        )
+        tickers = tickers[:max_universe]
     panel_inputs = PricePanelInputs(
         market=market,
         benchmark=benchmark or venue.benchmark,
         tickers=tuple(tickers),
         universe_file=None,
-        membership_windows=(),
+        membership_windows=membership_windows,
         dynamic_universe_size=dynamic_universe_size,
+        dynamic_universe_lookback=dynamic_universe_lookback,
+        dynamic_universe_rebalance=dynamic_universe_rebalance,
         max_universe=max_universe,
         interval=interval,
         price_adjustment=price_adjustment,
@@ -439,6 +449,7 @@ def screen_candidates(
         end_ts=end_ts,
         warnings=warnings,
         fundamental_fetcher=fundamental_fetcher,
+        max_stale_sessions=DEFAULT_MAX_STALE_SESSIONS,
     )
     day = build_day_candidates(
         signal_inputs,
@@ -467,6 +478,7 @@ def screen_candidates(
         limit=limit,
         order_by=order_by,
         warnings=warnings,
+        columns=strategy.spec.screen_columns,
     )
 
 
@@ -479,6 +491,7 @@ def _candidate_frame(
     order_by: str | None = None,
     warnings: list[str] | None = None,
     as_of: pd.Timestamp | None = None,
+    columns: Sequence[str] = (),
 ) -> pd.DataFrame:
     if not candidates:
         return pd.DataFrame(columns=[*_DISPLAY_COLUMNS, OUTPUT_SCORE_COLUMN])
@@ -516,6 +529,9 @@ def _candidate_frame(
             return pd.DataFrame(columns=[*_DISPLAY_COLUMNS, OUTPUT_SCORE_COLUMN])
         order = list(rows["ticker"])
     rows[OUTPUT_SCORE_COLUMN] = [float(scores[t]) for t in order]
+    signal_idx = {c.ticker: c.signal_idx for c in candidates}
+    for column in columns:
+        rows[column] = [float(bars_by_tv[t][column].iloc[signal_idx[t]]) for t in order]
     rows = _sorted_rows(rows, order_by, warnings)
     if limit is not None and not rank_order:
         rows = rows.head(limit)

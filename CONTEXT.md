@@ -46,6 +46,7 @@ Produced per day by the rolling engine's candidate matrices.
 A name passed to `screen --criteria`.
 Three of them - `breakout`, `mark_minervini`, `momentum_12_1` - are aliases onto the strategy of the same name, so the screen judges them with that strategy's bar rule.
 The rest are TradingView filter sets, judged by the vendor.
+`--criteria` also takes the name of any other expression strategy, which is not a criterion: it has no vendor filters and needs `--universe`.
 
 **profile**
 `StrategyProfile`: the eligibility gates a strategy declares next to its rule, mirroring `SignalPanelInputs` field for field so a gate cannot be omitted.
@@ -85,6 +86,14 @@ A partial exit sells a fraction at a target and the remainder is the remaining s
 **fill**
 The executed price, as distinct from the signal price.
 `gap_fills` means an adverse open past the trigger is honoured rather than assumed away.
+
+**minimum listing age**
+How many bars a name needs before it can be a candidate: more than the strategy's `required_lookback`.
+
+**loaded history**
+The bars fetched before the first day of the window.
+`required_lookback` sets it, unless the strategy declares `history_bars` and that reaches further back.
+`history_bars` never changes the minimum listing age.
 
 **rank_score**
 A cross-sectional factor score written into bars by a strategy's `prepare_bars`.
